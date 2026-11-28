@@ -1198,7 +1198,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         model.supportedBackends,
                         model.supportsVision,
                         model.maxContextLength,
-                        model.supportsAudio
+                        model.supportsAudio,
+                        model.supportsFunctionCalling
                     );
                     dispatch(
                         setLoadedModel({

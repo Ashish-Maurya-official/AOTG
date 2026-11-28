@@ -27,12 +27,21 @@ internal object AgentToolBridge {
         if (descriptions.isEmpty()) pending.values.map { it.generationId }.distinct().forEach(::cancel)
     }
 
-    fun providers(): List<ToolProvider> = descriptions.map { description ->
-        tool(object : OpenApiTool {
-            override fun getToolDescriptionJsonString() = description
-            override fun execute(paramsJsonString: String) = unavailable("Automatic native dispatch is disabled")
-        })
+    data class Catalog internal constructor(private val definitions: List<String>) {
+        val instructions: String get() = definitions.joinToString("\n") { definition ->
+            val tool = JSONObject(definition)
+            "${tool.getString("name")}: ${tool.getString("description")}"
+        }
+
+        fun providers(): List<ToolProvider> = definitions.map { description ->
+            tool(object : OpenApiTool {
+                override fun getToolDescriptionJsonString() = description
+                override fun execute(paramsJsonString: String) = unavailable("Automatic native dispatch is disabled")
+            })
+        }
     }
+
+    fun catalog() = Catalog(descriptions)
 
     fun isEnabled() = descriptions.isNotEmpty()
 

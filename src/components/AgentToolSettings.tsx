@@ -3,9 +3,18 @@ import { Alert, StyleSheet, Switch, Text, View } from 'react-native';
 import { areToolsAvailable, getToolsEnabled, initializeTools, setToolsEnabled } from '../agentCore/toolRuntime';
 import type { AgentPlugin } from '../agentCore/types';
 import { useTheme } from '../theme/ThemeProvider';
+import { useSelector } from 'react-redux';
+import type { RootState } from '../store/store';
+import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
+
+function selectLoadedModel({ llm }: RootState) {
+  return AVAILABLE_MODELS.find(model => model.id === llm.loadedModelId)
+    ?? llm.customModels.find(model => model.id === llm.loadedModelId);
+}
 
 const AgentToolSettings = memo(() => {
   const { colors } = useTheme();
+  const loadedModel = useSelector(selectLoadedModel);
   const [enabled, setEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
   const [plugins, setPlugins] = useState<AgentPlugin[]>([]);
@@ -24,7 +33,6 @@ const AgentToolSettings = memo(() => {
     try {
       await setToolsEnabled(value);
       setEnabled(value);
-      if (value) Alert.alert('Online tools enabled', 'Reload the model to enable tools in chat. A new LiveTalk session also applies this setting. A model with function-calling support is required. Website requests and search queries leave your device.');
     } catch { Alert.alert('Could not save', 'Please try again.'); }
     finally { setSaving(false); }
   }, []);
@@ -35,7 +43,10 @@ const AgentToolSettings = memo(() => {
       <Text style={titleStyle}>Online tools in chat and LiveTalk</Text>
       <Switch accessibilityLabel="Enable online agent tools" value={enabled} onValueChange={toggle} disabled={saving} />
     </View>
-    <Text style={descriptionStyle}>Let a compatible local model retrieve current information. Sources run on your phone with bounded requests. Disabling stops pending tools immediately.</Text>
+    <Text style={descriptionStyle}>Website requests and search queries leave your device. Changing the available tools starts a fresh model context on the next turn.</Text>
+    {enabled && <Text style={descriptionStyle}>{!loadedModel ? 'Load a model with function calling to use online tools.'
+      : loadedModel.supportsFunctionCalling ? 'Online tools are available to this model on its next chat or LiveTalk turn.'
+      : 'The loaded model is configured without function calling. Choose a compatible model to use online tools.'}</Text>}
     {plugins.map(renderPlugin)}
   </View>;
 });

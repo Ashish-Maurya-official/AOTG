@@ -12,6 +12,7 @@ const listeners = new Set<(activity: ToolActivity) => void>();
 let initialization: Promise<ToolRegistry> | undefined;
 let lastActivity: ToolActivity | undefined;
 let activeGenerationId: string | undefined;
+let turn = {};
 let enabled = false;
 let modelSupportsTools = false;
 
@@ -39,6 +40,7 @@ function emit(activity: ToolActivity): void {
 
 async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promise<void> {
   if (activeGenerationId && event.generationId !== activeGenerationId) return;
+  if (!activeGenerationId) activeGenerationId = event.generationId;
   if (requests.has(event.requestId)) return;
   const controller = new AbortController();
   requests.set(event.requestId, controller);
@@ -54,7 +56,7 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
   try {
     if (!enabled || !modelSupportsTools) throw new Error('Online tools are disabled');
     const result = await Promise.race([registry.execute(event.name, JSON.parse(event.argumentsJson), {
-      requestId: event.requestId, generationId: event.generationId,
+      requestId: event.requestId, generationId: event.generationId, turn,
       signal: controller.signal, maxResultBytes: Math.max(256, Math.min(6000, event.maxResultBytes)),
     }), aborted]);
     if (controller.signal.aborted) return;
@@ -92,7 +94,10 @@ export function initializeTools(): Promise<ToolRegistry> {
       });
       emitter.addListener('onAgentToolTurnStarted', event => {
         if (event && typeof event === 'object' && 'generationId' in event && typeof event.generationId === 'string') {
-          if (activeGenerationId !== event.generationId) requests.forEach(controller => controller.abort());
+          if (activeGenerationId !== event.generationId) {
+            requests.forEach(controller => controller.abort());
+            turn = {};
+          }
           activeGenerationId = event.generationId;
           emit({ requestId: '', generationId: event.generationId, toolName: '',
             mode: 'mode' in event && event.mode === 'live' ? 'live' : 'chat', state: 'idle', sources: [] });

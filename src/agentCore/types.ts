@@ -37,6 +37,8 @@ export interface ToolResult {
 }
 
 export interface ToolContext {
+  /** Shared identity for calls in one model turn. Standalone calls are isolated. */
+  turn?: object;
   requestId: string;
   generationId: string;
   signal: AbortSignal;

@@ -8,13 +8,13 @@ This change implements automatic local-model tool dispatch, direct public websit
 
 1. Build/install the Android app with its new native `AgentTools` TurboModule. A JavaScript-only update cannot install the module.
 2. Open Settings and enable **Online tools in chat and LiveTalk**.
-3. Reload a model marked `supportsFunctionCalling`, or start a new LiveTalk session. The catalog is attached when the native conversation is constructed.
+3. Load a model marked `supportsFunctionCalling`. If it is already loaded, send the next chat or LiveTalk turn. A change to the tool catalog refreshes the native conversation context at that turn boundary.
 4. Ask, for example, “Read https://example.org/news and summarize its recent announcements.” The model may call `web_read` and follow returned links. For LiveTalk, use a compatible audio/function-calling model or the existing speech-recognition fallback.
 5. For broad discovery, optionally configure the HTTPS `/search` endpoint of a SearXNG instance that permits your requests and has JSON search enabled. No provider is configured by default. Without one, direct URL reading works and `web_search` reports unavailable.
 
 The model chooses whether to invoke a tool; support in the model catalog is not a measured guarantee of tool-selection quality. The system instruction asks it to retrieve current information and disclose retrieval failures. Validate this with each shipped model. Fetch time describes when the app read the page, not when the publisher last updated its information.
 
-Disabling the setting cancels pending tools and clears the native catalog. Existing conversations may still know old tool names until rebuilt, but dispatch refuses them. Unsupported platforms do not show the setting. Model generation, TTS and existing Android accessibility tasks retain their existing ownership controls.
+Disabling the setting cancels pending tools and clears the native catalog. Dispatch checks availability immediately. Chat and LiveTalk compare the conversation's catalog with the configured one before the next generation. Tool changes preserve saved messages and can reset the model's in-memory context. Accessibility tasks use a separate tool-free conversation.
 
 ## Implementation boundaries
 
