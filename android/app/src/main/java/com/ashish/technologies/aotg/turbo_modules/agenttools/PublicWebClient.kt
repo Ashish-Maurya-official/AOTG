@@ -339,7 +339,7 @@ internal class PublicWebClient {
             val seenUrls = HashSet<String>()
             fun collectLinksFrom(container: Element) {
                 for (element in container.select("a[href]")) {
-                    if (links.size >= 40) break
+                    if (links.size >= 120) break
                     val anchorText = element.text().trim()
                         .ifEmpty { element.attr("aria-label").trim() }
                         .ifEmpty { element.attr("title").trim() }
@@ -362,7 +362,7 @@ internal class PublicWebClient {
                 }
             }
             collectLinksFrom(root)
-            if (links.size < 40 && bodyNode != null && bodyNode !== root) {
+            if (links.size < 120 && bodyNode != null && bodyNode !== root) {
                 collectLinksFrom(bodyNode)
             }
             return ExtractedPage(
@@ -413,12 +413,14 @@ internal class PublicWebClient {
     private val active = ConcurrentHashMap<String, Call>()
     private val registered = ConcurrentHashMap.newKeySet<String>()
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
-    private val slots = Semaphore(2)
+    private val slots = Semaphore(6)
 
     fun cancel(id: String) {
-        if (!registered.contains(id)) return
-        cancelled.add(id)
-        active[id]?.cancel()
+        val prefix = "$id:"
+        registered.filter { it == id || it.startsWith(prefix) }.forEach { target ->
+            cancelled.add(target)
+            active[target]?.cancel()
+        }
     }
 
     fun close() {
@@ -427,7 +429,7 @@ internal class PublicWebClient {
     }
 
     fun prepare(id: String) {
-        require(id.length <= 100 && registered.size < 8 && registered.add(id)) { "Duplicate or excessive request" }
+        require(id.length <= 120 && registered.size < 64 && registered.add(id)) { "Duplicate or excessive request" }
     }
 
     fun fetch(id: String, raw: String, forRendering: Boolean = false, script: Boolean = false): String {
