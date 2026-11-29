@@ -37,18 +37,18 @@ it('does not manufacture evidence when a source is irrelevant or blocked', async
 
 it('keeps direct browsing available when search results are unavailable', async () => {
   native.fetchPage.mockResolvedValueOnce(JSON.stringify({ ...page, links: [] }));
-  await expect(registry.execute('web_search', { query: 'latest news' }, context())).resolves.toMatchObject({ status: 'unavailable' });
+  await expect(registry.execute('web_search', { query: 'Delhi news' }, context())).resolves.toMatchObject({ status: 'unavailable' });
   await expect(registry.execute('web_read', { url: page.url }, context())).resolves.toMatchObject({ status: 'ok' });
 });
 
 it('returns discovery URLs without treating search snippets as verified evidence', async () => {
-  native.fetchPage.mockResolvedValue(JSON.stringify({ ...page, links: [
-    { url: 'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fnews', title: 'News' },
+  native.fetchPage.mockImplementation(async (_, url) => JSON.stringify({ ...page, url, links: [
+    { url: 'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fnews', title: 'Delhi News' },
     { url: 'file:///secret', title: 'Unsafe' },
   ], text: 'Unverified snippet' }));
-  const result = await registry.execute('web_search', { query: 'news & weather' }, context());
+  const result = await registry.execute('web_search', { query: 'news & weather', subject: 'Delhi' }, context());
   expect(native.fetchPage.mock.calls[0][1]).toContain('html.duckduckgo.com/html/');
-  expect(native.fetchPage.mock.calls[0][1]).toContain('q=news');
+  expect(native.fetchPage.mock.calls[0][1]).toContain('q=Delhi%20news%20%26%20weather');
   expect(result.content).toContain(page.url);
   expect(result.content).not.toContain('Unverified snippet');
   expect(result.sources).toBeUndefined();
@@ -84,7 +84,8 @@ it('allows multiple direct URLs in one turn and allows web_search after web_reca
   await expect(registry.execute('web_read', { url: secondPage.url, question: 'temperature' }, { ...context(), turn: sharedTurn })).resolves.toMatchObject({ status: 'ok' });
   native.fetchPage.mockResolvedValueOnce(JSON.stringify({
     ...page,
-    links: [{ url: 'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscovered.example.com%2Fpost', title: 'Discovered' }],
+    url: 'https://html.duckduckgo.com/html/',
+    links: [{ url: 'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscovered.example.com%2Fpost', title: 'Delhi weather forecast' }],
   }));
   await expect(registry.execute('web_search', { query: 'Delhi weather forecast' }, { ...context(), turn: sharedTurn })).resolves.toMatchObject({ status: 'ok' });
   await expect(registry.execute('web_read', { url: 'https://unlisted.example.com/fake' }, { ...context(), turn: sharedTurn })).resolves.toMatchObject({ status: 'unavailable' });
@@ -100,7 +101,7 @@ it('handles DuckDuckGo challenge pages cleanly without fabricating results', asy
     links: [{ url: 'https://example.com/help', title: 'Help' }],
   }));
   native.renderPage.mockResolvedValueOnce(JSON.stringify({ ...page, title: 'Just a moment...', links: [] }));
-  await expect(registry.execute('web_search', { query: 'latest news' }, context())).resolves.toMatchObject({
+  await expect(registry.execute('web_search', { query: 'Delhi news' }, context())).resolves.toMatchObject({
     status: 'unavailable',
     userMessage: expect.stringContaining('Search engines blocked'),
   });
@@ -121,12 +122,12 @@ it('escalates blocked or JS-gated pages to Chromium renderPage and supports Bing
   const bingClick = 'https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly9tYXVzYW0uaW1kLmdvdi5pbi93ZWF0aGVy';
   native.fetchPage
     .mockRejectedValueOnce(new Error('Source unavailable (202)'))
-    .mockResolvedValueOnce(JSON.stringify({ ...page, links: [] }))
     .mockResolvedValueOnce(JSON.stringify({
       ...page,
       url: 'https://www.bing.com/search?q=india+weather',
       links: [{ url: bingClick, title: 'IMD Weather', snippet: 'Official India forecast' }],
-    }));
+    }))
+    .mockRejectedValueOnce(new Error('Page unavailable'));
   const searchRes = await registry.execute('web_search', { query: 'india weather' }, context());
   expect(searchRes.status).toBe('ok');
   expect(searchRes.content).toContain('https://mausam.imd.gov.in/weather');

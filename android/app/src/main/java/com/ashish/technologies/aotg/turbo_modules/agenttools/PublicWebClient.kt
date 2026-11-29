@@ -4,6 +4,7 @@ import okhttp3.Call
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.Dns
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -337,9 +338,16 @@ internal class PublicWebClient {
             val text = boundedJoin(combinedBlocks.asSequence(), "\n\n")
             val links = ArrayList<ExtractedLink>()
             val seenUrls = HashSet<String>()
+            val linkSelector = when (urlHost) {
+                "html.duckduckgo.com" -> "a.result__a[href]"
+                "lite.duckduckgo.com" -> "a.result-link[href]"
+                "www.bing.com", "bing.com" -> if (document.location().substringBefore('?').endsWith("/search")) "li.b_algo h2 a[href]" else "a[href]"
+                else -> "a[href]"
+            }
             fun collectLinksFrom(container: Element) {
-                for (element in container.select("a[href]")) {
+                for (element in container.select(linkSelector)) {
                     if (links.size >= 120) break
+                    if (linkSelector != "a[href]" && element.closest(".result--ad,.result--ad-domain,.ad,.b_ad") != null) continue
                     val anchorText = element.text().trim()
                         .ifEmpty { element.attr("aria-label").trim() }
                         .ifEmpty { element.attr("title").trim() }
@@ -437,6 +445,13 @@ internal class PublicWebClient {
         try {
             require(acquired) { "Too many concurrent requests" }
             var url = validateUrl(raw)
+            // Submit the public no-JavaScript search form on the discovery request.
+            var searchForm = if ((id.endsWith(":ddg") || id.endsWith(":lite")) &&
+                ((url.host == "html.duckduckgo.com" && url.encodedPath == "/html/") ||
+                 (url.host == "lite.duckduckgo.com" && url.encodedPath == "/lite/"))) {
+                url.queryParameter("q")?.let { FormBody.Builder().add("q", it).build() }
+            } else null
+            if (searchForm != null) url = url.newBuilder().removeAllQueryParameters("q").build()
             var referer: String? = null
             val requestClient = client.newBuilder().cookieJar(EphemeralCookieJar()).build()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
@@ -451,6 +466,7 @@ internal class PublicWebClient {
                     .header("Sec-Fetch-Mode", if (script) "no-cors" else "navigate")
                     .header("Cache-Control", "no-cache")
                 if (referer != null) requestBuilder.header("Referer", referer!!)
+                searchForm?.let { requestBuilder.post(it) }
                 val call = requestClient.newCall(requestBuilder.build())
                 active[id] = call
                 if (cancelled.contains(id)) call.cancel()
@@ -458,8 +474,11 @@ internal class PublicWebClient {
                 call.execute().use { response ->
                     if (response.code in listOf(301, 302, 303, 307, 308)) {
                         require(redirect < 5) { "Too many redirects" }
-                        referer = url.toString()
-                        url = validateUrl(url.resolve(response.header("Location") ?: error("Invalid redirect"))?.toString() ?: error("Invalid redirect"))
+                        val target = validateUrl(url.resolve(response.header("Location") ?: error("Invalid redirect"))?.toString() ?: error("Invalid redirect"))
+                        if (response.code != 307 && response.code != 308) searchForm = null
+                        require(searchForm == null || target.host == url.host) { "Unexpected search form redirect" }
+                        referer = if (target.host == url.host) url.toString() else null
+                        url = target
                         return@repeat
                     }
                     require(response.isSuccessful) { "Source unavailable (${response.code})" }

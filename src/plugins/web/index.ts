@@ -1,5 +1,6 @@
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
-import { lexicalRetriever, retrieveContext } from '../../rag/retrieval';
+import { chunkText, lexicalRetriever, retrieveContext } from '../../rag/retrieval';
+import { utf8Length } from '../../agentCore/registry';
 import type { AgentPlugin, JsonValue, ToolContext, ToolResult } from '../../agentCore/types';
 import WebSettings from './settings';
 
@@ -81,6 +82,10 @@ function isBlockedSearchPage(page: Page): boolean {
   );
 }
 
+function isJavaScriptShell(page: Page): boolean {
+  return page.text.trim().length < 600 && JS_REQUIRED_RE.test(page.text);
+}
+
 function extractSearchResults(page: Page): Array<{ url: string; title: string; snippet?: string }> {
   return page.links
     .flatMap(link => {
@@ -102,7 +107,7 @@ function extractSearchResults(page: Page): Array<{ url: string; title: string; s
       }
     })
     .filter((result, index, all) => all.findIndex(other => other.url === result.url) === index)
-    .slice(0, 6);
+    .slice(0, 20);
 }
 
 function getTurnState(context: ToolContext): TurnState {
@@ -168,132 +173,97 @@ async function fetchPage(
   url: string,
   context: ToolContext,
   render = false,
-  requestKey = context.requestId
+  requestKey = context.requestId,
+  timeoutMs?: number
 ): Promise<Page> {
   if (!NativeAgentTools || context.signal.aborted) throw new Error('Web reading unavailable');
-  const cancel = () => { NativeAgentTools?.cancelFetch(context.requestId).catch(() => {}); };
+  const cancel = () => { NativeAgentTools?.cancelFetch(requestKey).catch(() => {}); };
   context.signal.addEventListener('abort', cancel);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const address = publicHttpsUrl(url);
-    const result: Page = JSON.parse(render
-      ? await NativeAgentTools.renderPage(requestKey, address)
-      : await NativeAgentTools.fetchPage(requestKey, address));
+    const request = render ? NativeAgentTools.renderPage(requestKey, address) : NativeAgentTools.fetchPage(requestKey, address);
+    const raw = timeoutMs === undefined ? await request : await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => { cancel(); reject(new Error('Page retrieval timed out')); }, timeoutMs);
+      }),
+    ]);
+    const result: Page = JSON.parse(raw);
     if (context.signal.aborted) throw new Error('Request cancelled');
     if (typeof result.text !== 'string' || typeof result.fetchedAt !== 'string' || !Array.isArray(result.links)) throw new Error('Invalid page');
     publicHttpsUrl(result.url);
     return result;
-  } finally { context.signal.removeEventListener('abort', cancel); }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    context.signal.removeEventListener('abort', cancel);
+  }
 }
-
-const MAX_CANDIDATE_SITES = 100;
-const SCRAPE_BATCH_SIZE = 6;
 
 interface SearchCandidate {
   url: string;
   title: string;
   snippet?: string;
-  score?: number;
-  matchedCount?: number;
 }
 
-function tokenizeQuery(text: string): string[] {
-  const all = text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
-  const substantive = [...new Set(all)].filter(token => token.length >= 2);
-  return substantive.length ? substantive : [...new Set(all)];
+const QUERY_FILLER = new Set(
+  'a an and are as at by can did do does for from how i in is it me of on or that the this to what when where which who why with please find search web website websites online official current latest today recent update updates मुझे क्या कैसे की के का में है और'.split(' ')
+);
+const BROAD_TERMS = new Set('new news weather forecast results result price information details मौसम समाचार'.split(' '));
+
+function words(text: string): string[] {
+  return text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) || [];
 }
 
-function computeTokenWeights(tokens: string[], corpusTexts: string[]): Map<string, number> {
-  const total = Math.max(1, corpusTexts.length);
-  const weights = new Map<string, number>();
-  for (const token of tokens) {
-    let df = 0;
-    for (const doc of corpusTexts) {
-      if (doc.includes(token)) df += 1;
-    }
-    const idf = Math.log(1 + total / (df + 1));
-    const lenFactor = Math.min(2.5, 0.5 + token.length / 4);
-    weights.set(token, idf * lenFactor);
-  }
-  return weights;
+function topicTerms(query: string): string[] {
+  return [...new Set(words(query).filter(term => !QUERY_FILLER.has(term)))];
 }
 
-function scoreTextRelevance(
-  haystack: string,
-  tokens: string[],
-  weights: Map<string, number>
-): { score: number; matchedCount: number; coverage: number } {
-  if (!tokens.length) return { score: 1, matchedCount: 0, coverage: 1 };
-  const lower = haystack.normalize('NFKC').toLowerCase();
-  let score = 0;
-  let matchedCount = 0;
-  let totalWeight = 0;
-  for (const token of tokens) {
-    const w = weights.get(token) ?? 1;
-    totalWeight += w;
-    if (lower.includes(token)) {
-      score += w;
-      matchedCount += 1;
-    }
-  }
-  return {
-    score,
-    matchedCount,
-    coverage: totalWeight > 0 ? score / totalWeight : 0,
-  };
+function matchingTerms(terms: string[], text: string): number {
+  const vocabulary = new Set(words(text));
+  return terms.reduce((count, term) => count + Number(vocabulary.has(term)), 0);
 }
 
-function rankDiverseCandidates(items: SearchCandidate[], tokens: string[], limit: number): SearchCandidate[] {
-  const unique: SearchCandidate[] = [];
-  const seenUrls = new Set<string>();
-  for (const item of items) {
-    if (!seenUrls.has(item.url)) {
-      seenUrls.add(item.url);
-      unique.push(item);
-    }
-  }
-  const corpus = unique.map(item => `${item.title} ${item.snippet ?? ''} ${item.url}`.toLowerCase());
-  const weights = computeTokenWeights(tokens, corpus);
-  const scored = unique.map((item, idx) => {
-    const rel = scoreTextRelevance(corpus[idx], tokens, weights);
-    return { ...item, score: rel.score, matchedCount: rel.matchedCount };
+function coversSubject(text: string, terms: string[], subject: string[]): boolean {
+  if (subject.length) return matchingTerms(subject, text) === subject.length;
+  const identifiers = terms.filter(term => !BROAD_TERMS.has(term));
+  return !identifiers.length || matchingTerms(identifiers, text) > 0;
+}
+
+function rankResults(candidates: SearchCandidate[], terms: string[], subject: string[]): SearchCandidate[] {
+  const seen = new Set<string>();
+  const ranked = candidates.flatMap(candidate => {
+    if (seen.has(candidate.url)) return [];
+    const { host, suffix } = splitHttpsUrl(candidate.url);
+    const path = suffix.split('?')[0];
+    const label = candidate.title + ' ' + host + ' ' + path;
+    const description = label + ' ' + (candidate.snippet || '');
+    if (!coversSubject(description, terms, subject)) return [];
+    const matches = matchingTerms(terms, description);
+    if (matches < Math.min(2, terms.length)) return [];
+    seen.add(candidate.url);
+    const score = matches * 4 + matchingTerms(terms, candidate.title) * 2 +
+      matchingTerms(terms, path) + Number(path.length > 1) * 0.25;
+    return [{ candidate, score }];
   });
-  const anyMatched = scored.some(item => (item.matchedCount ?? 0) > 0);
-  const filtered = anyMatched && tokens.length >= 2
-    ? scored.filter(item => (item.matchedCount ?? 0) > 0)
-    : scored;
-  filtered.sort((a, b) => (b.matchedCount ?? 0) - (a.matchedCount ?? 0) || (b.score ?? 0) - (a.score ?? 0));
-
-  const byDistinctHost: SearchCandidate[] = [];
-  const seenHosts = new Set<string>();
-  const overflow: SearchCandidate[] = [];
-  for (const item of filtered) {
-    const host = splitHttpsUrl(item.url).host;
-    if (!seenHosts.has(host)) {
-      seenHosts.add(host);
-      byDistinctHost.push(item);
-    } else {
-      overflow.push(item);
-    }
-  }
-  return [...byDistinctHost, ...overflow].slice(0, limit);
+  return ranked.sort((a, b) => b.score - a.score).map(item => item.candidate);
 }
 
-function buildPageEvidence(page: Page, question: string, budget: number): string {
-  const fullText = page.text.trim();
-  if (fullText.length <= budget) return fullText;
-  const trimmedQ = question.trim();
-  if (trimmedQ && !/\bsummari[sz]e|summary|overview\b/iu.test(trimmedQ)) {
-    const headBudget = Math.floor(budget * 0.45);
-    const head = fullText.slice(0, headBudget).trim();
-    const rest = fullText.slice(headBudget);
-    const restBudget = Math.max(0, budget - head.length - 2);
-    if (restBudget > 120) {
-      const matched = retrieveContext(trimmedQ, rest, restBudget) || retrieveContext('summarize', rest, restBudget);
-      if (matched) return `${head}\n\n${matched}`.slice(0, budget).trim();
-    }
-    return fullText.slice(0, budget).trim();
+function buildPageEvidence(page: Page, question: string, budget: number, subject: string[] = []): string {
+  const body = page.text.trim();
+  if (!question.trim() || /^(?:summari[sz]e|summary|overview|सारांश|संक्षेप)$/iu.test(question.trim())) {
+    return body.length <= budget ? body : retrieveContext('summarize', body, budget);
   }
-  return (retrieveContext('summarize', fullText, budget) || fullText.slice(0, budget)).trim();
+  const terms = topicTerms(question);
+  if (!terms.length) return '';
+  const chunks = chunkText(body, Math.min(600, budget));
+  const ranked = lexicalRetriever.retrieve(terms.join(' '), chunks, 6);
+  const passages = ranked.filter(chunk => {
+    const context = page.title + ' ' + chunk.text;
+    return coversSubject(context, terms, subject) &&
+      matchingTerms(terms, context) >= Math.min(terms.length, Math.max(2, Math.ceil(terms.length / 2)));
+  }).sort((a, b) => matchingTerms(terms, b.text) - matchingTerms(terms, a.text));
+  return passages.map(chunk => chunk.text).join('\n\n').slice(0, budget).trim();
 }
 
 async function readPage(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult> {
@@ -324,14 +294,14 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
     (page !== undefined &&
       !BLOCKED_TITLE_RE.test(page.title) &&
       (page.mimeType === 'text/html' || page.mimeType === 'application/xhtml+xml') &&
-      (page.text.trim().length < 80 || JS_REQUIRED_RE.test(page.text)));
+      (page.text.trim().length < 80 || isJavaScriptShell(page)));
 
   if (shouldRender) {
     try {
       page = await fetchPage(page ? page.url : address, context, true);
     } catch (error) {
       if (context.signal.aborted) throw error;
-      if (!page || page.text.trim().length < 80 || JS_REQUIRED_RE.test(page.text)) {
+      if (!page || page.text.trim().length < 80 || isJavaScriptShell(page)) {
         const msg = error instanceof Error ? error.message : '';
         if (!ESCALATABLE_HTTP_RE.test(msg) && initialBlocked) {
           return {
@@ -371,25 +341,28 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
   }
 
   const blocked = BLOCKED_TITLE_RE.test(page.title);
-  if (blocked || page.text.trim().length < 80) return {
+  if (blocked || isJavaScriptShell(page) || page.text.trim().length < 80) return {
     status: 'unavailable',
     userMessage: 'Page requires JavaScript verification or sign-in',
     content: 'Page blocked or empty. Read another URL instead.',
   };
 
-  const text = buildPageEvidence(page, question, evidenceBudget);
+  let text = buildPageEvidence(page, question, evidenceBudget);
+  if (!text) return { status: 'no_evidence', userMessage: 'No matching passage on this page',
+    content: 'The page did not provide a relevant passage. Try another result or refine the query.' };
   const links = page.links.slice(0, 5);
-  recordSources(context, [address, page.url, ...links.map(link => link.url)]);
-  return {
-    status: text.length < page.text.trim().length || page.truncated ? 'partial' : 'ok',
-    content: JSON.stringify({
-      evidence: text,
-      links,
-      truncated: text.length < page.text.trim().length || page.truncated,
-      note: 'Answer from evidence with URL. Read a link or another site if info is missing.',
-    }),
-    sources: [{ id: context.requestId, title: page.title, url: page.url, fetchedAt: page.fetchedAt }],
+  const sources = [{ id: context.requestId, title: page.title, url: page.url, fetchedAt: page.fetchedAt }];
+  const response = (): ToolResult => {
+    const truncated = text.length < page.text.trim().length || page.truncated;
+    return { status: truncated ? 'partial' : 'ok', sources, content: JSON.stringify({ evidence: text, links, truncated }) };
   };
+  while (utf8Length(JSON.stringify(response())) > context.maxResultBytes) {
+    if (links.length) links.pop();
+    else if (text.length > 100) text = text.slice(0, Math.floor(text.length * 0.75)).trimEnd();
+    else return { status: 'unavailable', content: 'Insufficient context for page evidence and its source URL.' };
+  }
+  recordSources(context, [address, page.url, ...links.map(link => link.url)]);
+  return response();
 }
 
 async function search(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult> {
@@ -397,224 +370,99 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   if (state.searchesUsed >= 3) return {
     status: 'unavailable', content: 'Search limit for turn reached; read returned URLs.',
   };
-  const query = input.query as string;
-  const queryTokens = tokenizeQuery(query);
-  const ddgHtml = new URL('https://html.duckduckgo.com/html/');
-  ddgHtml.searchParams.set('q', query);
-  const ddgLite = new URL('https://lite.duckduckgo.com/lite/');
-  ddgLite.searchParams.set('q', query);
-  const bingP1 = new URL('https://www.bing.com/search');
-  bingP1.searchParams.set('q', query);
-  bingP1.searchParams.set('ensearch', '1');
-  const bingP2 = new URL('https://www.bing.com/search');
-  bingP2.searchParams.set('q', query);
-  bingP2.searchParams.set('ensearch', '1');
-  bingP2.searchParams.set('first', '11');
-  const bingP3 = new URL('https://www.bing.com/search');
-  bingP3.searchParams.set('q', query);
-  bingP3.searchParams.set('ensearch', '1');
-  bingP3.searchParams.set('first', '21');
-
-  const discovered: SearchCandidate[] = [];
-  let sawChallenge = false;
-  let subSeq = 0;
-  const nextReqKey = () => `${context.requestId}:${++subSeq}`;
-
-  // Fetch multi-engine search pages sequentially/in small batches cleanly.
-  const searchWaves = [
-    [ddgHtml.toString(), ddgLite.toString(), bingP1.toString()],
-    [bingP2.toString(), bingP3.toString()],
-  ];
-  for (const wave of searchWaves) {
-    if (context.signal.aborted) throw new Error('Request cancelled');
-    const waveResults = await Promise.allSettled(
-      wave.map(endpoint => fetchPage(endpoint, context, false, nextReqKey()))
-    );
-    for (const outcome of waveResults) {
-      if (outcome.status === 'fulfilled') {
-        if (isBlockedSearchPage(outcome.value)) {
-          sawChallenge = true;
-        } else {
-          discovered.push(...extractSearchResults(outcome.value));
-        }
-      }
-    }
-    if (context.signal.aborted) throw new Error('Request cancelled');
-    if (discovered.length >= 20) break;
+  const suppliedQuery = (input.query as string).trim();
+  const subjectText = typeof input.subject === 'string' ? input.subject.trim() : '';
+  const subject = topicTerms(subjectText);
+  const query = matchingTerms(subject, suppliedQuery) === subject.length ? suppliedQuery : subjectText + ' ' + suppliedQuery;
+  const site = query.match(/(?:^|\s)site:([\w.-]+)(?=\s|$)/i);
+  const terms = topicTerms(site ? query.replace(site[0], ' ') : query);
+  if (!terms.length || terms.every(term => BROAD_TERMS.has(term))) {
+    return { status: 'no_evidence', userMessage: 'A more specific search is needed',
+      content: 'Use the subject, place, product, or event from the user’s question. Ask for the missing detail if the user did not supply it.' };
   }
-
-  // If raw HTTP search engines are blocked or throttled on mobile carrier IPs, escalate once to Chromium WebView.
-  if (!discovered.length && !context.signal.aborted && NativeAgentTools?.renderPage) {
-    try {
-      const rendered = await fetchPage(bingP1.toString(), context, true);
-      if (isBlockedSearchPage(rendered)) {
-        sawChallenge = true;
-      } else {
-        discovered.push(...extractSearchResults(rendered));
-      }
-    } catch {
-      if (context.signal.aborted) throw new Error('Request cancelled');
-    }
-  }
-
-  let frontier = rankDiverseCandidates(discovered, queryTokens, MAX_CANDIDATE_SITES);
-  if (!frontier.length) return {
-    status: 'unavailable',
-    userMessage: sawChallenge
-      ? 'Search engines blocked automated lookup — paste a direct HTTPS URL'
-      : 'No web search results extracted — paste a direct HTTPS URL',
-    content: 'Search blocked or empty. Ask for a URL; do not guess.',
-  };
-
   state.searchesUsed += 1;
-  state.restrictedToAllowed = true;
-  recordSources(context, frontier.map(result => result.url));
+  const encoded = encodeURIComponent(query);
+  let sawChallenge = false;
+  let sawOrganicLinks = false;
+  async function discover(endpoint: string, key: string): Promise<SearchCandidate[]> {
+    const page = await fetchPage(endpoint, context, false, context.requestId + ':' + key, 6500);
+    if (isBlockedSearchPage(page) || page.httpStatus === 202) { sawChallenge = true; return []; }
+    const actual = splitHttpsUrl(page.url);
+    const expected = splitHttpsUrl(endpoint);
+    const path = (suffix: string) => suffix.split('?')[0].replace(/\/$/, '');
+    if (actual.host !== expected.host || path(actual.suffix) !== path(expected.suffix)) return [];
+    let links = extractSearchResults(page);
+    if (site) {
+      const domain = site[1].toLowerCase();
+      links = links.filter(link => {
+        const host = splitHttpsUrl(link.url).host;
+        return host === domain || host.endsWith('.' + domain);
+      });
+    }
+    if (links.length) sawOrganicLinks = true;
+    return links;
+  }
 
-  const scrapeDeadline = Date.now() + 16000;
-  const visitedUrls = new Set<string>();
-  const queuedUrls = new Set(frontier.map(item => item.url));
-  const collectedRaw: Array<{ page: Page; host: string; relevance: number; matchedCount: number }> = [];
-  const fallbackCandidates: SearchCandidate[] = [];
-
-  let cursor = 0;
-  while (
-    cursor < frontier.length &&
-    visitedUrls.size < MAX_CANDIDATE_SITES &&
-    Date.now() < scrapeDeadline
-  ) {
+  const providers = await Promise.allSettled([
+    discover('https://html.duckduckgo.com/html/?q=' + encoded, 'ddg'),
+    discover('https://www.bing.com/search?q=' + encoded, 'bing'),
+  ]);
+  if (context.signal.aborted) throw new Error('Request cancelled');
+  let candidates = rankResults(providers.flatMap(result => result.status === 'fulfilled' ? result.value : []), terms, subject);
+  if (!candidates.length) {
+    const lite = await discover('https://lite.duckduckgo.com/lite/?q=' + encoded, 'lite').catch(() => []);
     if (context.signal.aborted) throw new Error('Request cancelled');
-    // Stop early once several strong distinct-domain pages are verified.
-    if (collectedRaw.filter(item => item.relevance >= 0.5).length >= 5) break;
-
-    const batch: SearchCandidate[] = [];
-    while (cursor < frontier.length && batch.length < SCRAPE_BATCH_SIZE) {
-      const candidate = frontier[cursor];
-      cursor += 1;
-      if (!visitedUrls.has(candidate.url)) {
-        visitedUrls.add(candidate.url);
-        batch.push(candidate);
-      }
-    }
-    if (!batch.length) break;
-
-    const batchOutcomes = await Promise.allSettled(
-      batch.map(candidate => fetchPage(candidate.url, context, false, nextReqKey()))
-    );
-    const batchTexts = batchOutcomes.map(outcome =>
-      outcome.status === 'fulfilled' ? `${outcome.value.title} ${outcome.value.text.slice(0, 4000)}`.toLowerCase() : ''
-    );
-    const pageWeights = computeTokenWeights(queryTokens, batchTexts.filter(Boolean));
-
-    batchOutcomes.forEach((outcome, index) => {
-      const candidate = batch[index];
-      if (outcome.status !== 'fulfilled') {
-        fallbackCandidates.push(candidate);
-        return;
-      }
-      const fetched = outcome.value;
-      if (BLOCKED_TITLE_RE.test(fetched.title) || fetched.text.trim().length < 80 || JS_REQUIRED_RE.test(fetched.text)) {
-        fallbackCandidates.push(candidate);
-        return;
-      }
-      const rel = scoreTextRelevance(`${fetched.title} ${fetched.text.slice(0, 6000)}`, queryTokens, pageWeights);
-      if (rel.matchedCount > 0 || queryTokens.length <= 1) {
-        collectedRaw.push({
-          page: fetched,
-          host: splitHttpsUrl(fetched.url).host,
-          relevance: rel.coverage,
-          matchedCount: rel.matchedCount,
-        });
-        // Expand frontier dynamically with high-relevance outbound links up to 100 sites.
-        if (frontier.length < MAX_CANDIDATE_SITES && fetched.links.length) {
-          const outbound = rankDiverseCandidates(
-            fetched.links.map(l => ({ url: l.url, title: l.title, snippet: l.snippet })),
-            queryTokens,
-            20
-          ).filter(item => (item.matchedCount ?? 0) > 0 && !queuedUrls.has(item.url));
-          for (const extra of outbound) {
-            if (frontier.length >= MAX_CANDIDATE_SITES) break;
-            queuedUrls.add(extra.url);
-            frontier.push(extra);
-            recordSources(context, [extra.url]);
-          }
-        }
-      } else {
-        fallbackCandidates.push(candidate);
-      }
-    });
+    candidates = rankResults(lite, terms, subject);
   }
-
-  // Fallback to one Chromium render if static HTTP scraping found zero usable sites.
-  if (!collectedRaw.length && fallbackCandidates.length && !context.signal.aborted && Date.now() < scrapeDeadline && NativeAgentTools?.renderPage) {
-    try {
-      const rendered = await fetchPage(fallbackCandidates[0].url, context, true);
-      if (!BLOCKED_TITLE_RE.test(rendered.title) && rendered.text.trim().length >= 80) {
-        const weights = computeTokenWeights(queryTokens, [`${rendered.title} ${rendered.text.slice(0, 4000)}`.toLowerCase()]);
-        const rel = scoreTextRelevance(`${rendered.title} ${rendered.text.slice(0, 6000)}`, queryTokens, weights);
-        collectedRaw.push({
-          page: rendered,
-          host: splitHttpsUrl(rendered.url).host,
-          relevance: rel.coverage,
-          matchedCount: rel.matchedCount,
-        });
-      }
-    } catch {
-      if (context.signal.aborted) throw new Error('Request cancelled');
-    }
-  }
-
-  // Sort by highest query-token coverage & relevance, picking diverse websites up to budget.
-  collectedRaw.sort((a, b) => b.matchedCount - a.matchedCount || b.relevance - a.relevance);
-  const packedSiteCount = Math.min(5, Math.max(1, collectedRaw.length));
-  const perSiteBudget = Math.max(350, Math.floor((context.maxResultBytes * 0.74) / packedSiteCount));
-  const pages: Array<{ url: string; title: string; text: string; truncated: boolean }> = [];
-  const sources: NonNullable<ToolResult['sources']> = [];
-  const packedHosts = new Set<string>();
-
-  for (const item of collectedRaw) {
-    if (pages.length >= 5) break;
-    if (packedHosts.has(item.host) && collectedRaw.some(other => !packedHosts.has(other.host) && !pages.some(p => p.url === other.page.url))) {
-      continue;
-    }
-    packedHosts.add(item.host);
-    const text = buildPageEvidence(item.page, query, perSiteBudget);
-    pages.push({
-      url: item.page.url,
-      title: item.page.title,
-      text,
-      truncated: text.length < item.page.text.trim().length || item.page.truncated,
-    });
-    sources.push({
-      id: `${context.requestId}-${pages.length}`,
-      title: item.page.title,
-      url: item.page.url,
-      fetchedAt: item.page.fetchedAt,
-    });
-    recordSources(context, [item.page.url, ...item.page.links.slice(0, 8).map(l => l.url)]);
-  }
-
-  const remainingCandidates = frontier
-    .filter(item => !pages.some(p => p.url === item.url))
-    .slice(0, 8)
-    .map(({ url, title, snippet }) => ({ url, title, ...(snippet ? { snippet } : {}) }));
-
-  return {
-    status: 'ok',
-    content: JSON.stringify(
-      pages.length
-        ? {
-            scannedSites: visitedUrls.size,
-            pages,
-            moreResults: remainingCandidates,
-            note: 'Answer directly from pages with URLs. Call web_read on moreResults if info is missing.',
-          }
-        : {
-            results: remainingCandidates,
-            note: 'Call web_read on relevant URLs to render/read full pages.',
-          }
-    ),
-    ...(sources.length ? { sources } : {}),
+  if (!candidates.length) return {
+    status: sawOrganicLinks ? 'no_evidence' : 'unavailable',
+    userMessage: sawChallenge ? 'Search engines blocked automated lookup' :
+      sawOrganicLinks ? 'No results matched the subject' : 'Could not extract search results',
+    content: 'No relevant result was available. Refine the query with the exact subject or ask for a direct URL.',
   };
+
+  const visits = await Promise.allSettled(candidates.slice(0, 4).map((candidate, index) =>
+    fetchPage(candidate.url, context, false, context.requestId + ':page' + index, 8500)));
+  if (context.signal.aborted) throw new Error('Request cancelled');
+
+  const pages: Array<{ url: string; text: string }> = [];
+  const results: SearchCandidate[] = [];
+  const sources: NonNullable<ToolResult['sources']> = [];
+  const content = () => JSON.stringify({
+    ...(pages.length ? { pages } : {}),
+    ...(results.length ? { results } : {}),
+    note: 'Cite passages. Read a result URL if the answer is missing.',
+  });
+  const fits = () => utf8Length(JSON.stringify({ status: 'ok', content: content(),
+    ...(sources.length ? { sources } : {}) })) <= context.maxResultBytes;
+  for (const outcome of visits) {
+    if (outcome.status !== 'fulfilled') continue;
+    const page = outcome.value;
+    if (page.httpStatus === 202 || isBlockedSearchPage(page) || isJavaScriptShell(page) ||
+        page.text.trim().length < 80 || sources.some(source => source.url === page.url)) continue;
+    const passage = buildPageEvidence(page, terms.join(' '), Math.min(900, Math.max(180, Math.floor(context.maxResultBytes / 3))), subject);
+    if (!passage) continue;
+    const source = { id: context.requestId + '-' + (pages.length + 1), title: page.title, url: page.url, fetchedAt: page.fetchedAt };
+    sources.push(source);
+    pages.push({ url: page.url, text: passage });
+    if (!fits()) { pages.pop(); sources.pop(); }
+  }
+  for (const candidate of candidates) {
+    if (sources.some(source => source.url === candidate.url)) continue;
+    results.push(candidate);
+    if (!fits()) {
+      results.pop();
+      results.push({ url: candidate.url, title: candidate.title.slice(0, 60) });
+      if (!fits()) results.pop();
+    }
+    if (results.length >= 5) break;
+  }
+  if (!pages.length && !results.length) return {
+    status: 'unavailable', content: 'The available context cannot fit a complete source. Start a shorter conversation.',
+  };
+  state.restrictedToAllowed = true;
+  recordSources(context, [...sources, ...results].map(item => item.url));
+  return { status: 'ok', content: content(), ...(sources.length ? { sources } : {}) };
 }
 
 const webPlugin: AgentPlugin = {
@@ -650,10 +498,11 @@ const webPlugin: AgentPlugin = {
       },
     },
     {
-      name: 'web_search', description: 'Search multiple engines and scan up to 100 related websites dynamically. Use web_read for full text or more URLs.',
+      name: 'web_search', description: 'Find pages about a specific subject and visit the strongest matches. Cite retrieved passages. Read a result URL when more evidence is needed.',
       statusLabel: 'Searching related sites…',
       parameters: { type: 'object', properties: {
-        query: { type: 'string', description: 'Complete subject search query preserving all key entities and terms (never a single generic word).', maxLength: 300 },
+        query: { type: 'string', description: 'Use public search terms only. Include the named subject and requested fact, plus any place, version or date the user specified.', maxLength: 300 },
+        subject: { type: 'string', description: 'The exact identifying name from the question, e.g. Safdarjung or FlatList. Omit for broad questions.', maxLength: 90 },
       }, required: ['query'], additionalProperties: false }, execute: search,
     },
   ],

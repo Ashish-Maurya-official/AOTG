@@ -33,7 +33,7 @@ function validate(value: unknown, schema: ParameterSchema, depth = 0): JsonValue
   throw new Error('Invalid tool arguments');
 }
 
-function utf8Length(text: string): number {
+export function utf8Length(text: string): number {
   return Array.from(text).reduce((size, character) => {
     const code = character.codePointAt(0)!;
     return size + (code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4);
