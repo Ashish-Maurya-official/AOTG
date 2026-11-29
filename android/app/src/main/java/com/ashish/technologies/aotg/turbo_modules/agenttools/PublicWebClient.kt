@@ -1,6 +1,8 @@
 package com.ashish.technologies.aotg.turbo_modules.agenttools
 
 import okhttp3.Call
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -9,6 +11,9 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import org.jsoup.parser.Parser
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.Proxy
@@ -21,6 +26,20 @@ internal class PublicWebClient {
     companion object {
         const val MAX_BYTES = 2 * 1024 * 1024
         const val MAX_TEXT_CHARS = 64000
+        const val MAX_TAG_COUNT = 40000
+        const val MAX_RENDER_HTML_CHARS = 1_500_000
+        private const val BROWSER_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val CONTAINER_TAGS = setOf(
+            "h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "pre", "blockquote",
+            "dt", "dd", "figcaption", "caption", "summary", "tr", "table",
+            "div", "section", "article", "main", "ul", "ol", "dl", "tbody", "thead", "tfoot"
+        )
+        private val SKIP_CHROME_LINK_TEXT = setOf(
+            "privacy", "privacy policy", "terms", "terms of service", "terms of use",
+            "cookie policy", "cookies", "sign in", "log in", "login", "sign up", "register",
+            "skip to content", "skip to main content", "advertise", "about us", "contact us"
+        )
 
         // Stop consuming nested/overlapping DOM blocks once evidence is full.
         // Joining everything first can amplify a small nested page into a huge string.
@@ -61,6 +80,321 @@ internal class PublicWebClient {
             }
             return url
         }
+
+        internal fun verifyPublicHost(host: String): Boolean = runCatching {
+            val addresses = InetAddress.getAllByName(host)
+            addresses.isNotEmpty() && addresses.all(::isPublicAddress)
+        }.getOrDefault(false)
+
+        internal data class ExtractedLink(val url: String, val title: String, val snippet: String = "")
+        internal data class ExtractedPage(
+            val title: String,
+            val text: String,
+            val truncated: Boolean,
+            val links: List<ExtractedLink>
+        )
+
+        private class BoundedJsonParser(private val src: String) {
+            private var pos = 0
+
+            fun parse(depth: Int = 0): Any? {
+                if (depth > 8) error("JSON nesting too deep")
+                skipWs()
+                if (pos >= src.length) error("Unexpected EOF")
+                return when (src[pos]) {
+                    '{' -> parseObject(depth)
+                    '[' -> parseArray(depth)
+                    '"' -> parseString()
+                    't' -> consume("true", true)
+                    'f' -> consume("false", false)
+                    'n' -> consume("null", null)
+                    else -> parseNumber()
+                }
+            }
+
+            private fun skipWs() {
+                while (pos < src.length && src[pos].isWhitespace()) pos++
+            }
+
+            private fun consume(literal: String, value: Any?): Any? {
+                check(src.startsWith(literal, pos)) { "Invalid token" }
+                pos += literal.length
+                return value
+            }
+
+            private fun parseObject(depth: Int): Map<String, Any?> {
+                pos++ // '{'
+                val map = LinkedHashMap<String, Any?>()
+                skipWs()
+                if (pos < src.length && src[pos] == '}') { pos++; return map }
+                while (pos < src.length) {
+                    skipWs()
+                    val key = parseString()
+                    skipWs()
+                    check(pos < src.length && src[pos] == ':') { "Expected ':'" }
+                    pos++
+                    map[key] = parse(depth + 1)
+                    skipWs()
+                    if (pos < src.length && src[pos] == ',') { pos++; continue }
+                    if (pos < src.length && src[pos] == '}') { pos++; break }
+                    error("Expected ',' or '}'")
+                }
+                return map
+            }
+
+            private fun parseArray(depth: Int): List<Any?> {
+                pos++ // '['
+                val list = ArrayList<Any?>()
+                skipWs()
+                if (pos < src.length && src[pos] == ']') { pos++; return list }
+                while (pos < src.length) {
+                    list.add(parse(depth + 1))
+                    skipWs()
+                    if (pos < src.length && src[pos] == ',') { pos++; continue }
+                    if (pos < src.length && src[pos] == ']') { pos++; break }
+                    error("Expected ',' or ']'")
+                }
+                return list
+            }
+
+            private fun parseString(): String {
+                check(pos < src.length && src[pos] == '"') { "Expected '\"'" }
+                pos++
+                val sb = StringBuilder()
+                while (pos < src.length) {
+                    val ch = src[pos++]
+                    when (ch) {
+                        '"' -> return sb.toString()
+                        '\\' -> {
+                            check(pos < src.length) { "Unterminated escape" }
+                            when (val esc = src[pos++]) {
+                                '"', '\\', '/' -> sb.append(esc)
+                                'b' -> sb.append('\b')
+                                'f' -> sb.append('\u000C')
+                                'n' -> sb.append('\n')
+                                'r' -> sb.append('\r')
+                                't' -> sb.append('\t')
+                                'u' -> {
+                                    check(pos + 4 <= src.length) { "Invalid unicode escape" }
+                                    sb.append(src.substring(pos, pos + 4).toInt(16).toChar())
+                                    pos += 4
+                                }
+                                else -> sb.append(esc)
+                            }
+                        }
+                        else -> sb.append(ch)
+                    }
+                }
+                error("Unterminated string")
+            }
+
+            private fun parseNumber(): String {
+                val start = pos
+                while (pos < src.length && (src[pos] in '0'..'9' || src[pos] in listOf('-', '+', '.', 'e', 'E'))) {
+                    pos++
+                }
+                check(pos > start) { "Invalid number" }
+                return src.substring(start, pos)
+            }
+        }
+
+        private val SKIP_JSONLD_KEYS = setOf(
+            "@context", "@type", "@id", "url", "sameAs", "image", "logo",
+            "potentialAction", "target", "mainEntityOfPage", "thumbnailUrl"
+        )
+
+        private fun collectJsonLdFields(node: Any?, out: MutableList<String>, depth: Int = 0, prefix: String = "") {
+            if (depth > 3 || out.size >= 24 || node == null) return
+            when (node) {
+                is List<*> -> {
+                    node.take(8).forEach { collectJsonLdFields(it, out, depth + 1, prefix) }
+                }
+                is Map<*, *> -> {
+                    node["@graph"]?.let { collectJsonLdFields(it, out, depth + 1, prefix) }
+                    for ((rawKey, value) in node) {
+                        if (out.size >= 24) break
+                        val key = rawKey?.toString()?.trim().orEmpty()
+                        if (key.isEmpty() || key == "@graph" || key in SKIP_JSONLD_KEYS || value == null) continue
+                        val label = if (prefix.isEmpty()) key else "$prefix.$key"
+                        when (value) {
+                            is Map<*, *>, is List<*> -> collectJsonLdFields(value, out, depth + 1, label)
+                            else -> {
+                                val cleaned = value.toString().trim().replace(Regex("\\s+"), " ")
+                                if (cleaned.isNotEmpty() && cleaned != "null" &&
+                                    !cleaned.startsWith("http://", ignoreCase = true) &&
+                                    !cleaned.startsWith("https://", ignoreCase = true)
+                                ) {
+                                    out.add("$label: ${cleaned.take(300)}")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun extractStructuredMetadata(document: Document): List<String> {
+            val meta = LinkedHashSet<String>()
+            val ogTitle = document.selectFirst("meta[property=og:title]")?.attr("content")?.trim().orEmpty()
+            val description = document.selectFirst("meta[name=description],meta[property=og:description]")
+                ?.attr("content")?.trim().orEmpty()
+            val published = document.selectFirst(
+                "meta[property=article:published_time],meta[name=pubdate],meta[name=date],meta[name=publish-date],meta[property=og:updated_time]"
+            )?.attr("content")?.trim().orEmpty()
+            if (ogTitle.isNotEmpty() && ogTitle != document.title().trim()) meta.add("Title: ${ogTitle.take(200)}")
+            if (published.isNotEmpty()) meta.add("Published: ${published.take(80)}")
+            if (description.isNotEmpty()) meta.add("Summary: ${description.take(400)}")
+            val ldItems = mutableListOf<String>()
+            document.select("script[type=application/ld+json]").take(5).forEach { tag ->
+                val raw = tag.data().trim()
+                if (raw.isNotEmpty() && raw.length <= 65536) {
+                    runCatching { BoundedJsonParser(raw).parse() }.getOrNull()?.let { parsed ->
+                        collectJsonLdFields(parsed, ldItems)
+                    }
+                }
+            }
+            ldItems.forEach { meta.add(it) }
+            return meta.take(10)
+        }
+
+        private fun collectReadableBlocks(element: Element, blocks: MutableList<String>, charBudget: IntArray) {
+            if (charBudget[0] > MAX_TEXT_CHARS) return
+            val tag = element.tagName().lowercase()
+            fun appendBlock(raw: String) {
+                val clean = raw.trim().replace(Regex("\\s+"), " ")
+                if (clean.isEmpty() || blocks.lastOrNull() == clean) return
+                blocks.add(clean)
+                charBudget[0] += clean.length + 2
+            }
+            when (tag) {
+                "h1", "h2", "h3", "h4", "h5", "h6" -> {
+                    val level = tag[1].digitToInt().coerceIn(1, 4)
+                    val heading = element.text().trim()
+                    if (heading.isNotEmpty()) appendBlock("${"#".repeat(level)} $heading")
+                    return
+                }
+                "tr" -> {
+                    val cells = element.children()
+                        .filter { it.tagName().equals("th", true) || it.tagName().equals("td", true) }
+                        .map { it.text().trim().replace(Regex("\\s+"), " ") }
+                        .filter { it.isNotEmpty() }
+                    if (cells.isNotEmpty()) appendBlock(cells.joinToString(" | "))
+                    return
+                }
+                "p", "li", "pre", "blockquote", "dt", "dd", "figcaption", "caption", "summary", "entry", "item" -> {
+                    appendBlock(element.text())
+                    return
+                }
+            }
+            val hasNestedBlocks = element.children().any { child ->
+                val childTag = child.tagName().lowercase()
+                childTag in CONTAINER_TAGS ||
+                    child.selectFirst("h1,h2,h3,h4,h5,h6,p,li,tr,table,div,section,ul,ol,article,blockquote,pre,dt,dd") != null
+            }
+            if (!hasNestedBlocks) {
+                appendBlock(element.text())
+                return
+            }
+            val own = element.ownText().trim()
+            if (own.length >= 2) appendBlock(own)
+            for (child in element.children()) {
+                if (charBudget[0] > MAX_TEXT_CHARS) break
+                collectReadableBlocks(child, blocks, charBudget)
+            }
+        }
+
+        internal fun extractHtmlData(document: Document, urlHost: String): ExtractedPage {
+            val metadataLines = extractStructuredMetadata(document)
+            // Keep content inside form wrappers if present, removing site chrome, headers/menus, and hidden elements.
+            document.select("script,style,noscript,iframe,svg,canvas,template,input,button,textarea,select,option,[hidden],[aria-hidden=true],[role=navigation],[role=menubar],[role=menu],[role=banner],menu,nav,footer,header:not(article header):not(main header)").remove()
+            val bodyNode = document.body()
+            val bodyLen = bodyNode?.text()?.trim()?.length ?: 0
+            val articles = document.select("article")
+            val singleMainArticle = if (articles.size == 1) articles.firstOrNull() else null
+            val largestArticle = articles.maxByOrNull { it.text().trim().length }
+            val main = document.selectFirst("main,[role=main]")
+            val mainLen = main?.text()?.trim()?.length ?: 0
+            val root = when {
+                singleMainArticle != null && singleMainArticle.text().trim().length >= 200 -> singleMainArticle
+                largestArticle != null && bodyLen > 0 &&
+                    largestArticle.text().trim().length >= 300 &&
+                    largestArticle.text().trim().length * 10 >= bodyLen * 4 -> largestArticle
+                main != null && (mainLen >= 400 || (bodyLen > 0 && mainLen * 10 >= bodyLen * 4)) -> main
+                else -> bodyNode ?: largestArticle ?: main ?: document
+            }
+            val blocks = ArrayList<String>()
+            val budget = intArrayOf(0)
+            collectReadableBlocks(root, blocks, budget)
+            if (blocks.isEmpty()) {
+                val fallback = root.text().trim()
+                if (fallback.isNotEmpty()) blocks.add(fallback)
+            }
+            val combinedBlocks = if (metadataLines.isEmpty()) {
+                blocks
+            } else {
+                metadataLines + blocks
+            }
+            val text = boundedJoin(combinedBlocks.asSequence(), "\n\n")
+            val links = ArrayList<ExtractedLink>()
+            val seenUrls = HashSet<String>()
+            fun collectLinksFrom(container: Element) {
+                for (element in container.select("a[href]")) {
+                    if (links.size >= 40) break
+                    val anchorText = element.text().trim()
+                        .ifEmpty { element.attr("aria-label").trim() }
+                        .ifEmpty { element.attr("title").trim() }
+                        .replace(Regex("\\s+"), " ")
+                    val rawHref = element.absUrl("href").ifBlank { continue }
+                    val target = runCatching { validateUrl(rawHref).toString() }.getOrNull() ?: continue
+                    val normalizedLabel = anchorText.lowercase()
+                    if (anchorText.isEmpty() || normalizedLabel in SKIP_CHROME_LINK_TEXT) continue
+                    if (!seenUrls.add(target)) continue
+                    val nearestCard = element.closest("li,article,section,tr,.result,.web-result,[data-idx]")
+                    val rowSnippet = element.closest("tr")?.nextElementSibling()?.selectFirst(".result-snippet")?.text()
+                    val compactCardText = nearestCard?.text().orEmpty().takeIf { it.length in 10..400 }?.removePrefix(anchorText)?.trim()
+                    val cardSnippet = rowSnippet
+                        ?: nearestCard?.selectFirst(".result__snippet,.b_caption p,.snippet,p,dd")?.text()
+                        ?: compactCardText
+                        ?: ""
+                    val cleanSnippet = cardSnippet.trim().replace(Regex("\\s+"), " ")
+                    val snippet = if (cleanSnippet.isNotEmpty() && cleanSnippet != anchorText) cleanSnippet.take(200) else ""
+                    links.add(ExtractedLink(target, anchorText.take(160), snippet))
+                }
+            }
+            collectLinksFrom(root)
+            if (links.size < 40 && bodyNode != null && bodyNode !== root) {
+                collectLinksFrom(bodyNode)
+            }
+            return ExtractedPage(
+                title = document.title().trim().ifEmpty { urlHost }.take(200),
+                text = text.take(MAX_TEXT_CHARS),
+                truncated = text.length > MAX_TEXT_CHARS,
+                links = links
+            )
+        }
+    }
+
+    private class EphemeralCookieJar : CookieJar {
+        private val store = ConcurrentHashMap<String, MutableList<Cookie>>()
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            if (cookies.isEmpty()) return
+            val list = store.computeIfAbsent(url.host) { mutableListOf() }
+            val now = System.currentTimeMillis()
+            synchronized(list) {
+                cookies.forEach { cookie ->
+                    list.removeAll { it.name == cookie.name && it.path == cookie.path }
+                    if (cookie.expiresAt > now) list.add(cookie)
+                }
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            val list = store[url.host] ?: return emptyList()
+            val now = System.currentTimeMillis()
+            synchronized(list) {
+                return list.filter { it.expiresAt > now && (!it.secure || url.isHttps) }
+            }
+        }
     }
 
     private val client = OkHttpClient.Builder()
@@ -74,7 +408,7 @@ internal class PublicWebClient {
         })
         .followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false)
-        .connectTimeout(8, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(18, TimeUnit.SECONDS).build()
     private val active = ConcurrentHashMap<String, Call>()
     private val registered = ConcurrentHashMap.newKeySet<String>()
@@ -101,28 +435,36 @@ internal class PublicWebClient {
         try {
             require(acquired) { "Too many concurrent requests" }
             var url = validateUrl(raw)
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+            var referer: String? = null
+            val requestClient = client.newBuilder().cookieJar(EphemeralCookieJar()).build()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
             repeat(6) { redirect ->
                 check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
-                val call = client.newCall(Request.Builder().url(url)
-                    .header("User-Agent", "AOTG/1.0 (user-initiated page reader)")
-                    .header("Accept", "text/html,application/xhtml+xml,application/json,text/plain,application/rss+xml,application/atom+xml")
+                val requestBuilder = Request.Builder().url(url)
+                    .header("User-Agent", BROWSER_USER_AGENT)
+                    .header("Accept", if (script) "*/*" else "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,application/rss+xml,application/atom+xml,*/*;q=0.7")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .header("Upgrade-Insecure-Requests", "1")
+                    .header("Sec-Fetch-Dest", if (script) "script" else "document")
+                    .header("Sec-Fetch-Mode", if (script) "no-cors" else "navigate")
                     .header("Cache-Control", "no-cache")
-                    .build())
+                if (referer != null) requestBuilder.header("Referer", referer!!)
+                val call = requestClient.newCall(requestBuilder.build())
                 active[id] = call
                 if (cancelled.contains(id)) call.cancel()
                 call.timeout().timeout(maxOf(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
                 call.execute().use { response ->
                     if (response.code in listOf(301, 302, 303, 307, 308)) {
                         require(redirect < 5) { "Too many redirects" }
+                        referer = url.toString()
                         url = validateUrl(url.resolve(response.header("Location") ?: error("Invalid redirect"))?.toString() ?: error("Invalid redirect"))
                         return@repeat
                     }
                     require(response.isSuccessful) { "Source unavailable (${response.code})" }
                     val body = response.body ?: error("Empty response")
-                    val mime = body.contentType()?.let { "${it.type}/${it.subtype}" } ?: ""
-                    if (script) require(mime in setOf("text/javascript", "application/javascript"))
-                    else require(mime in setOf("text/html", "application/xhtml+xml", "application/json", "text/plain", "application/rss+xml", "application/atom+xml", "text/xml", "application/xml")) { "Unsupported content type" }
+                    val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }?.lowercase() ?: ""
+                    if (script) require(mime in setOf("text/javascript", "application/javascript", "application/x-javascript", "text/ecmascript")) { "Unsupported script type" }
+                    else require(mime in setOf("text/html", "application/xhtml+xml", "application/json", "text/plain", "application/rss+xml", "application/atom+xml", "text/xml", "application/xml")) { "Unsupported content type ($mime)" }
                     require(body.contentLength() <= MAX_BYTES) { "Response too large" }
                     val bytes = ByteArrayOutputStream()
                     body.byteStream().use { stream ->
@@ -141,35 +483,63 @@ internal class PublicWebClient {
                         return html
                     }
                     val result = JSONObject().put("url", url.toString()).put("mimeType", mime)
+                        .put("httpStatus", response.code)
                         .put("canStore", !response.cacheControl.noStore && !response.cacheControl.isPrivate)
                         .put("fetchedAt", java.time.Instant.now().toString())
                     if (forRendering) {
-                        require(mime == "text/html" || mime == "application/xhtml+xml")
-                        require(html.length <= 512000 && html.count { it == '<' } <= 10000)
+                        require(mime == "text/html" || mime == "application/xhtml+xml") { "Rendering requires HTML content" }
+                        require(html.length <= MAX_RENDER_HTML_CHARS && html.count { it == '<' } <= MAX_TAG_COUNT) { "Page markup is too complex" }
                         return result.put("html", html).toString()
                     }
                     if (mime == "application/json" || mime == "text/plain") {
                         return result.put("title", url.host).put("text", html.take(MAX_TEXT_CHARS)).put("links", JSONArray())
                             .put("truncated", html.length > MAX_TEXT_CHARS).toString()
                     }
-                    require(html.count { it == '<' } <= 10000) { "Page markup is too complex" }
-                    val document = Jsoup.parse(html, url.toString())
-                    // Some sites wrap the entire article in a form. Keep its text, never its controls.
-                    document.select("script,style,noscript,iframe,svg,canvas,input,button,textarea,select,[hidden],[aria-hidden=true],nav,footer").remove()
-                    val root = document.selectFirst("article") ?: document.selectFirst("main") ?: document.body()
-                    val blocks = root.select("h1,h2,h3,h4,p,li,pre,blockquote,tr,entry,item")
-                    val text = if (blocks.isEmpty()) root.text() else boundedJoin(blocks.asSequence().map { element ->
-                        if (element.tagName() == "tr") boundedJoin(element.select("th,td").asSequence().map { it.text() }, " | ") else element.text()
-                    }, "\n\n")
-                    val links = JSONArray()
-                    document.select("a[href],link[href]").asSequence().mapNotNull { element ->
-                        runCatching { validateUrl(element.absUrl("href")) }.getOrNull()?.let { target ->
-                            JSONObject().put("url", target.toString()).put("title", element.text().take(160))
-                        }
-                    }.distinctBy { it.getString("url") }.take(25).forEach { links.put(it) }
+                    require(html.count { it == '<' } <= MAX_TAG_COUNT) { "Page markup is too complex" }
+                    val isXmlFeed = mime in setOf("application/rss+xml", "application/atom+xml", "text/xml", "application/xml")
+                    val document = if (isXmlFeed) {
+                        Jsoup.parse(html, url.toString(), Parser.xmlParser())
+                    } else {
+                        Jsoup.parse(html, url.toString())
+                    }
+                    if (isXmlFeed) {
+                        val feedTitle = document.selectFirst("channel > title, feed > title")?.text()?.take(200) ?: url.host
+                        val entries = document.select("item, entry")
+                        val feedText = if (entries.isEmpty()) document.text() else boundedJoin(entries.asSequence().map { entry ->
+                            listOf(
+                                entry.selectFirst("title")?.text().orEmpty(),
+                                entry.selectFirst("pubDate, updated, published")?.text().orEmpty(),
+                                entry.selectFirst("description, summary, content")?.text().orEmpty()
+                            ).filter { it.isNotBlank() }.joinToString(" — ")
+                        }, "\n\n")
+                        val feedLinks = JSONArray()
+                        entries.asSequence().mapNotNull { entry ->
+                            val rawLink = entry.selectFirst("link[href]")?.absUrl("href")?.ifBlank { null }
+                                ?: entry.selectFirst("link")?.text()?.trim()
+                                ?: return@mapNotNull null
+                            runCatching { validateUrl(rawLink) }.getOrNull()?.let { target ->
+                                JSONObject().put("url", target.toString())
+                                    .put("title", entry.selectFirst("title")?.text().orEmpty().take(160))
+                            }
+                        }.distinctBy { it.getString("url") }.take(40).forEach { feedLinks.put(it) }
+                        check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
+                        return result.put("title", feedTitle).put("text", feedText.take(MAX_TEXT_CHARS))
+                            .put("links", feedLinks).put("truncated", feedText.length > MAX_TEXT_CHARS).toString()
+                    }
+                    val extracted = extractHtmlData(document, url.host)
                     check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
-                    return result.put("title", document.title().take(200)).put("text", text.take(MAX_TEXT_CHARS))
-                        .put("links", links).put("truncated", text.length > MAX_TEXT_CHARS).toString()
+                    val jsonLinks = JSONArray()
+                    extracted.links.forEach { link ->
+                        val item = JSONObject().put("url", link.url).put("title", link.title)
+                        if (link.snippet.isNotEmpty()) item.put("snippet", link.snippet)
+                        jsonLinks.put(item)
+                    }
+                    return result
+                        .put("title", extracted.title)
+                        .put("text", extracted.text)
+                        .put("links", jsonLinks)
+                        .put("truncated", extracted.truncated)
+                        .toString()
                 }
             }
             error("Too many redirects")

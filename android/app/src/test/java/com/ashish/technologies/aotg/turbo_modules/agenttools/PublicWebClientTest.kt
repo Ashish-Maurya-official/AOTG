@@ -45,4 +45,36 @@ class PublicWebClientTest {
         assertEquals(PublicWebClient.MAX_TEXT_CHARS + 1, PublicWebClient.boundedJoin(blocks, "\n\n").length)
         assertEquals("Name | Price", PublicWebClient.boundedJoin(sequenceOf("Name", "Price"), " | "))
     }
+
+    @Test fun extractsStructuredMetadataWeatherDivMetricsAndSearchSnippets() {
+        val html = """
+            <html>
+              <head>
+                <title>India Weather Today</title>
+                <meta name="description" content="Current temperatures across major Indian cities.">
+                <script type="application/ld+json">{"@type":"WebPage","headline":"India Forecast","datePublished":"2026-11-29"}</script>
+              </head>
+              <body>
+                <nav><a href="https://example.org/login">Sign In</a><a href="https://example.org/privacy">Privacy</a></nav>
+                <article><p>Quick promo card only.</p></article>
+                <main>
+                  <h1>Delhi Weather</h1>
+                  <div class="metrics"><div><span>Temperature</span><span>28°C</span></div><div><span>Humidity</span><span>42%</span></div></div>
+                  <div class="result"><a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmausam.imd.gov.in%2F">IMD Weather</a><a class="result__snippet">Official forecast for India</a></div>
+                </main>
+              </body>
+            </html>
+        """.trimIndent()
+        val payload = PublicWebClient.extractHtmlData(org.jsoup.Jsoup.parse(html, "https://example.org/weather"), "example.org")
+        val text = payload.text
+        assertTrue(text.contains("Summary: Current temperatures across major Indian cities."))
+        assertTrue(text.contains("headline: India Forecast"))
+        assertTrue(text.contains("datePublished: 2026-11-29"))
+        assertTrue(text.contains("28°C"))
+        assertTrue(text.contains("Humidity"))
+        assertFalse(text.contains("Sign In"))
+        assertEquals(1, payload.links.size)
+        assertEquals("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmausam.imd.gov.in%2F", payload.links[0].url)
+        assertEquals("Official forecast for India", payload.links[0].snippet)
+    }
 }

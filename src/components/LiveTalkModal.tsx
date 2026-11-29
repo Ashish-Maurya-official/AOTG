@@ -37,6 +37,7 @@ import MicIcon from '../static/images/SVG/MicIcon';
 import LiveIcon from '../static/images/SVG/LiveIcon';
 import { CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
+import { InlineText } from './MessageBlocks/InlineText';
 
 interface LiveTalkModalProps {
   liveTalk: LiveTalkSliceState;
@@ -168,7 +169,9 @@ const CaptionItem = memo(
           ]}>
           {isUser ? 'YOU' : turn.wasInterrupted ? 'ASSISTANT • INTERRUPTED' : 'ASSISTANT'}
         </Text>
-        <Text style={[styles.captionText, textStyle]}>{turn.text}</Text>
+        <Text style={[styles.captionText, textStyle]}>
+          {isUser ? turn.text : <InlineText text={turn.text} />}
+        </Text>
       </View>
     );
   }
@@ -1073,6 +1076,12 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       liveTalk.userTranscript.length > 0 ||
       liveTalk.assistantTranscript.length > 0;
 
+    const handleInterruptBeforeLink = useCallback(() => {
+      if (isSpeaking || isThinking) {
+        onInterrupt();
+      }
+    }, [isSpeaking, isThinking, onInterrupt]);
+
     return (
       <Modal
         visible={liveTalk.isVisible}
@@ -1302,7 +1311,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
             ) : null}
 
             {/* 4. Streaming Conversation Captions */}
-            <AgentToolActivity mode="live" />
+            <AgentToolActivity mode="live" onBeforeOpenUrl={handleInterruptBeforeLink} />
             <ScrollView
               ref={scrollRef}
               style={styles.captionScroll}
@@ -1355,7 +1364,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                     <View style={styles.dotTeal} />
                   </View>
                   <Text style={[styles.captionText, dynamicStyles.primaryText]}>
-                    {liveTalk.assistantTranscript}
+                    <InlineText text={liveTalk.assistantTranscript} />
                   </Text>
                 </View>
               ) : null}

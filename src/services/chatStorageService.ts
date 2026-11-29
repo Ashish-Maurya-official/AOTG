@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import type { ToolActivity } from '../agentCore/types';
 
 const SESSIONS_STORAGE_KEY = '@aotg/chat_sessions';
 const ACTIVE_SESSION_STORAGE_KEY = '@aotg/active_session_id';
@@ -18,6 +19,7 @@ export interface ChatMessage {
     attachment?: Attachment;
     modelName?: string;
     backend?: string;
+    toolActivity?: ToolActivity;
 }
 
 export interface ChatSession {

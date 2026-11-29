@@ -212,9 +212,10 @@ class LLMServiceImpl {
     isAudio: boolean = false,
     supportsFunctionCalling: boolean = false,
   ): Promise<InitializeResult> {
+    const { prepareModelTools, getModelSupportsTools } = require('../agentCore/toolRuntime') as typeof import('../agentCore/toolRuntime');
+    const previousToolsSupport = typeof getModelSupportsTools === 'function' ? getModelSupportsTools() : undefined;
     try {
       // Determine the fallback chain based on user preference and model capabilities.
-      const { prepareModelTools } = require('../agentCore/toolRuntime') as typeof import('../agentCore/toolRuntime');
       await prepareModelTools(supportsFunctionCalling);
       const chainSet = new Set<BackendType>();
       const lowerPath = modelPath.toLowerCase();
@@ -265,6 +266,9 @@ class LLMServiceImpl {
         wasFallback: result.actualBackend !== backend && backend !== 'AUTO'
       };
     } catch (error) {
+      if (typeof previousToolsSupport === 'boolean') {
+        await prepareModelTools(previousToolsSupport).catch(() => {});
+      }
       console.error('[LLMService] initialize error:', error);
       throw error;
     }

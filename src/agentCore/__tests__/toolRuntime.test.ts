@@ -31,7 +31,10 @@ describe('shared chat and voice tool execution', () => {
     native = require('../../native/turbo_modules/AgentTools/NativeAgentTools');
     execute = jest.fn(async () => ({ status: 'ok', content: 'Verified evidence' }));
     require('../../plugins/registerPlugins').createToolRegistry.mockResolvedValue({
-      execute, descriptions: () => [{ name: 'test_read' }], getPlugins: () => [],
+      execute,
+      descriptions: () => [{ name: 'test_read' }],
+      getStatusLabel: (name: string) => (name === 'test_read' ? 'Reading page…' : undefined),
+      getPlugins: () => [],
     });
     runtime = require('../toolRuntime');
     await runtime.prepareModelTools(true);
@@ -89,7 +92,7 @@ describe('shared chat and voice tool execution', () => {
     jest.useFakeTimers();
     execute.mockImplementation(() => new Promise(() => {}));
     emitter.emit('onAgentToolRequest', event);
-    await jest.advanceTimersByTimeAsync(22000);
+    await jest.advanceTimersByTimeAsync(30000);
     expect(execute.mock.calls[0][2].signal.aborted).toBe(true);
     expect(JSON.parse(native.resolveTool.mock.calls[0][1]).content).toContain('timed out');
   });
@@ -109,5 +112,58 @@ describe('shared chat and voice tool execution', () => {
     emitter.emit('onAgentToolRequest', event);
     expect(execute).toHaveBeenCalledTimes(1);
     unsubscribe();
+  });
+
+  it('accumulates turn sources, distinguishes timeout/no_evidence states, and clears activity by mode', async () => {
+    const activity = jest.fn();
+    const unsubscribe = runtime.subscribeToolActivity(activity);
+    execute.mockResolvedValueOnce({
+      status: 'ok',
+      content: 'First verified passage',
+      sources: [{ id: 's1', title: 'One', url: 'https://one.example', fetchedAt: '2026-11-29T00:00:00Z' }],
+    });
+    emitter.emit('onAgentToolRequest', event);
+    await flush();
+    expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'complete',
+      statusLabel: 'Reading page…',
+      sources: [{ url: 'https://one.example' }],
+    });
+
+    execute.mockResolvedValueOnce({
+      status: 'unavailable',
+      userMessage: 'Search engines blocked automated lookup',
+      content: 'Blocked on network',
+    });
+    emitter.emit('onAgentToolRequest', { ...event, requestId: 'request-2b' });
+    await flush();
+    expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'failed',
+      userMessage: 'Search engines blocked automated lookup',
+    });
+    expect(JSON.parse(native.resolveTool.mock.calls.at(-1)![1]).userMessage).toBeUndefined();
+
+    execute.mockResolvedValueOnce({ status: 'no_evidence', content: 'No match' });
+    emitter.emit('onAgentToolRequest', { ...event, requestId: 'request-2' });
+    await flush();
+    expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'no_evidence',
+      sources: [{ url: 'https://one.example' }],
+    });
+
+    execute.mockImplementationOnce(() => new Promise(() => {}));
+    emitter.emit('onAgentToolRequest', { ...event, requestId: 'request-3' });
+    emitter.emit('onAgentToolCancelled', { requestId: 'request-3', reason: 'timeout' });
+    await flush();
+    expect(activity.mock.calls.at(-1)?.[0].state).toBe('timeout');
+
+    runtime.clearToolActivity('chat');
+    expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({ state: 'idle', mode: 'chat', sources: [] });
+    unsubscribe();
+
+    const lateListener = jest.fn();
+    const unsubLate = runtime.subscribeToolActivity(lateListener);
+    expect(lateListener).not.toHaveBeenCalled();
+    unsubLate();
   });
 });

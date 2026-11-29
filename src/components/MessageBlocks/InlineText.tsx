@@ -36,8 +36,8 @@ export const InlineText = ({ text }: { text: string }) => {
         });
     }, []);
 
-    // Order matters: strikethrough, bold, italic, code, math, markdown link, bare URL
-    const parts = text.split(/(~~.*?~~|\*\*.*?\*\*|\*[^\*]+\*|`.*?`|\$[\s\S]*?\$|\[.*?\]\(.*?\)|https?:\/\/\S+|www\.\S+)/g);
+    // Order matters: markdown links first (before $/* inside titles), then inline formatting and bare URLs
+    const parts = text.split(/(\[[^\]\n]+\]\((?:[^()\s]+|\([^()\s]*\))+\)|~~.*?~~|\*\*.*?\*\*|\*[^\*]+\*|`.*?`|\$[\s\S]*?\$|https?:\/\/\S+|www\.\S+)/g);
 
     return (
         <>
@@ -108,7 +108,7 @@ export const InlineText = ({ text }: { text: string }) => {
                     );
                 }
                 // Markdown link [text](url)
-                const linkMatch = part.match(/^\[(.*?)\]\((.*?)\)$/);
+                const linkMatch = part.match(/^\[([^\]\n]+)\]\((.+)\)$/);
                 if (linkMatch) {
                     return (
                         <Text
@@ -122,14 +122,24 @@ export const InlineText = ({ text }: { text: string }) => {
                 }
                 // Bare URL https://... or www....
                 if (/^(https?:\/\/|www\.)\S+$/i.test(part)) {
-                    const url = part.replace(/[.,;:!?)]+$/, '');
+                    let url = part;
+                    while (
+                        url.length > 0 &&
+                        (/[.,;:!?]$/.test(url) ||
+                            (url.endsWith(')') && (url.match(/\(/g)?.length ?? 0) < (url.match(/\)/g)?.length ?? 0)))
+                    ) {
+                        url = url.slice(0, -1);
+                    }
+                    const trailing = part.slice(url.length);
                     return (
-                        <Text
-                            key={index}
-                            onPress={() => handleOpenUrl(url)}
-                            suppressHighlighting={false}
-                            style={[styles.link, { color: linkColor }]}>
-                            {url}
+                        <Text key={index}>
+                            <Text
+                                onPress={() => handleOpenUrl(url)}
+                                suppressHighlighting={false}
+                                style={[styles.link, { color: linkColor }]}>
+                                {url}
+                            </Text>
+                            {trailing ? <Text>{trailing}</Text> : null}
                         </Text>
                     );
                 }

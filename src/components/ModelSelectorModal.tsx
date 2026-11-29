@@ -31,6 +31,7 @@ import LoaderIcon from '../static/images/SVG/LoaderIcon';
 import DriveIcon from '../static/images/SVG/DriveIcon';
 import ShareIcon from '../static/images/SVG/ShareIcon';
 import EditIcon from '../static/images/SVG/EditIcon';
+import { prepareModelTools } from '../agentCore/toolRuntime';
 
 import {
     AVAILABLE_MODELS,
@@ -282,6 +283,13 @@ const ModelItem = memo(
                             <View style={[styles.recommendedBadge, { backgroundColor: '#ef444440' }]}>
                                 <Text style={[styles.recommendedBadgeText, { color: colors.text }]}>
                                     Draft
+                                </Text>
+                            </View>
+                        )}
+                        {model.supportsFunctionCalling && model.badge !== 'Agent' && (
+                            <View style={[styles.recommendedBadge, styles.toolsBadge]}>
+                                <Text style={[styles.recommendedBadgeText, { color: colors.text }]}>
+                                    Tools
                                 </Text>
                             </View>
                         )}
@@ -1269,9 +1277,12 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         async (updated: ModelInfo) => {
             dispatch(updateCustomModel(updated));
             await saveCustomModel(updated);
+            if (updated.id === loadedModelId) {
+                await prepareModelTools(updated.supportsFunctionCalling);
+            }
             Alert.alert('Settings Saved', `Capabilities for "${updated.name}" have been updated.`);
         },
-        [dispatch]
+        [dispatch, loadedModelId]
     );
 
     const handleCloseConfigModal = useCallback(() => {
@@ -1656,6 +1667,9 @@ const styles = StyleSheet.create({
     recommendedBadgeText: {
         fontSize: 11,
         fontWeight: '700',
+    },
+    toolsBadge: {
+        backgroundColor: '#10a37f35',
     },
     rightHeaderAction: {
         flexDirection: 'row',

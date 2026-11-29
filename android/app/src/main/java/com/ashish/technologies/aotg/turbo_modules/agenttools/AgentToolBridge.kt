@@ -80,10 +80,14 @@ internal object AgentToolBridge {
                     putInt("maxResultBytes", maxResultBytes)
                     putString("mode", mode)
                 })
-            return withTimeoutOrNull(24000) { deferred.await() } ?: unavailable("Source retrieval timed out; current data is unverified")
+            val result = withTimeoutOrNull(32000) { deferred.await() }
+            if (result != null) return result
+            deferred.complete(unavailable("Source retrieval timed out; current data is unverified"))
+            emitCancellation(context, requestId, "timeout")
+            return deferred.getCompleted()
         } finally {
             pending.remove(requestId)
-            if (!deferred.isCompleted) emitCancellation(context, requestId)
+            if (!deferred.isCompleted) emitCancellation(context, requestId, "cancelled")
         }
     }
 
@@ -97,12 +101,15 @@ internal object AgentToolBridge {
     fun cancel(generationId: String) {
         pending.entries.filter { it.value.generationId == generationId }.forEach { (id, request) ->
             request.result.complete(unavailable("Request cancelled"))
-            emitCancellation(request.context, id)
+            emitCancellation(request.context, id, "cancelled")
         }
     }
 
-    private fun emitCancellation(context: ReactApplicationContext, id: String) {
+    private fun emitCancellation(context: ReactApplicationContext, id: String, reason: String = "cancelled") {
         if (context.hasActiveReactInstance()) context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-            .emit("onAgentToolCancelled", Arguments.createMap().apply { putString("requestId", id) })
+            .emit("onAgentToolCancelled", Arguments.createMap().apply {
+                putString("requestId", id)
+                putString("reason", reason)
+            })
     }
 }

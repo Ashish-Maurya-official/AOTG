@@ -3,6 +3,7 @@ import { Alert, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
+import { clearToolActivity, prepareModelTools } from '../agentCore/toolRuntime';
 import {
   AVAILABLE_MODELS,
   setLoadedModel,
@@ -136,6 +137,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     sessionRunningRef.current = false;
     speechActiveRef.current = false;
     cleanupListeners();
+    clearToolActivity('live');
     micLevelSV.value = 0;
     speakerLevelSV.value = 0;
     try {
@@ -357,8 +359,8 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         : { ttsEngine: ttsEnginePrefRef.current, voiceId: selectedVoiceIdRef.current };
       if (sessionAttemptIdRef.current !== attemptId) return;
 
-      const { prepareModelTools } = require('../agentCore/toolRuntime') as typeof import('../agentCore/toolRuntime');
       await prepareModelTools(model.supportsFunctionCalling);
+      clearToolActivity('live');
       if (sessionAttemptIdRef.current !== attemptId) return;
       const caps = await liveAudioService.getCapabilities();
       if (sessionAttemptIdRef.current !== attemptId) return;
@@ -459,8 +461,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         .slice(-10)
         .map((m) => ({
           role: m.role,
-          text: m.text.trim(),
-        }));
+          text: m.text.replace(/\n\nSources checked:[\s\S]*$/, '').trim(),
+        }))
+        .filter((m) => m.text.length > 0);
 
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
       const startRes = await liveAudioService.startSession({

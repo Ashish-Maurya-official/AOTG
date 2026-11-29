@@ -55,9 +55,10 @@ export function packToolResult(result: ToolResult, maxBytes: number): ToolResult
   packed.content = points.slice(0, low).join('');
   // 'partial' is longer than 'ok'; reserve it before packing a shortened response.
   if (packed.content.length < result.content.length && result.status === 'ok') {
-    return packToolResult({ ...packed, status: 'partial' }, maxBytes);
+    const partial = packToolResult({ ...packed, status: 'partial' }, maxBytes);
+    return result.userMessage ? { ...partial, userMessage: result.userMessage.slice(0, 140) } : partial;
   }
-  return packed;
+  return result.userMessage ? { ...packed, userMessage: result.userMessage.slice(0, 140) } : packed;
 }
 
 export class ToolRegistry {
@@ -83,6 +84,10 @@ export class ToolRegistry {
 
   descriptions() {
     return [...this.tools.values()].map(({ name, description, parameters }) => ({ name, description, parameters }));
+  }
+
+  getStatusLabel(name: string): string | undefined {
+    return this.tools.get(name)?.statusLabel;
   }
 
   async execute(name: string, input: unknown, context: ToolContext): Promise<ToolResult> {

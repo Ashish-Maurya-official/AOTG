@@ -1150,6 +1150,10 @@ class LiveAudioModule(
 
             override fun onError(message: String) {
                 if (turnEpoch != activeTurnEpoch.get() || !isSessionActive.get()) return
+                activeTurnId = ""
+                currentTurnUserText = ""
+                currentTurnFullSanitized = ""
+                currentTurnSources = ""
                 emitErrorEvent("ERR_INFERENCE", message, true)
                 nativeSetState(STATE_LISTENING)
                 activeTurnEpoch.set(nativeGetTurnEpoch())

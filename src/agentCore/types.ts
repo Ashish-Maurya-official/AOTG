@@ -33,6 +33,7 @@ export interface EvidenceSource {
 export interface ToolResult {
   status: 'ok' | 'partial' | 'unavailable' | 'no_evidence';
   content: string;
+  userMessage?: string;
   sources?: EvidenceSource[];
 }
 
@@ -48,6 +49,7 @@ export interface ToolContext {
 export interface AgentTool {
   name: string;
   description: string;
+  statusLabel?: string;
   parameters: ToolParameters;
   execute(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult>;
 }
@@ -62,7 +64,9 @@ export interface ToolActivity {
   requestId: string;
   generationId: string;
   toolName: string;
+  statusLabel?: string;
+  userMessage?: string;
   mode: 'chat' | 'live';
-  state: 'idle' | 'running' | 'complete' | 'partial' | 'failed' | 'cancelled';
+  state: 'idle' | 'running' | 'complete' | 'partial' | 'no_evidence' | 'failed' | 'cancelled' | 'timeout';
   sources: EvidenceSource[];
 }

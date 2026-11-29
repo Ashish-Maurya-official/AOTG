@@ -8,6 +8,8 @@ export interface Spec extends TurboModule {
   renderPage(requestId: string, url: string): Promise<string>;
   saveSource(url: string): Promise<string>;
   searchSources(query: string): Promise<string>;
+  listSources(): Promise<string>;
+  deleteSource(url: string): Promise<boolean>;
   sourceStatus(): Promise<string>;
   clearSources(): Promise<boolean>;
   cancelFetch(requestId: string): Promise<boolean>;

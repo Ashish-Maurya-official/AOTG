@@ -47,6 +47,14 @@ import {
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
 import AgentToolActivity from '../../components/AgentToolActivity';
+import {
+    areToolsAvailable,
+    clearToolActivity,
+    setToolsEnabled,
+    subscribeToolActivity,
+    subscribeToolsEnabled,
+} from '../../agentCore/toolRuntime';
+import type { ToolActivity } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
@@ -89,6 +97,18 @@ import KeyEvent from 'react-native-keyevent';
 import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon } from '../../components/SharedIcons';
 
 const { width, height: windowHeight } = Dimensions.get('window');
+
+function resolvePersistedToolActivity(
+    responseText: string,
+    activity: ToolActivity | null
+): ToolActivity | undefined {
+    if (!activity || activity.state === 'idle') return undefined;
+    const hasSourcesFooter = responseText.includes('\n\nSources checked:');
+    if (!hasSourcesFooter && (activity.state !== 'complete' || !responseText.trim())) {
+        return activity;
+    }
+    return undefined;
+}
 
 const ChatImage = memo(({ uri, onPress }: { uri: string; onPress: () => void }) => {
     const [aspectRatio, setAspectRatio] = useState<number>(1);
@@ -177,7 +197,14 @@ const ChatMessageItem = memo(({
                     </View>
                 )}
                 {msg.role === 'assistant' ? (
-                    <MessageRenderer content={msg.text} showThinking={showThinking} />
+                    <>
+                        {msg.toolActivity ? (
+                            <AgentToolActivity mode="chat" activityOverride={msg.toolActivity} />
+                        ) : null}
+                        {msg.text.trim().length > 0 ? (
+                            <MessageRenderer content={msg.text} showThinking={showThinking} />
+                        ) : null}
+                    </>
                 ) : (
                     <View>
                         {msg.attachment && (
@@ -292,6 +319,23 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const [isMultiline, setIsMultiline] = useState(false);
     const [isProcessingDocument, setIsProcessingDocument] = useState(false);
     const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+    const [toolsEnabled, setToolsEnabledState] = useState(false);
+    const streamedTextRef = useRef('');
+    const turnToolActivityRef = useRef<ToolActivity | null>(null);
+
+    useEffect(() => {
+        if (!areToolsAvailable) return undefined;
+        const unsubEnabled = subscribeToolsEnabled(setToolsEnabledState);
+        const unsubActivity = subscribeToolActivity((activity) => {
+            if (activity.mode === 'chat') {
+                turnToolActivityRef.current = activity.state === 'idle' ? null : activity;
+            }
+        });
+        return () => {
+            unsubEnabled();
+            unsubActivity();
+        };
+    }, []);
 
     // Hydrate persisted active session messages on app start
     useEffect(() => {
@@ -609,6 +653,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
+        turnToolActivityRef.current = null;
+        clearToolActivity('chat');
         setActiveSessionId(null);
         activeSessionIdRef.current = null;
         await saveActiveSessionId(null);
@@ -626,6 +672,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
+        turnToolActivityRef.current = null;
+        clearToolActivity('chat');
         if (currentStatus === 'loaded') {
             await LLMService.resetConversation();
         }
@@ -645,6 +693,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
     const handleDeleteSession = useCallback(async (sessionId: string) => {
         if (activeSessionIdRef.current === sessionId) {
+            turnToolActivityRef.current = null;
+            clearToolActivity('chat');
             setActiveSessionId(null);
             activeSessionIdRef.current = null;
             await saveActiveSessionId(null);
@@ -763,6 +813,14 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         setIsPlusMenuVisible(false);
     }, []);
 
+    const handleToggleOnlineTools = useCallback(() => {
+        const next = !toolsEnabled;
+        handleClosePlusMenu();
+        setToolsEnabled(next).catch(() => {
+            Alert.alert('Could not update setting', 'Please try again.');
+        });
+    }, [handleClosePlusMenu, toolsEnabled]);
+
     const handlePickFile = useCallback(async (isImage: boolean) => {
         setIsPlusMenuVisible(false);
         try {
@@ -849,6 +907,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         setIsMultiline(false);
         setPendingAttachment(null);
         animateInputHeight(INPUT_HEIGHT_NORMAL);
+        streamedTextRef.current = '';
+        clearToolActivity('chat');
 
         // If editing a previous message, truncate from that point
         const editId = editingMessageIdRef.current;
@@ -916,13 +976,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
         }
 
-        const appendAssistantMessage = async (msgText: string, customId?: string) => {
+        const appendAssistantMessage = async (
+            msgText: string,
+            customId?: string,
+            toolActivity?: ToolActivity
+        ) => {
+            if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
+                return;
+            }
             const msg: ChatMessage = {
                 id: customId || assistantMsgId,
                 role: 'assistant',
                 text: msgText,
                 modelName: selectedModel.name,
                 backend: currentBackendName,
+                ...(toolActivity ? { toolActivity } : {}),
             };
             if (activeSessionIdRef.current === currentSession?.id) {
                 setMessages((prev) => [...prev, msg]);
@@ -1046,19 +1114,23 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 queryForModel = `[System Instruction: Provide a direct response without any internal reasoning or <think> tags]\n\n${query}`;
             }
 
+            const trackToken = (chunk: string) => {
+                streamedTextRef.current += chunk;
+            };
+
             if (isImageAttachment && modelSupportsVision && attachment) {
                 // Vision path: send image + text together
                 const imagePath = attachment.uri.replace('file://', '');
-                response = await generateWithVision(queryForModel || 'Describe this image.', imagePath);
+                response = await generateWithVision(queryForModel || 'Describe this image.', imagePath, trackToken);
             } else if (isAudioAttachment && modelSupportsAudio && attachment) {
                 // Audio path: send audio + text together
                 const audioPath = attachment.uri.replace('file://', '');
-                response = await generateWithAudio(queryForModel || 'Describe this audio.', audioPath);
+                response = await generateWithAudio(queryForModel || 'Describe this audio.', audioPath, trackToken);
             } else if (attachment && !isImageAttachment && !isAudioAttachment) {
                 // Document processing path
                 setIsProcessingDocument(true);
 
-                const unsubscribe = documentService.onProgress(() => {});
+                const unsubscribe = documentService.onProgress(() => { });
 
                 try {
                     const filePath = attachment.uri.replace('file://', '');
@@ -1082,7 +1154,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         finalPrompt = `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${queryForModel || 'Summarize the document.'}`;
                     }
 
-                    response = await generate(finalPrompt);
+                    response = await generate(finalPrompt, trackToken);
                 } catch (docErr: any) {
                     unsubscribe();
                     throw new Error(`Failed to process document: ${docErr.message}`);
@@ -1091,14 +1163,25 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
             } else {
                 // Text-only path (existing flow)
-                response = await generate(queryForModel);
+                response = await generate(queryForModel, trackToken);
             }
 
-            await appendAssistantMessage(response);
+            const toolActivity = resolvePersistedToolActivity(response, turnToolActivityRef.current);
+
+            await appendAssistantMessage(
+                response,
+                undefined,
+                toolActivity
+            );
         } catch (err: any) {
             console.error('[HomePage] Generation error:', err);
+            const lastTool = turnToolActivityRef.current;
             await appendAssistantMessage(
-                streamedText || 'Error: Could not generate a response on device. Please try again.'
+                streamedTextRef.current ||
+                err?.message ||
+                'Error: Could not generate a response on device. Please try again.',
+                undefined,
+                lastTool && lastTool.state !== 'idle' ? lastTool : undefined
             );
         }
     }, [
@@ -1113,7 +1196,6 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         generate,
         generateWithVision,
         generateWithAudio,
-        streamedText,
         dispatch,
         preferredBackend,
         currentBackendName,
@@ -1165,14 +1247,24 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const regenerateSessionId = activeSessionIdRef.current;
         // Re-generate using the original user query
         const newAssistantId = Date.now().toString();
+        streamedTextRef.current = '';
+        clearToolActivity('chat');
+        const trackToken = (chunk: string) => {
+            streamedTextRef.current += chunk;
+        };
         try {
-            const response = await generate(userMsg.text);
+            const response = await generate(userMsg.text, trackToken);
+            const toolActivity = resolvePersistedToolActivity(response, turnToolActivityRef.current);
+            if (!response.trim() && !toolActivity) {
+                return;
+            }
             const newAssistantMsg: ChatMessage = {
                 id: newAssistantId,
                 role: 'assistant',
                 text: response,
                 modelName: selectedModel.name,
                 backend: currentBackendName,
+                ...(toolActivity ? { toolActivity } : {}),
             };
             if (activeSessionIdRef.current === regenerateSessionId) {
                 setMessages((prev) => [...prev, newAssistantMsg]);
@@ -1188,12 +1280,17 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
         } catch (err: any) {
             console.error('[HomePage] Regenerate error:', err);
+            const lastTool = turnToolActivityRef.current;
             const errorMsg: ChatMessage = {
                 id: newAssistantId,
                 role: 'assistant',
-                text: streamedText || 'Error: Could not regenerate the response. Please try again.',
+                text:
+                    streamedTextRef.current ||
+                    err?.message ||
+                    'Error: Could not regenerate the response. Please try again.',
                 modelName: selectedModel.name,
                 backend: currentBackendName,
+                ...(lastTool && lastTool.state !== 'idle' ? { toolActivity: lastTool } : {}),
             };
             if (activeSessionIdRef.current === regenerateSessionId) {
                 setMessages((prev) => [...prev, errorMsg]);
@@ -1208,7 +1305,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
             }
         }
-    }, [isGenerating, messages, currentStatus, generate, streamedText, selectedModel.name, currentBackendName]);
+    }, [isGenerating, messages, currentStatus, generate, selectedModel.name, currentBackendName]);
 
     const handleEditMessage = useCallback((msgId: string, text: string) => {
         // Store the message ID — truncation happens on Send
@@ -1234,6 +1331,15 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         currentStatus === 'loaded'
             ? '#10A37F'
             : colors.text;
+
+    const toolMenuDotStyle = useMemo(
+        () => [styles.toolMenuDot, { backgroundColor: toolsEnabled ? '#10A37F' : secondaryTextColor }],
+        [secondaryTextColor, toolsEnabled]
+    );
+    const plusMenuDividerStyle = useMemo(
+        () => [styles.plusMenuDivider, { backgroundColor: colors.border }],
+        [colors.border]
+    );
 
     const hasMessages = messages.length > 0 || isGenerating;
 
@@ -1376,12 +1482,12 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                                 Generating with {selectedModel.name}...
                                             </Text>
                                         </View>
+                                        <AgentToolActivity mode="chat" />
                                         {selectedModel.supportsThinking && useThinking && !streamedText && (
-                                            <Text style={{ color: colors.primary, fontStyle: 'italic', marginBottom: 8 }}>Thinking deeply...</Text>
+                                            <Text style={[styles.thinkingHint, { color: colors.primary }]}>Thinking deeply...</Text>
                                         )}
                                         <MessageRenderer content={streamedText || (selectedModel.supportsThinking && useThinking ? '' : 'Thinking...')} showThinking={useThinking} />
-                                        <AgentToolActivity mode="chat" />
-                                        <Text style={{ color: colors.text, fontSize: 15, marginTop: 4 }}> ▋</Text>
+                                        <Text style={[styles.streamingCursor, { color: colors.text }]}> ▋</Text>
                                     </View>
                                 )}
                             </ScrollView>
@@ -1585,7 +1691,31 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                         </Reanimated.View>
 
                                         <Reanimated.View entering={FadeIn.delay(100).duration(200)} exiting={FadeOut.duration(150)}>
-                                            <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
+                                            <View style={[styles.plusMenuDivider, { backgroundColor: colors.border }]} />
+                                        </Reanimated.View>
+                                    </>
+                                )}
+                                {areToolsAvailable && selectedModel?.supportsFunctionCalling && (
+                                    <>
+                                        <Reanimated.View entering={ZoomIn.delay(50).duration(200)} exiting={ZoomOut.duration(150)}>
+                                            <Pressable
+                                                style={({ pressed }) => [
+                                                    styles.plusMenuItem,
+                                                    {
+                                                        backgroundColor: pressed ? colors.border : (isDark ? colors.background : '#FFF'),
+                                                        transform: [{ scale: pressed ? 0.96 : 1 }],
+                                                    },
+                                                ]}
+                                                onPress={handleToggleOnlineTools}>
+                                                <View style={toolMenuDotStyle} />
+                                                <Text style={[styles.plusMenuItemText, { color: toolsEnabled ? colors.primary : colors.text }]}>
+                                                    Online Tools: {toolsEnabled ? 'On' : 'Off'}
+                                                </Text>
+                                            </Pressable>
+                                        </Reanimated.View>
+
+                                        <Reanimated.View entering={FadeIn.delay(75).duration(200)} exiting={FadeOut.duration(150)}>
+                                            <View style={plusMenuDividerStyle} />
                                         </Reanimated.View>
                                     </>
                                 )}
@@ -2350,6 +2480,24 @@ const styles = StyleSheet.create({
         color: '#FFF',
         fontWeight: 'bold',
         fontSize: 16,
+    },
+    thinkingHint: {
+        fontStyle: 'italic',
+        marginBottom: 8,
+    },
+    streamingCursor: {
+        fontSize: 15,
+        marginTop: 4,
+    },
+    toolMenuDot: {
+        width: 10,
+        height: 10,
+        borderRadius: 5,
+        marginHorizontal: 7,
+    },
+    plusMenuDivider: {
+        height: 1,
+        marginVertical: 4,
     },
 });
 

@@ -12,6 +12,12 @@ afterAll(() => { globalThis.URL = originalURL; });
 
 it('validates and encodes requests using React Native URL semantics', () => {
   expect(publicHttpsUrl('https://example.com/news#section')).toBe('https://example.com/news');
+  expect(publicHttpsUrl('https://example.com')).toBe('https://example.com/');
+  expect(publicHttpsUrl('https://medium.com/@author/story')).toBe('https://medium.com/@author/story');
+  expect(publicHttpsUrl('https://en.wikipedia.org/wiki/UTC+05:30')).toBe('https://en.wikipedia.org/wiki/UTC+05:30');
+  expect(() => publicHttpsUrl('https://')).toThrow();
+  expect(() => publicHttpsUrl('https:///path')).toThrow();
+  expect(() => publicHttpsUrl('https://user@example.com/news')).toThrow();
   expect(() => publicHttpsUrl('https://user:password@example.com/news')).toThrow();
   expect(() => publicHttpsUrl('https://example.com:8443/news')).toThrow();
   const endpoint = new URL('https://html.duckduckgo.com/html/');

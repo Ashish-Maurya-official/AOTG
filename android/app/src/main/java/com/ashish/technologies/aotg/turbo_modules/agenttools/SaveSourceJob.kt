@@ -15,6 +15,7 @@ import java.util.UUID
 class SaveSourceJob : JobService() {
     companion object {
         private const val JOB = 0x415754
+        @Volatile internal var onStatusChanged: ((String) -> Unit)? = null
         private fun prefs(c: Context) = c.getSharedPreferences("saved_web_jobs", Context.MODE_PRIVATE)
         private fun scheduler(c: Context) = requireNotNull(c.getSystemService(JobScheduler::class.java))
 
@@ -28,14 +29,17 @@ class SaveSourceJob : JobService() {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setExtras(extras).build()
             if (scheduler(c).schedule(job) != JobScheduler.RESULT_SUCCESS) {
                 prefs(c).edit().remove("token").putString("status", "Could not queue source").commit()
+                onStatusChanged?.invoke("Could not queue source")
                 error("Could not queue source")
             }
+            onStatusChanged?.invoke("Queued")
             return "Queued"
         }
         @Synchronized fun clear(c: Context) {
             prefs(c).edit().clear().commit()
             scheduler(c).cancel(JOB)
             SavedSources(c).use { it.clear() }
+            onStatusChanged?.invoke("Saved sources cleared")
         }
         @Synchronized fun status(c: Context): String {
             val pending = scheduler(c).getPendingJob(JOB)
@@ -45,7 +49,9 @@ class SaveSourceJob : JobService() {
         @Synchronized private fun finish(c: Context, token: String?, page: JSONObject?) {
             if (token == null || token != prefs(c).getString("token", null)) return
             val saved = page != null && runCatching { SavedSources(c).use { it.save(page) } }.isSuccess
-            prefs(c).edit().putString("status", if (saved) "Source saved" else "Could not save this source").commit()
+            val nextStatus = if (saved) "Source saved" else "Could not save this source"
+            prefs(c).edit().putString("status", nextStatus).commit()
+            onStatusChanged?.invoke(nextStatus)
         }
     }
     private val web = PublicWebClient()

@@ -30,6 +30,7 @@ import ReloadIcon from '../../static/images/SVG/ReloadIcon';
 import DeleteIcon from '../../static/images/SVG/DeleteIcon';
 import BrainIcon from '../../static/images/SVG/BrainIcon';
 import AgentToolSettings from '../../components/AgentToolSettings';
+import { areToolsAvailable } from '../../agentCore/toolRuntime';
 
 const { width } = Dimensions.get('window');
 const isTablet = width >= 768;
@@ -527,8 +528,18 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                     </View>
                 </View>
 
-                {/* ── 4. Local Storage & Cache Management ── */}
-                <AgentToolSettings />
+                {/* ── 4. Online Tools & Web Agent ── */}
+                {areToolsAvailable && (
+                    <>
+                        <View style={styles.sectionHeaderRow}>
+                            <Text style={[styles.sectionTitle, dynamicPrimaryTextStyle]}>ONLINE TOOLS & WEB AGENT</Text>
+                            <View style={[styles.sectionDivider, dynamicDividerStyle]} />
+                        </View>
+                        <AgentToolSettings />
+                    </>
+                )}
+
+                {/* ── 5. Local Storage & Cache Management ── */}
                 <View style={styles.sectionHeaderRow}>
                     <Text style={[styles.sectionTitle, dynamicPrimaryTextStyle]}>STORAGE & MODEL FOOTPRINT</Text>
                     <View style={[styles.sectionDivider, dynamicDividerStyle]} />
