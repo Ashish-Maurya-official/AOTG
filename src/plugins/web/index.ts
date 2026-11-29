@@ -1,7 +1,7 @@
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
 import { lexicalRetriever, retrieveContext } from '../../rag/retrieval';
 import type { AgentPlugin, JsonValue, ToolContext, ToolResult } from '../../agentCore/types';
-import WebSettings, { getSearchEndpoint, validateSearchEndpoint } from './settings';
+import WebSettings from './settings';
 
 interface Page {
   url: string;
@@ -80,22 +80,29 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   if (observedByTurn.has(context.turn ?? context)) return {
     status: 'unavailable', content: 'Read a returned URL. A new search query requires a new user turn.',
   };
-  const configured = await getSearchEndpoint();
-  if (!configured) return { status: 'unavailable', content: 'No search provider is configured. Ask for a website URL or explain how to configure search in Settings. Do not invent current facts or search results.' };
-  const endpoint = new URL(validateSearchEndpoint(configured));
+  const endpoint = new URL('https://html.duckduckgo.com/html/');
   endpoint.searchParams.set('q', input.query as string);
-  endpoint.searchParams.set('format', 'json');
-  const page = await fetchPage(endpoint.toString(), context);
-  const parsed = JSON.parse(page.text);
-  if (!Array.isArray(parsed.results)) throw new Error('Search provider unavailable');
-  const candidates: unknown[] = parsed.results.slice(0, 10);
-  const results = candidates.flatMap(result => {
-    if (!result || typeof result !== 'object' || !('url' in result) || typeof result.url !== 'string') return [];
-    try { return [{ url: publicHttpsUrl(result.url), title: 'title' in result && typeof result.title === 'string' ? result.title.slice(0, 200) : '' }]; }
-    catch { return []; }
-  }).slice(0, 5);
-  if (results.length) recordSources(context, results.map(result => result.url));
-  return { status: results.length ? 'ok' : 'no_evidence', content: JSON.stringify({ results,
+  let page: Page;
+  try { page = await fetchPage(endpoint.toString(), context); }
+  catch {
+    if (context.signal.aborted) throw new Error('Request cancelled');
+    return { status: 'unavailable', content: 'Could not retrieve the public search page. Ask for a website URL. Do not invent current facts or search results.' };
+  }
+  const results = page.links.flatMap(link => {
+    try {
+      if (!link.title?.trim()) return [];
+      const address = new URL(link.url);
+      const target = address.hostname === 'duckduckgo.com' || address.hostname.endsWith('.duckduckgo.com')
+        ? address.searchParams.get('uddg') : link.url;
+      return target ? [{ url: publicHttpsUrl(target), title: link.title.slice(0, 200) }] : [];
+    } catch { return []; }
+  }).filter(result => {
+    const host = new URL(result.url).hostname;
+    return host !== 'duckduckgo.com' && !host.endsWith('.duckduckgo.com');
+  }).filter((result, index, results) => results.findIndex(other => other.url === result.url) === index).slice(0, 5);
+  if (!results.length) return { status: 'unavailable', content: 'Search results could not be extracted. Ask for a website URL; do not invent current facts.' };
+  recordSources(context, results.map(result => result.url));
+  return { status: 'ok', content: JSON.stringify({ results,
     instruction: 'These are discovery results, not verified facts. Call web_read on a relevant URL before answering.' }) };
 }
 
@@ -130,7 +137,7 @@ const webPlugin: AgentPlugin = {
       },
     },
     {
-      name: 'web_search', description: 'Find public website URLs using the configured search provider. Read the actual page with web_read to verify current information. May be unavailable.',
+      name: 'web_search', description: 'Find public website URLs by scraping a public HTML search page, without an API. Read an actual page with web_read to verify current information. May be unavailable if the site blocks scraping.',
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: 'A short search query for the user request. Never include private conversation data.', maxLength: 300 },
       }, required: ['query'], additionalProperties: false }, execute: search,

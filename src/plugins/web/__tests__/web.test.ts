@@ -1,10 +1,9 @@
 import NativeAgentTools from '../../../native/turbo_modules/AgentTools/NativeAgentTools';
 import webPlugin, { publicHttpsUrl } from '../index';
 import { ToolRegistry } from '../../../agentCore/registry';
-import { getSearchEndpoint } from '../settings';
 
 jest.mock('../../../native/turbo_modules/AgentTools/NativeAgentTools', () => ({ fetchPage: jest.fn(), cancelFetch: jest.fn(async () => true) }));
-jest.mock('../settings', () => ({ __esModule: true, default: () => null, getSearchEndpoint: jest.fn(), validateSearchEndpoint: (value: string) => value }));
+jest.mock('../settings', () => ({ __esModule: true, default: () => null }));
 
 const native = jest.mocked(NativeAgentTools!);
 const page = { url: 'https://example.com/news', title: 'News', fetchedAt: '2026-11-28T10:00:00Z', mimeType: 'text/html',
@@ -30,17 +29,19 @@ it('does not manufacture evidence when a source is irrelevant or blocked', async
   await expect(registry.execute('web_read', { url: page.url }, context())).resolves.toMatchObject({ status: 'unavailable' });
 });
 
-it('keeps direct browsing available without a search provider', async () => {
-  jest.mocked(getSearchEndpoint).mockResolvedValue(null);
+it('keeps direct browsing available when search results are unavailable', async () => {
+  native.fetchPage.mockResolvedValueOnce(JSON.stringify({ ...page, links: [] }));
   await expect(registry.execute('web_search', { query: 'latest news' }, context())).resolves.toMatchObject({ status: 'unavailable' });
-  expect(native.fetchPage).not.toHaveBeenCalled();
   await expect(registry.execute('web_read', { url: page.url }, context())).resolves.toMatchObject({ status: 'ok' });
 });
 
 it('returns discovery URLs without treating search snippets as verified evidence', async () => {
-  jest.mocked(getSearchEndpoint).mockResolvedValue('https://search.example.com/search');
-  native.fetchPage.mockResolvedValue(JSON.stringify({ ...page, text: JSON.stringify({ results: [{ url: page.url, title: 'News', content: 'Unverified snippet' }, { url: 'file:///secret' }] }) }));
+  native.fetchPage.mockResolvedValue(JSON.stringify({ ...page, links: [
+    { url: 'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fnews', title: 'News' },
+    { url: 'file:///secret', title: 'Unsafe' },
+  ], text: 'Unverified snippet' }));
   const result = await registry.execute('web_search', { query: 'news & weather' }, context());
+  expect(native.fetchPage.mock.calls[0][1]).toContain('html.duckduckgo.com/html/');
   expect(native.fetchPage.mock.calls[0][1]).toContain('q=news');
   expect(result.content).toContain(page.url);
   expect(result.content).not.toContain('Unverified snippet');

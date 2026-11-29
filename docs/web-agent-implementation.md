@@ -10,7 +10,7 @@ This change implements automatic local-model tool dispatch, direct public websit
 2. Open Settings and enable **Online tools in chat and LiveTalk**.
 3. Load a model marked `supportsFunctionCalling`. If it is already loaded, send the next chat or LiveTalk turn. A change to the tool catalog refreshes the native conversation context at that turn boundary.
 4. Ask, for example, “Read https://example.org/news and summarize its recent announcements.” The model may call `web_read` and follow returned links. For LiveTalk, use a compatible audio/function-calling model or the existing speech-recognition fallback.
-5. For broad discovery, optionally configure the HTTPS `/search` endpoint of a SearXNG instance that permits your requests and has JSON search enabled. No provider is configured by default. Without one, direct URL reading works and `web_search` reports unavailable.
+5. For broad discovery, the app fetches DuckDuckGo's public HTML search page and extracts result links on the phone. It does not call a search API or require an endpoint setting. Search can report unavailable if the public page blocks requests or changes its markup; direct URL reading remains available.
 
 The model chooses whether to invoke a tool; support in the model catalog is not a measured guarantee of tool-selection quality. The system instruction asks it to retrieve current information and disclose retrieval failures. Validate this with each shipped model. Fetch time describes when the app read the page, not when the publisher last updated its information.
 
@@ -24,7 +24,7 @@ Disabling the setting cancels pending tools and clears the native catalog. Dispa
 | `src/agentCore/registry.ts` | Atomic plugin registration, argument validation, unavailable-tool handling and UTF-8 response limits |
 | `src/agentCore/toolRuntime.ts` | Preferences, native request dispatch, deadlines, cancellation and turn-scoped activity |
 | `src/plugins/registerPlugins.ts` | Sole composition point for new plugins |
-| `src/plugins/web/` | `web_read`, `web_search`, `web_recall`, search settings and saved-source controls |
+| `src/plugins/web/` | `web_read`, `web_search`, `web_recall` and saved-source controls |
 | `src/rag/retrieval.ts` | Bounded Unicode chunks, BM25-style lexical retrieval, summary sampling and context packing |
 | Native `agenttools/` | Checked public HTTPS transport, HTML extraction and suspension/resumption of native tool calls |
 | Native `LLMModule.streamWithTools` | Shared manual LiteRT-LM tool loop for chat and LiveTalk |
@@ -97,4 +97,4 @@ Physical-device checks are required for model tool-call selection, response cont
 - Per-source scheduling/rate policy, robots handling for crawling, scoped outbound authorization, claim-support evaluation and measurements across supported websites/models.
 - iOS native transport and model integration.
 
-Direct reading, foreground rendering and saved-source lookup use the phone's resources. Search availability depends on the configured provider. Source capacity and measured device performance determine practical rollout limits.
+Direct reading, foreground rendering, search-page scraping and saved-source lookup use the phone's resources. Search availability depends on the public website and cannot be guaranteed across millions of devices. Source capacity and measured device performance determine practical rollout limits.

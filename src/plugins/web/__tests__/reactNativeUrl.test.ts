@@ -1,5 +1,4 @@
 import { publicHttpsUrl } from '../index';
-import { validateSearchEndpoint } from '../settings';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({ getItem: jest.fn(), setItem: jest.fn() }));
 jest.mock('../../../native/turbo_modules/AgentTools/NativeAgentTools', () => null);
@@ -15,10 +14,7 @@ it('validates and encodes requests using React Native URL semantics', () => {
   expect(publicHttpsUrl('https://example.com/news#section')).toBe('https://example.com/news');
   expect(() => publicHttpsUrl('https://user:password@example.com/news')).toThrow();
   expect(() => publicHttpsUrl('https://example.com:8443/news')).toThrow();
-  expect(() => validateSearchEndpoint('https://example.com/search?token=secret')).toThrow();
-  const endpoint = new URL(validateSearchEndpoint('https://example.com/search'));
+  const endpoint = new URL('https://html.duckduckgo.com/html/');
   endpoint.searchParams.set('q', 'दिल्ली news & weather');
-  endpoint.searchParams.set('format', 'json');
   expect(new originalURL(endpoint.toString()).searchParams.get('q')).toBe('दिल्ली news & weather');
-  expect(new originalURL(endpoint.toString()).searchParams.get('format')).toBe('json');
 });

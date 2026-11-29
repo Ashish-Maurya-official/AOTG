@@ -116,7 +116,7 @@ Removal behavior must be part of the design:
 
 ## 5. Web acquisition and actual browsing
 
-Expose a small initial tool surface: `web.read`, `web.open`, `web.links`, `web.follow`, `web.extract`, and `web.close`. Add `web.search` only when a discovery provider is configured. `web.read` can use HTTP first and escalate to a browser session when necessary.
+Expose a small initial tool surface: `web.read`, `web.open`, `web.links`, `web.follow`, `web.extract`, and `web.close`. `web.search` scrapes public search-result HTML without an API, and reports unavailable when results cannot be extracted. `web.read` can use HTTP first and escalate to a browser session when necessary.
 
 ### Static pages and downloads
 
@@ -142,7 +142,7 @@ Use a visible browser session for interactive rendering. When the app background
 
 Recommended sources are user URLs, shared browser links, chosen websites, discovered links within the task budget, and permitted RSS/Atom feeds or domain-specific feeds. Cache sitemaps only when needed; do not crawl entire domains by default.
 
-Broad search requires its own replaceable provider. Public SearXNG instances and scraped search result pages are best-effort dependencies. SearXNG's own documentation describes upstream CAPTCHA and blocking. Self-hosting adds infrastructure and maintenance, and does not remove upstream limits. A supported alternative is a user-visible search session followed by reading selected pages.
+Broad search requires a replaceable HTML discovery adapter. Scraped search result pages are best-effort dependencies; providers can change markup or block automated requests. A supported alternative is a user-visible search session followed by reading selected pages.
 
 When no reliable discovery provider exists, direct browsing remains available. Report `search_unavailable` or ask for a URL rather than inventing URLs or answers. Search snippets help find pages; factual answers use fetched page evidence.
 
