@@ -205,7 +205,7 @@ internal class PublicWebClient {
         )
 
         private fun collectJsonLdFields(node: Any?, out: MutableList<String>, depth: Int = 0, prefix: String = "") {
-            if (depth > 3 || out.size >= 24 || node == null) return
+            if (depth > 3 || out.size >= 36 || node == null) return
             when (node) {
                 is List<*> -> {
                     node.take(8).forEach { collectJsonLdFields(it, out, depth + 1, prefix) }
@@ -213,7 +213,7 @@ internal class PublicWebClient {
                 is Map<*, *> -> {
                     node["@graph"]?.let { collectJsonLdFields(it, out, depth + 1, prefix) }
                     for ((rawKey, value) in node) {
-                        if (out.size >= 24) break
+                        if (out.size >= 36) break
                         val key = rawKey?.toString()?.trim().orEmpty()
                         if (key.isEmpty() || key == "@graph" || key in SKIP_JSONLD_KEYS || value == null) continue
                         val label = if (prefix.isEmpty()) key else "$prefix.$key"
@@ -225,7 +225,7 @@ internal class PublicWebClient {
                                     !cleaned.startsWith("http://", ignoreCase = true) &&
                                     !cleaned.startsWith("https://", ignoreCase = true)
                                 ) {
-                                    out.add("$label: ${cleaned.take(300)}")
+                                    out.add("$label: ${cleaned.take(800)}")
                                 }
                             }
                         }
@@ -255,7 +255,7 @@ internal class PublicWebClient {
                 }
             }
             ldItems.forEach { meta.add(it) }
-            return meta.take(10)
+            return meta.take(16)
         }
 
         private fun collectReadableBlocks(element: Element, blocks: MutableList<String>, charBudget: IntArray) {
@@ -312,16 +312,16 @@ internal class PublicWebClient {
             val bodyLen = bodyNode?.text()?.trim()?.length ?: 0
             val articles = document.select("article")
             val singleMainArticle = if (articles.size == 1) articles.firstOrNull() else null
+            val singleLen = singleMainArticle?.text()?.trim()?.length ?: 0
             val largestArticle = articles.maxByOrNull { it.text().trim().length }
             val main = document.selectFirst("main,[role=main]")
             val mainLen = main?.text()?.trim()?.length ?: 0
             val root = when {
-                singleMainArticle != null && singleMainArticle.text().trim().length >= 200 -> singleMainArticle
-                largestArticle != null && bodyLen > 0 &&
-                    largestArticle.text().trim().length >= 300 &&
-                    largestArticle.text().trim().length * 10 >= bodyLen * 4 -> largestArticle
-                main != null && (mainLen >= 400 || (bodyLen > 0 && mainLen * 10 >= bodyLen * 4)) -> main
-                else -> bodyNode ?: largestArticle ?: main ?: document
+                singleMainArticle != null && singleLen >= 300 &&
+                    (bodyLen == 0 || singleLen * 10 >= bodyLen * 7) &&
+                    (main == null || singleLen * 10 >= mainLen * 8) -> singleMainArticle
+                main != null && (bodyLen == 0 || mainLen * 10 >= bodyLen * 5) -> main
+                else -> bodyNode ?: main ?: largestArticle ?: document
             }
             val blocks = ArrayList<String>()
             val budget = intArrayOf(0)
@@ -338,16 +338,21 @@ internal class PublicWebClient {
             val text = boundedJoin(combinedBlocks.asSequence(), "\n\n")
             val links = ArrayList<ExtractedLink>()
             val seenUrls = HashSet<String>()
-            val linkSelector = when (urlHost) {
-                "html.duckduckgo.com" -> "a.result__a[href]"
-                "lite.duckduckgo.com" -> "a.result-link[href]"
-                "www.bing.com", "bing.com" -> if (document.location().substringBefore('?').endsWith("/search")) "li.b_algo h2 a[href]" else "a[href]"
+            val primarySelector = when {
+                urlHost == "html.duckduckgo.com" -> "a.result__a[href]"
+                urlHost == "lite.duckduckgo.com" -> "a.result-link[href]"
+                urlHost == "bing.com" || urlHost.endsWith(".bing.com") ->
+                    if (document.location().substringBefore('?').contains("/search")) {
+                        "li.b_algo h2 a[href], li.b_algo h3 a[href], .b_algo h2 a[href], .b_algo h3 a[href], .b_algo a[href]"
+                    } else {
+                        "a[href]"
+                    }
                 else -> "a[href]"
             }
-            fun collectLinksFrom(container: Element) {
-                for (element in container.select(linkSelector)) {
+            fun collectLinksFrom(container: Element, selector: String) {
+                for (element in container.select(selector)) {
                     if (links.size >= 120) break
-                    if (linkSelector != "a[href]" && element.closest(".result--ad,.result--ad-domain,.ad,.b_ad") != null) continue
+                    if (selector != "a[href]" && element.closest(".result--ad,.result--ad-domain,.ad,.b_ad") != null) continue
                     val anchorText = element.text().trim()
                         .ifEmpty { element.attr("aria-label").trim() }
                         .ifEmpty { element.attr("title").trim() }
@@ -357,7 +362,7 @@ internal class PublicWebClient {
                     val normalizedLabel = anchorText.lowercase()
                     if (anchorText.isEmpty() || normalizedLabel in SKIP_CHROME_LINK_TEXT) continue
                     if (!seenUrls.add(target)) continue
-                    val nearestCard = element.closest("li,article,section,tr,.result,.web-result,[data-idx]")
+                    val nearestCard = element.closest("li,article,section,tr,.result,.web-result,.b_algo,[data-idx]")
                     val rowSnippet = element.closest("tr")?.nextElementSibling()?.selectFirst(".result-snippet")?.text()
                     val compactCardText = nearestCard?.text().orEmpty().takeIf { it.length in 10..400 }?.removePrefix(anchorText)?.trim()
                     val cardSnippet = rowSnippet
@@ -369,9 +374,15 @@ internal class PublicWebClient {
                     links.add(ExtractedLink(target, anchorText.take(160), snippet))
                 }
             }
-            collectLinksFrom(root)
-            if (links.size < 120 && bodyNode != null && bodyNode !== root) {
-                collectLinksFrom(bodyNode)
+            collectLinksFrom(root, primarySelector)
+            if (links.size < 120 && bodyNode !== root) {
+                collectLinksFrom(bodyNode, primarySelector)
+            }
+            if (primarySelector != "a[href]" && links.isEmpty()) {
+                collectLinksFrom(root, "a[href]")
+                if (links.size < 120 && bodyNode !== root) {
+                    collectLinksFrom(bodyNode, "a[href]")
+                }
             }
             return ExtractedPage(
                 title = document.title().trim().ifEmpty { urlHost }.take(200),
@@ -416,8 +427,8 @@ internal class PublicWebClient {
         })
         .followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false)
-        .connectTimeout(6, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(18, TimeUnit.SECONDS).build()
+        .connectTimeout(15, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS).build()
     private val active = ConcurrentHashMap<String, Call>()
     private val registered = ConcurrentHashMap.newKeySet<String>()
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
@@ -454,7 +465,7 @@ internal class PublicWebClient {
             if (searchForm != null) url = url.newBuilder().removeAllQueryParameters("q").build()
             var referer: String? = null
             val requestClient = client.newBuilder().cookieJar(EphemeralCookieJar()).build()
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(18)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
             repeat(6) { redirect ->
                 check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
                 val requestBuilder = Request.Builder().url(url)

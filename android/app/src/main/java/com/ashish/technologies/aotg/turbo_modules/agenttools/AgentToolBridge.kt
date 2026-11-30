@@ -80,7 +80,7 @@ internal object AgentToolBridge {
                     putInt("maxResultBytes", maxResultBytes)
                     putString("mode", mode)
                 })
-            val result = withTimeoutOrNull(32000) { deferred.await() }
+            val result = withTimeoutOrNull(62000) { deferred.await() }
             if (result != null) return result
             deferred.complete(unavailable("Source retrieval timed out; current data is unverified"))
             emitCancellation(context, requestId, "timeout")

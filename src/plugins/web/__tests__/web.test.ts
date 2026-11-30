@@ -133,3 +133,241 @@ it('escalates blocked or JS-gated pages to Chromium renderPage and supports Bing
   expect(searchRes.content).toContain('https://mausam.imd.gov.in/weather');
   expect(searchRes.content).toContain('Official India forecast');
 });
+
+it('escalates blocked search queries to renderPage, accepts m.bing.com redirects, and ignores currently filler', async () => {
+  const wikiUrl = 'https://en.wikipedia.org/wiki/Prime_Minister_of_India';
+  native.fetchPage.mockImplementation(async (_requestId, url) => {
+    if (url === wikiUrl) {
+      return JSON.stringify({
+        ...page,
+        url: wikiUrl,
+        title: 'Prime Minister of India - Wikipedia',
+        text: 'Narendra Damodardas Modi has served as the Prime Minister of India since May 2014.',
+        links: [],
+      });
+    }
+    throw new Error('Source unavailable (403)');
+  });
+  native.renderPage.mockImplementation(async (_requestId, url) => {
+    if (url.includes('bing.com/search')) {
+      return JSON.stringify({
+        ...page,
+        url: 'https://m.bing.com/search?q=Who+is+the+prime+minister+of+india+currently',
+        title: 'Bing Search',
+        text: 'Prime Minister of India',
+        links: [{
+          url: wikiUrl,
+          title: 'Prime Minister of India - Wikipedia',
+          snippet: 'Head of government of the Republic of India',
+        }],
+      });
+    }
+    return JSON.stringify({ ...page, url, links: [] });
+  });
+
+  const res = await registry.execute('web_search', {
+    query: 'Who is the prime minister of india currently',
+  }, context());
+  expect(res.status).toBe('ok');
+  expect(native.renderPage).toHaveBeenCalledWith('request', expect.stringContaining('bing.com/search'));
+  expect(res.content).toContain('Narendra Damodardas Modi');
+  expect(res.sources?.[0]?.url).toBe(wikiUrl);
+});
+
+it('visits Bing result websites via Chromium when static site fetches are blocked or JS-gated', async () => {
+  const blockedSite = 'https://official.example.org/india-pm';
+  const jsShellSite = 'https://portal.example.org/pm-bio';
+  native.fetchPage.mockImplementation(async (_requestId, url) => {
+    if (url.includes('bing.com/search')) {
+      return JSON.stringify({
+        ...page,
+        url,
+        links: [
+          { url: blockedSite, title: 'Prime Minister of India', snippet: 'Official government profile' },
+          { url: jsShellSite, title: 'India Prime Minister Bio', snippet: 'Biography details' },
+        ],
+      });
+    }
+    if (url === blockedSite) throw new Error('Source unavailable (403)');
+    if (url === jsShellSite) {
+      return JSON.stringify({
+        ...page,
+        url: jsShellSite,
+        title: 'Loading...',
+        text: 'Please enable JavaScript to continue.',
+        links: [],
+      });
+    }
+    throw new Error('Source unavailable (404)');
+  });
+  native.renderPage.mockImplementation(async (_requestId, url) => {
+    if (url === blockedSite) {
+      return JSON.stringify({
+        ...page,
+        url: blockedSite,
+        title: 'Prime Minister of India',
+        text: 'Narendra Damodardas Modi is serving as the Prime Minister of India. Sworn in for his third term in June 2024.',
+        links: [],
+      });
+    }
+    return JSON.stringify({ ...page, url, links: [] });
+  });
+
+  const res = await registry.execute('web_search', { query: 'prime minister of india' }, context());
+  expect(res.status).toBe('ok');
+  expect(native.renderPage).toHaveBeenCalledWith('request', blockedSite);
+  expect(res.content).toContain('June 2024');
+  expect(res.sources?.[0]?.url).toBe(blockedSite);
+});
+
+it('preserves structured metrics when topic terms appear in the page title', async () => {
+  const metricsUrl = 'https://weather.example.org/delhi';
+  native.fetchPage.mockResolvedValueOnce(JSON.stringify({
+    ...page,
+    url: metricsUrl,
+    title: 'Delhi Weather Today',
+    text: 'Temperature: 28°C | Humidity: 42% | Wind: 8 km/h | Visibility: 10 km across all monitoring stations.',
+  }));
+  const res = await registry.execute('web_read', { url: metricsUrl, question: 'Delhi weather' }, context());
+  expect(res.status).toBe('ok');
+  expect(res.content).toContain('28°C');
+});
+
+it('supports 15-second search discovery and website scraping on slow connections', async () => {
+  jest.useFakeTimers();
+  try {
+    const delayed = <T>(ms: number, value: T) => new Promise<T>(resolve => setTimeout(() => resolve(value), ms));
+    const slowSite = 'https://slow.example.org/delhi-weather';
+    native.fetchPage.mockImplementation(async (_requestId, url) => {
+      if (url.includes('bing.com/search')) {
+        return delayed(12000, JSON.stringify({
+          ...page,
+          url,
+          links: [{ url: slowSite, title: 'Delhi Weather Forecast', snippet: 'Slow station feed' }],
+        }));
+      }
+      if (url === slowSite) {
+        return delayed(12000, JSON.stringify({
+          ...page,
+          url: slowSite,
+          title: 'Delhi Weather Forecast',
+          text: 'Delhi weather station reports clear sunny skies, light winds, and 25 degrees Celsius right now across the capital.',
+        }));
+      }
+      throw new Error('Source unavailable (404)');
+    });
+
+    const pending = registry.execute('web_search', { query: 'Delhi weather' }, context());
+    await jest.advanceTimersByTimeAsync(12000);
+    await jest.advanceTimersByTimeAsync(12000);
+    const res = await pending;
+    expect(res.status).toBe('ok');
+    expect(res.content).toContain('25 degrees');
+    expect(res.sources?.[0]?.url).toBe(slowSite);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('reads the whole website when it fits budget and supports offset continuation on huge pages', async () => {
+  const articleUrl = 'https://entertainment.example.org/panchayat-5';
+  const fillerMiddle = 'Filming wrapped across rural locations with returning ensemble cast members and new episodes in post-production. '.repeat(5);
+  const fullArticle = `Panchayat Season 5 was officially announced by Prime Video. ${fillerMiddle}The premiere is scheduled for December 18, 2026 across India.`;
+  native.fetchPage.mockResolvedValueOnce(JSON.stringify({
+    ...page,
+    url: articleUrl,
+    title: 'Panchayat Season 5 Updates',
+    text: fullArticle,
+    links: [],
+  }));
+
+  const fullRes = await registry.execute('web_read', {
+    url: articleUrl,
+    question: 'Panchayat 5 release date',
+  }, { ...context(), maxResultBytes: 5000 });
+  expect(fullRes.status).toBe('ok');
+  expect(fullRes.content).toContain('December 18, 2026');
+  expect(fullRes.content).toContain('rural locations');
+
+  const firstHalf = 'Panchayat Season 5 production overview and cast interviews. '.repeat(25);
+  const tailSecret = 'Exact streaming launch time is 12:00 AM IST on December 18, 2026.';
+  native.fetchPage
+    .mockResolvedValueOnce(JSON.stringify({
+      ...page,
+      url: articleUrl,
+      title: 'Panchayat Season 5 Full Guide',
+      text: `${firstHalf}${tailSecret}`,
+      links: [],
+    }))
+    .mockResolvedValueOnce(JSON.stringify({
+      ...page,
+      url: articleUrl,
+      title: 'Panchayat Season 5 Full Guide',
+      text: `${firstHalf}${tailSecret}`,
+      links: [],
+    }));
+
+  const part1 = await registry.execute('web_read', {
+    url: articleUrl,
+    question: 'Panchayat Season 5',
+  }, { ...context(), maxResultBytes: 1500 });
+  expect(part1.status).toBe('partial');
+  const parsed1 = JSON.parse(part1.content) as { nextOffset?: number; evidence: string };
+  expect(parsed1.nextOffset).toBeGreaterThan(0);
+
+  const part2 = await registry.execute('web_read', {
+    url: articleUrl,
+    question: 'Panchayat Season 5',
+    offset: parsed1.nextOffset,
+  }, { ...context(), maxResultBytes: 1500 });
+  expect(part2.content).toContain('12:00 AM IST on December 18, 2026');
+});
+
+it('prioritizes distinct websites during web_search and binds the user question to scraped pages', async () => {
+  const siteA1 = 'https://news.example.com/panchayat-5-a';
+  const siteA2 = 'https://news.example.com/panchayat-5-b';
+  const siteB = 'https://official.example.org/panchayat-5';
+  native.fetchPage.mockImplementation(async (_requestId, url) => {
+    if (url.includes('bing.com/search')) {
+      return JSON.stringify({
+        ...page,
+        url,
+        links: [
+          { url: siteA1, title: 'Panchayat 5 News One', snippet: 'Panchayat Season 5 returns in December' },
+          { url: siteA2, title: 'Panchayat 5 News Two', snippet: 'Panchayat Season 5 trailer' },
+          { url: siteB, title: 'Panchayat 5 Official Schedule', snippet: 'Panchayat Season 5 official release date' },
+        ],
+      });
+    }
+    if (url === siteA1 || url === siteA2) {
+      return JSON.stringify({
+        ...page,
+        url,
+        title: 'Panchayat 5 Update',
+        text: 'Panchayat Season 5 has been teased for a December release window according to reports.',
+        links: [],
+      });
+    }
+    if (url === siteB) {
+      return JSON.stringify({
+        ...page,
+        url: siteB,
+        title: 'Prime Video Official Release Slate',
+        text: 'Panchayat Season 5 officially premieres on December 18, 2026 globally on Prime Video.',
+        links: [],
+      });
+    }
+    throw new Error('Source unavailable (404)');
+  });
+
+  const res = await registry.execute('web_search', {
+    query: 'Panchayat 5 release date',
+  }, { ...context(), maxResultBytes: 6000 });
+  expect(res.status).toBe('ok');
+  const parsed = JSON.parse(res.content) as { question?: string; pages?: Array<{ url: string; text: string }> };
+  expect(parsed.question).toBe('Panchayat 5 release date');
+  const urls = res.sources?.map(source => source.url) ?? [];
+  expect(urls).toContain(siteA1);
+  expect(urls).toContain(siteB);
+  expect(res.content).toContain('December 18, 2026');
+});

@@ -92,7 +92,7 @@ describe('shared chat and voice tool execution', () => {
     jest.useFakeTimers();
     execute.mockImplementation(() => new Promise(() => {}));
     emitter.emit('onAgentToolRequest', event);
-    await jest.advanceTimersByTimeAsync(30000);
+    await jest.advanceTimersByTimeAsync(60000);
     expect(execute.mock.calls[0][2].signal.aborted).toBe(true);
     expect(JSON.parse(native.resolveTool.mock.calls[0][1]).content).toContain('timed out');
   });

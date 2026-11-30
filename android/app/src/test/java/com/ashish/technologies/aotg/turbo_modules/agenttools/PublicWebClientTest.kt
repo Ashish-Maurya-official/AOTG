@@ -77,4 +77,83 @@ class PublicWebClientTest {
         assertEquals("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmausam.imd.gov.in%2F", payload.links[0].url)
         assertEquals("Official forecast for India", payload.links[0].snippet)
     }
+
+    @Test fun extractsMobileBingH3AndFallbackSearchLinks() {
+        val mobileHtml = """
+            <html>
+              <body>
+                <main>
+                  <div class="b_algo">
+                    <h3><a href="https://en.wikipedia.org/wiki/Prime_Minister_of_India">Prime Minister of India - Wikipedia</a></h3>
+                    <div class="b_caption"><p>Head of government of the Republic of India</p></div>
+                  </div>
+                </main>
+              </body>
+            </html>
+        """.trimIndent()
+        val mobilePayload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(mobileHtml, "https://m.bing.com/search?q=prime+minister+india"),
+            "m.bing.com",
+        )
+        assertEquals(1, mobilePayload.links.size)
+        assertEquals("https://en.wikipedia.org/wiki/Prime_Minister_of_India", mobilePayload.links[0].url)
+        assertEquals("Head of government of the Republic of India", mobilePayload.links[0].snippet)
+
+        val fallbackHtml = """
+            <html>
+              <body>
+                <main>
+                  <section>
+                    <a href="https://www.pmindia.gov.in/en/">Prime Minister of India | Official Portal</a>
+                  </section>
+                </main>
+              </body>
+            </html>
+        """.trimIndent()
+        val fallbackPayload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(fallbackHtml, "https://www.bing.com/search?q=prime+minister+india"),
+            "www.bing.com",
+        )
+        assertEquals(1, fallbackPayload.links.size)
+        assertEquals("https://www.pmindia.gov.in/en/", fallbackPayload.links[0].url)
+    }
+
+    @Test fun keepsLargerMainWhenSingleArticleIsSmallWidget() {
+        val widgetText = "Subscribe to alerts and editorial updates every morning and evening across all regions and categories on our portal today. Manage your preferences anytime."
+        val mainBody = "Prime Minister of India: Narendra Damodardas Modi has served as the Prime Minister of India since May 2014. " +
+            "Official duties include leading the Union Council of Ministers and advising the President of India on national policy and administration. ".repeat(6)
+        val html = """
+            <html>
+              <body>
+                <article><p>$widgetText</p></article>
+                <main><h1>Prime Minister of India</h1><p>$mainBody</p></main>
+              </body>
+            </html>
+        """.trimIndent()
+        val payload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(html, "https://example.org/pm"),
+            "example.org",
+        )
+        assertTrue(payload.text.contains("Narendra Damodardas Modi"))
+    }
+
+    @Test fun extractsAllCardsWhenMultipleArticlesExist() {
+        val secondStory = "Second show: Panchayat Season 5 releases on Dec 18, 2026 on Prime Video with Jitendra Kumar returning. ".repeat(4)
+        val html = """
+            <html>
+              <body>
+                <main>
+                  <article><h2>Mirzapur Film</h2><p>Mirzapur movie premieres November 10 in Hindi.</p></article>
+                  <article><h2>Panchayat 5</h2><p>$secondStory</p></article>
+                </main>
+              </body>
+            </html>
+        """.trimIndent()
+        val payload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(html, "https://example.org/ott"),
+            "example.org",
+        )
+        assertTrue(payload.text.contains("Mirzapur movie premieres November 10"))
+        assertTrue(payload.text.contains("Dec 18, 2026"))
+    }
 }

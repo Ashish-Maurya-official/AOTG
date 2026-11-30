@@ -43,7 +43,7 @@ export function utf8Length(text: string): number {
 export function packToolResult(result: ToolResult, maxBytes: number): ToolResult {
   const packed: ToolResult = { status: result.status, content: '', sources: result.sources?.slice(0, 5) };
   if (utf8Length(JSON.stringify(packed)) > maxBytes) return { status: 'unavailable', content: 'Insufficient context for source metadata.' };
-  const points = Array.from(result.content.slice(0, 16000));
+  const points = Array.from(result.content.slice(0, 32000));
   let low = 0;
   let high = points.length;
   while (low < high) {

@@ -256,8 +256,10 @@ class LLMServiceImpl {
 
       const backendStr = Array.from(chainSet).join(',');
       
-      // Enforce strict mobile limit (never allocate 32K-256K KV-cache on mobile hardware)
-      const safeContextLength = Math.min(Math.max(maxContextLength || 4096, 512), 4096);
+      // Enforce mobile KV-cache ceiling (16K max for large-context models, respecting ekv<N> suffixes)
+      const ekvMatch = modelPath.match(/ekv(\d+)/i);
+      const modelCap = ekvMatch ? Math.max(512, parseInt(ekvMatch[1], 10)) : 16384;
+      const safeContextLength = Math.min(Math.max(maxContextLength || 4096, 512), modelCap);
       const result = await NativeLLM.initialize(modelPath, backendStr, isVision, isAudio, safeContextLength);
       
       return {

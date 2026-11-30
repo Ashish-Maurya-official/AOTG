@@ -156,7 +156,7 @@ describe('Phase 1 Live Talk & LLM Service Contracts', () => {
       'GPU,CPU',
       true,
       true,
-      4096
+      16384
     );
   });
 

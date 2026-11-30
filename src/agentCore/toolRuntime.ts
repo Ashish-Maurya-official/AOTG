@@ -67,7 +67,7 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
   const timer = setTimeout(() => {
     if (!abortReasons.has(event.requestId)) abortReasons.set(event.requestId, 'timeout');
     controller.abort();
-  }, 30000);
+  }, 60000);
   let rejectAbort: () => void = () => {};
   const aborted = new Promise<never>((_, reject) => { rejectAbort = () => reject(new Error('Task cancelled')); });
   controller.signal.addEventListener('abort', rejectAbort);
@@ -75,7 +75,7 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
     if (!enabled || !modelSupportsTools) throw new Error('Online tools are disabled');
     const result = await Promise.race([registry.execute(event.name, JSON.parse(event.argumentsJson), {
       requestId: event.requestId, generationId: event.generationId, turn,
-      signal: controller.signal, maxResultBytes: Math.max(256, Math.min(6000, event.maxResultBytes)),
+      signal: controller.signal, maxResultBytes: Math.max(256, Math.min(20000, event.maxResultBytes)),
     }), aborted]);
     if (controller.signal.aborted) return;
     const { userMessage, ...nativeResult } = result;

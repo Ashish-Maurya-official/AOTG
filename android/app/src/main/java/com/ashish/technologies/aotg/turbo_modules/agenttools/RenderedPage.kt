@@ -218,12 +218,15 @@ internal object RenderedPage {
                       if (pub && pub.content) metaLines.push('Published: ' + pub.content.trim().slice(0, 80));
 
                       var mainRoot = document.querySelector('main,[role="main"]');
-                      var article = document.querySelector('article');
+                      var allArticles = document.querySelectorAll('article');
+                      var article = allArticles.length === 1 ? allArticles[0] : null;
                       var bodyText = (document.body ? document.body.innerText || '' : '').trim();
                       var root = document.body;
-                      if (article && article.innerText && article.innerText.trim().length >= 300 && article.innerText.trim().length * 2 >= bodyText.length) {
+                      var artLen = article && article.innerText ? article.innerText.trim().length : 0;
+                      var mainLen = mainRoot && mainRoot.innerText ? mainRoot.innerText.trim().length : 0;
+                      if (article && artLen >= 300 && artLen * 10 >= bodyText.length * 7 && (!mainRoot || artLen * 10 >= mainLen * 8)) {
                         root = article;
-                      } else if (mainRoot && mainRoot.innerText && mainRoot.innerText.trim().length >= 200) {
+                      } else if (mainRoot && mainLen >= 200 && mainLen * 10 >= bodyText.length * 5) {
                         root = mainRoot;
                       }
                       var visibleText = (root ? root.innerText || '' : bodyText).replace(/\n{3,}/g, '\n\n').trim();
@@ -231,22 +234,36 @@ internal object RenderedPage {
 
                       var seen = Object.create(null);
                       var links = [];
+                      var host = (location.hostname || '').toLowerCase();
+                      var path = (location.pathname || '').toLowerCase();
+                      var isBingSearch = (host === 'bing.com' || host.endsWith('.bing.com')) && path.indexOf('/search') !== -1;
+                      var isDdgSearch = host === 'duckduckgo.com' || host.endsWith('.duckduckgo.com');
+                      var searchSelector = isBingSearch
+                        ? 'li.b_algo h2 a[href], li.b_algo h3 a[href], .b_algo h2 a[href], .b_algo h3 a[href], .b_algo a[href]'
+                        : (isDdgSearch ? 'a.result__a[href], a.result-link[href]' : '');
+                      var organic = searchSelector ? Array.prototype.slice.call(document.querySelectorAll(searchSelector)) : [];
                       var candidates = (root || document).querySelectorAll('a[href]');
                       var fallback = document.querySelectorAll('a[href]');
-                      var list = Array.prototype.slice.call(candidates).concat(Array.prototype.slice.call(fallback));
+                      var list = organic.concat(Array.prototype.slice.call(candidates), Array.prototype.slice.call(fallback));
                       var skip = {'privacy':1,'privacy policy':1,'terms':1,'cookies':1,'sign in':1,'log in':1,'login':1};
-                      for (var i = 0; i < list.length && links.length < 40; i++) {
+                      var organicCount = 0;
+                      for (var i = 0; i < list.length && links.length < 80; i++) {
                         var a = list[i];
                         var href = a.href || '';
                         if (!/^https:\/\//i.test(href) || seen[href]) continue;
+                        if (a.closest('.b_ad,.result--ad,.result--ad-domain,.ad')) continue;
+                        if (!searchSelector || i >= organic.length) {
+                          if (a.closest('nav,footer,[role="navigation"],[role="banner"]')) continue;
+                        }
                         var label = (a.innerText || a.getAttribute('aria-label') || a.title || '').replace(/\s+/g, ' ').trim();
                         if (!label || skip[label.toLowerCase()]) continue;
                         seen[href] = 1;
+                        if (searchSelector && i < organic.length) organicCount++;
                         var card = a.closest('tr') && a.closest('tr').nextElementSibling
                           ? a.closest('tr').nextElementSibling.querySelector('.result-snippet')
                           : null;
                         if (!card) {
-                          var parent = a.closest('.result,li.b_algo,.web-result,article,li');
+                          var parent = a.closest('.result,.b_algo,.web-result,article,li');
                           if (parent) card = parent.querySelector('.result__snippet,.b_caption p,.snippet,p');
                         }
                         var snippet = card ? (card.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 200) : '';
@@ -256,6 +273,8 @@ internal object RenderedPage {
                       }
                       return JSON.stringify({
                         ready: document.readyState === 'complete',
+                        isSearch: isBingSearch || isDdgSearch,
+                        organicCount: organicCount,
                         title: (document.title || '').slice(0, 200),
                         text: combined.slice(0, 64001),
                         links: links
@@ -263,7 +282,7 @@ internal object RenderedPage {
                     })()
                 """.trimIndent()
 
-                val timedOut = withTimeoutOrNull(9500) {
+                val timedOut = withTimeoutOrNull(15000) {
                     while (!loaded.isCompleted) {
                         check(dialog.isShowing && foreground()) { "Rendering cancelled" }
                         delay(100)
@@ -271,6 +290,7 @@ internal object RenderedPage {
                     loaded.await()
                     var previous = ""
                     var stable = 0
+                    val loadedAt = System.currentTimeMillis()
                     while (true) {
                         check(dialog.isShowing && foreground()) { "Rendering cancelled" }
                         val snapshot = CompletableDeferred<String>()
@@ -283,7 +303,11 @@ internal object RenderedPage {
                             latestTitle = data.optString("title", "")
                             latestLinks = data.optJSONArray("links") ?: JSONArray()
                             val ready = data.optBoolean("ready", false)
-                            stable = if (ready && body == previous && body.trim().length >= 80) stable + 1 else 0
+                            val isSearch = data.optBoolean("isSearch", false)
+                            val organicCount = data.optInt("organicCount", 0)
+                            val waitedMs = System.currentTimeMillis() - loadedAt
+                            val hasContent = body.trim().length >= 80 && (!isSearch || organicCount > 0 || waitedMs >= 3000)
+                            stable = if (ready && body == previous && hasContent) stable + 1 else 0
                             if (stable >= 2) break
                             previous = body
                         }

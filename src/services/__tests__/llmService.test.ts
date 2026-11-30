@@ -16,9 +16,14 @@ jest.mock('react-native', () => {
   };
 });
 jest.mock('../../native/turbo_modules/LLM/NativeLLM', () => ({
+  initialize: jest.fn(),
   startGeneration: jest.fn(), startGenerationWithImage: jest.fn(), startGenerationWithAudio: jest.fn(),
   stopGeneration: jest.fn(), resetConversation: jest.fn(),
   claimAgentSession: jest.fn(), releaseAgentSession: jest.fn(),
+}));
+jest.mock('../../agentCore/toolRuntime', () => ({
+  prepareModelTools: jest.fn(async () => {}),
+  getModelSupportsTools: jest.fn(() => false),
 }));
 
 const native = jest.mocked(NativeLLM);
@@ -29,6 +34,7 @@ beforeEach(() => {
   native.startGeneration.mockResolvedValue(true);
   native.startGenerationWithImage.mockResolvedValue(true);
   native.startGenerationWithAudio.mockResolvedValue(true);
+  native.initialize.mockResolvedValue({ success: true, modelPath: '', requestedBackend: 'AUTO', actualBackend: 'GPU', wasFallback: false });
 });
 
 it('isolates chat and agent tokens, completions and errors by request ID', async () => {
@@ -84,4 +90,12 @@ it('scopes stop and reset to the caller so chat cleanup cannot cancel the agent'
   await LLMService.resetConversation('task-1');
   expect(native.stopGeneration.mock.calls).toEqual([[''], ['task-1']]);
   expect(native.resetConversation).toHaveBeenCalledWith('task-1');
+});
+
+it('allows up to 16384 context tokens for large-context models while honoring ekv filename limits', async () => {
+  await LLMService.initialize('/models/gemma-4-E2B-it-gpu.litertlm', 'AUTO', ['GPU', 'CPU'], true, 128000, true, true);
+  expect(native.initialize).toHaveBeenLastCalledWith('/models/gemma-4-E2B-it-gpu.litertlm', 'GPU,CPU', true, true, 16384);
+
+  await LLMService.initialize('/models/Qwen2.5-1.5B-Instruct_ekv4096.litertlm', 'CPU', ['CPU'], false, 32768, false, true);
+  expect(native.initialize).toHaveBeenLastCalledWith('/models/Qwen2.5-1.5B-Instruct_ekv4096.litertlm', 'CPU', false, false, 4096);
 });
