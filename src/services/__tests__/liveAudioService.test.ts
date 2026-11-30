@@ -332,6 +332,9 @@ describe('Phase 1 Live Talk & LLM Service Contracts', () => {
     const updatedCaps = await liveAudioService.setTtsConfig('phonon_31m', 'juniper');
     expect(updatedCaps.phononInstalled).toBe(true);
     expect(updatedCaps.selectedVoiceId).toBe('juniper');
+    expect(updatedCaps.availableVoices.find(voice => voice.id === 'juniper')).toEqual({
+      id: 'juniper', label: 'Juniper', description: 'Bright & friendly', downloaded: true,
+    });
 
     await expect(liveAudioService.cancelPhononDownload()).resolves.toBe(true);
     await expect(liveAudioService.deletePhononModel()).resolves.toBe(true);
@@ -370,12 +373,12 @@ describe('Phase 1 Live Talk & LLM Service Contracts', () => {
     });
 
     await expect(liveAudioService.downloadTtsModel('indic_tiny_hi', 'male')).resolves.toBe(true);
-    expect(NativeLiveAudio?.downloadTtsModel).toHaveBeenCalledWith('indic_tiny_hi', 'male');
+    expect(NativeLiveAudio?.downloadTtsModel).toHaveBeenCalledWith('indic_tiny_hi', 'male', 'Indic-Tiny-TTS Hindi');
 
     await expect(liveAudioService.cancelTtsModelDownload('indic_tiny_hi')).resolves.toBe(true);
     expect(NativeLiveAudio?.cancelTtsModelDownload).toHaveBeenCalledWith('indic_tiny_hi');
 
     await expect(liveAudioService.deleteTtsModel('indic_tiny_hi')).resolves.toBe(true);
-    expect(NativeLiveAudio?.deleteTtsModel).toHaveBeenCalledWith('indic_tiny_hi');
+    expect(NativeLiveAudio?.deleteTtsModel).toHaveBeenCalledWith('indic_tiny_hi', 'Indic-Tiny-TTS Hindi');
   });
 });

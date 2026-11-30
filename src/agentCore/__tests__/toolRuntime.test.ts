@@ -32,7 +32,7 @@ describe('shared chat and voice tool execution', () => {
     execute = jest.fn(async () => ({ status: 'ok', content: 'Verified evidence' }));
     require('../../plugins/registerPlugins').createToolRegistry.mockResolvedValue({
       execute,
-      descriptions: () => [{ name: 'test_read' }],
+      descriptions: () => [{ name: 'test_read', description: 'Read source' }],
       getStatusLabel: (name: string) => (name === 'test_read' ? 'Reading page…' : undefined),
       getPlugins: () => [],
     });
@@ -42,9 +42,9 @@ describe('shared chat and voice tool execution', () => {
   afterEach(() => { jest.useRealTimers(); });
 
   it('configures tools only for a supported model and an enabled preference', async () => {
-    expect(native.configure).toHaveBeenLastCalledWith('[{"name":"test_read"}]');
+    expect(native.configure).toHaveBeenLastCalledWith('[{"name":"test_read","description":"Read source"}]', 'Tools:\ntest_read: Read source\nRules:');
     await runtime.prepareModelTools(false);
-    expect(native.configure).toHaveBeenLastCalledWith('[]');
+    expect(native.configure).toHaveBeenLastCalledWith('[]', '');
     await runtime.setToolsEnabled(false);
     emitter.emit('onAgentToolRequest', event);
     await flush();

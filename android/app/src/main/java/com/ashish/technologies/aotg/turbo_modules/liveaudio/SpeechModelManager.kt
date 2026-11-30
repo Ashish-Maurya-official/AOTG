@@ -27,8 +27,6 @@ internal class SpeechModelManager(private val context: Context) {
 
     data class SpeechVoiceSpec(
         val id: String,
-        val label: String,
-        val description: String,
         val language: String,
         val speakerId: Int = 0,
         val perVoiceArchiveUrl: String? = null,
@@ -50,11 +48,7 @@ internal class SpeechModelManager(private val context: Context) {
 
     data class SpeechModelSpec(
         val id: String,
-        val label: String,
-        val subtitle: String,
         val engineFamily: String,
-        val languages: List<String>,
-        val sampleRate: Int,
         val estimatedBytes: Long,
         val packageKind: PackageKind,
         val archiveUrl: String? = null,
@@ -62,8 +56,9 @@ internal class SpeechModelManager(private val context: Context) {
         val defaultVoiceId: String,
         val voices: List<SpeechVoiceSpec>,
         val supportsHindi: Boolean,
-        val supportsEnglish: Boolean,
-    )
+    ) {
+        val supportsEnglish = voices.any { it.language == "en" }
+    }
 
     data class DownloadProgress(
         val modelId: String,
@@ -209,6 +204,7 @@ internal class SpeechModelManager(private val context: Context) {
 
     suspend fun downloadModel(
         modelId: String,
+        label: String,
         voiceId: String? = null,
         onProgress: (DownloadProgress) -> Unit,
     ): Result<String> = withContext(Dispatchers.IO) {
@@ -232,16 +228,17 @@ internal class SpeechModelManager(private val context: Context) {
 
         val session = ActiveDownload()
         if (activeDownloads.putIfAbsent(spec.id, session) != null) {
-            return@withContext Result.failure(IllegalStateException("Download already in progress for ${spec.label}"))
+            return@withContext Result.failure(IllegalStateException("Download already in progress for $label"))
         }
 
         try {
             when (spec.packageKind) {
-                PackageKind.DIRECT_FILES -> downloadDirectFiles(spec, session, onProgress)
+                PackageKind.DIRECT_FILES -> downloadDirectFiles(spec, label, session, onProgress)
                 PackageKind.TAR_BZ2_SINGLE -> {
                     val url = spec.archiveUrl ?: throw IOException("Missing archive URL for ${spec.id}")
                     downloadAndExtractTarBz2(
                         spec = spec,
+                        label = label,
                         archiveUrl = url,
                         expectedBytes = spec.estimatedBytes,
                         destDir = getModelDir(spec.id),
@@ -256,6 +253,7 @@ internal class SpeechModelManager(private val context: Context) {
                         ?: throw IOException("Missing archive URL for voice ${voiceSpec.id}")
                     downloadAndExtractTarBz2(
                         spec = spec,
+                        label = label,
                         archiveUrl = url,
                         expectedBytes = voiceSpec.perVoiceArchiveBytes,
                         destDir = getVoiceDir(spec.id, voiceSpec.id),
@@ -264,7 +262,7 @@ internal class SpeechModelManager(private val context: Context) {
                     )
                 }
             }
-            Result.success("${spec.label} downloaded cleanly")
+            Result.success("$label downloaded cleanly")
         } catch (ce: CancellationException) {
             onProgress(
                 DownloadProgress(
@@ -296,6 +294,7 @@ internal class SpeechModelManager(private val context: Context) {
 
     private fun downloadDirectFiles(
         spec: SpeechModelSpec,
+        label: String,
         session: ActiveDownload,
         onProgress: (DownloadProgress) -> Unit,
     ) {
@@ -332,7 +331,7 @@ internal class SpeechModelManager(private val context: Context) {
         }
 
         if (!isModelInstalled(spec.id)) {
-            throw IOException("Verification failed after downloading ${spec.label}")
+            throw IOException("Verification failed after downloading $label")
         }
         session.downloadedBytes.set(completedPrefix)
         session.totalBytes.set(completedPrefix)
@@ -342,6 +341,7 @@ internal class SpeechModelManager(private val context: Context) {
 
     private fun downloadAndExtractTarBz2(
         spec: SpeechModelSpec,
+        label: String,
         archiveUrl: String,
         expectedBytes: Long,
         destDir: File,
@@ -403,7 +403,7 @@ internal class SpeechModelManager(private val context: Context) {
             }
 
             if (!isExtractedBundleValid(spec.id, destDir)) {
-                throw IOException("Extracted bundle verification failed for ${spec.label}")
+                throw IOException("Extracted bundle verification failed for $label")
             }
 
             val finalBytes = walkDirectoryBytes(destDir)
@@ -645,11 +645,7 @@ internal class SpeechModelManager(private val context: Context) {
         val CATALOG: List<SpeechModelSpec> = listOf(
             SpeechModelSpec(
                 id = MMS_TTS_HIN_ID,
-                label = "Xenova MMS-TTS Hindi",
-                subtitle = "Meta VITS INT8 · Fast pure-Devanagari Hindi (16 kHz)",
                 engineFamily = "onnx_vits",
-                languages = listOf("hi"),
-                sampleRate = 16_000,
                 estimatedBytes = 38_371_388L,
                 packageKind = PackageKind.DIRECT_FILES,
                 directFiles = listOf(
@@ -660,18 +656,13 @@ internal class SpeechModelManager(private val context: Context) {
                 ),
                 defaultVoiceId = "default",
                 voices = listOf(
-                    SpeechVoiceSpec("default", "MMS Hindi", "Natural native Hindi speaker", "hi"),
+                    SpeechVoiceSpec("default", "hi"),
                 ),
                 supportsHindi = true,
-                supportsEnglish = false,
             ),
             SpeechModelSpec(
                 id = INDIC_TINY_HI_ID,
-                label = "Indic-Tiny-TTS Hindi",
-                subtitle = "Matcha + Vocos 24 kHz studio Hindi (Female & Male)",
                 engineFamily = "onnx_matcha",
-                languages = listOf("hi"),
-                sampleRate = 24_000,
                 estimatedBytes = 91_021_687L,
                 packageKind = PackageKind.DIRECT_FILES,
                 directFiles = listOf(
@@ -683,147 +674,111 @@ internal class SpeechModelManager(private val context: Context) {
                 ),
                 defaultVoiceId = "female",
                 voices = listOf(
-                    SpeechVoiceSpec("female", "Hindi Female", "Expressive studio female", "hi", speakerId = 2),
-                    SpeechVoiceSpec("male", "Hindi Male", "Warm clear male", "hi", speakerId = 3),
+                    SpeechVoiceSpec("female", "hi", speakerId = 2),
+                    SpeechVoiceSpec("male", "hi", speakerId = 3),
                 ),
                 supportsHindi = true,
-                supportsEnglish = false,
             ),
             SpeechModelSpec(
                 id = PIPER_HI_ID,
-                label = "Piper Hindi (VITS INT8)",
-                subtitle = "Ultra-fast ~21 MB Hindi voices with eSpeak phonemizer",
                 engineFamily = "sherpa_vits",
-                languages = listOf("hi"),
-                sampleRate = 22_050,
                 estimatedBytes = 21_064_499L,
                 packageKind = PackageKind.TAR_BZ2_PER_VOICE,
                 defaultVoiceId = "rohan",
                 voices = listOf(
                     SpeechVoiceSpec(
                         id = "rohan",
-                        label = "Rohan (Medium)",
-                        description = "Clear conversational male",
                         language = "hi",
                         perVoiceArchiveUrl = "${SHERPA_BASE}vits-piper-hi_IN-rohan-medium-int8.tar.bz2",
                         perVoiceArchiveBytes = 21_064_499L,
                     ),
                     SpeechVoiceSpec(
                         id = "pratham",
-                        label = "Pratham (Medium)",
-                        description = "Deep balanced Hindi male",
                         language = "hi",
                         perVoiceArchiveUrl = "${SHERPA_BASE}vits-piper-hi_IN-pratham-medium-int8.tar.bz2",
                         perVoiceArchiveBytes = 20_987_965L,
                     ),
                     SpeechVoiceSpec(
                         id = "priyamvada",
-                        label = "Priyamvada (Medium)",
-                        description = "Natural expressive female",
                         language = "hi",
                         perVoiceArchiveUrl = "${SHERPA_BASE}vits-piper-hi_IN-priyamvada-medium-int8.tar.bz2",
                         perVoiceArchiveBytes = 21_097_319L,
                     ),
                 ),
                 supportsHindi = true,
-                supportsEnglish = false,
             ),
             SpeechModelSpec(
                 id = KOKORO_MULTI_ID,
-                label = "Kokoro-82M Multi-Lang INT8",
-                subtitle = "Bilingual English + Hindi 24 kHz studio neural voices",
                 engineFamily = "sherpa_kokoro",
-                languages = listOf("hi", "en"),
-                sampleRate = 24_000,
                 estimatedBytes = 132_353_410L,
                 packageKind = PackageKind.TAR_BZ2_SINGLE,
                 archiveUrl = "${SHERPA_BASE}kokoro-int8-multi-lang-v1_0.tar.bz2",
                 defaultVoiceId = "af_heart",
                 voices = listOf(
-                    SpeechVoiceSpec("hf_alpha", "Alpha (Hindi F)", "Natural Hindi female", "hi", speakerId = 32),
-                    SpeechVoiceSpec("hf_beta", "Beta (Hindi F)", "Soft Hindi female", "hi", speakerId = 33),
-                    SpeechVoiceSpec("hm_omega", "Omega (Hindi M)", "Warm Hindi male", "hi", speakerId = 34),
-                    SpeechVoiceSpec("hm_psi", "Psi (Hindi M)", "Clear Hindi male", "hi", speakerId = 35),
-                    SpeechVoiceSpec("af_heart", "Heart (EN F)", "Expressive US female", "en", speakerId = 3),
-                    SpeechVoiceSpec("af_bella", "Bella (EN F)", "Warm US female", "en", speakerId = 2),
-                    SpeechVoiceSpec("am_adam", "Adam (EN M)", "Crisp US male", "en", speakerId = 11),
-                    SpeechVoiceSpec("bf_emma", "Emma (EN UK F)", "Clear British female", "en", speakerId = 21),
-                    SpeechVoiceSpec("bm_george", "George (EN UK M)", "Steady British male", "en", speakerId = 26),
+                    SpeechVoiceSpec("hf_alpha", "hi", speakerId = 32),
+                    SpeechVoiceSpec("hf_beta", "hi", speakerId = 33),
+                    SpeechVoiceSpec("hm_omega", "hi", speakerId = 34),
+                    SpeechVoiceSpec("hm_psi", "hi", speakerId = 35),
+                    SpeechVoiceSpec("af_heart", "en", speakerId = 3),
+                    SpeechVoiceSpec("af_bella", "en", speakerId = 2),
+                    SpeechVoiceSpec("am_adam", "en", speakerId = 11),
+                    SpeechVoiceSpec("bf_emma", "en", speakerId = 21),
+                    SpeechVoiceSpec("bm_george", "en", speakerId = 26),
                 ),
                 supportsHindi = true,
-                supportsEnglish = true,
             ),
             SpeechModelSpec(
                 id = PIPER_EN_ID,
-                label = "Piper English (VITS INT8)",
-                subtitle = "Ultra-fast ~21 MB US English voices for low-RAM devices",
                 engineFamily = "sherpa_vits",
-                languages = listOf("en"),
-                sampleRate = 22_050,
                 estimatedBytes = 20_969_179L,
                 packageKind = PackageKind.TAR_BZ2_PER_VOICE,
                 defaultVoiceId = "lessac",
                 voices = listOf(
                     SpeechVoiceSpec(
                         id = "lessac",
-                        label = "Lessac (US Medium)",
-                        description = "Articulate balanced neutral",
                         language = "en",
                         perVoiceArchiveUrl = "${SHERPA_BASE}vits-piper-en_US-lessac-medium-int8.tar.bz2",
                         perVoiceArchiveBytes = 20_969_179L,
                     ),
                     SpeechVoiceSpec(
                         id = "amy",
-                        label = "Amy (US Medium)",
-                        description = "Warm conversational US female",
                         language = "en",
                         perVoiceArchiveUrl = "${SHERPA_BASE}vits-piper-en_US-amy-medium-int8.tar.bz2",
                         perVoiceArchiveBytes = 21_028_122L,
                     ),
                 ),
                 supportsHindi = false,
-                supportsEnglish = true,
             ),
             SpeechModelSpec(
                 id = KITTEN_EN_ID,
-                label = "KittenTTS Nano v0.8 INT8",
-                subtitle = "Tiny 31 MB 8-voice expressive English generator",
                 engineFamily = "sherpa_kitten",
-                languages = listOf("en"),
-                sampleRate = 24_000,
                 estimatedBytes = 31_220_690L,
                 packageKind = PackageKind.TAR_BZ2_SINGLE,
                 archiveUrl = "${SHERPA_BASE}kitten-nano-en-v0_8-int8.tar.bz2",
                 defaultVoiceId = "jasper",
                 voices = listOf(
-                    SpeechVoiceSpec("bella", "Bella", "Warm expressive female", "en", speakerId = 0),
-                    SpeechVoiceSpec("jasper", "Jasper", "Balanced studio male", "en", speakerId = 1),
-                    SpeechVoiceSpec("luna", "Luna", "Soft gentle female", "en", speakerId = 2),
-                    SpeechVoiceSpec("bruno", "Bruno", "Deep steady male", "en", speakerId = 3),
-                    SpeechVoiceSpec("rosie", "Rosie", "Upbeat friendly female", "en", speakerId = 4),
-                    SpeechVoiceSpec("hugo", "Hugo", "Crisp narrator male", "en", speakerId = 5),
-                    SpeechVoiceSpec("kiki", "Kiki", "Bright energetic female", "en", speakerId = 6),
-                    SpeechVoiceSpec("leo", "Leo", "Conversational male", "en", speakerId = 7),
+                    SpeechVoiceSpec("bella", "en", speakerId = 0),
+                    SpeechVoiceSpec("jasper", "en", speakerId = 1),
+                    SpeechVoiceSpec("luna", "en", speakerId = 2),
+                    SpeechVoiceSpec("bruno", "en", speakerId = 3),
+                    SpeechVoiceSpec("rosie", "en", speakerId = 4),
+                    SpeechVoiceSpec("hugo", "en", speakerId = 5),
+                    SpeechVoiceSpec("kiki", "en", speakerId = 6),
+                    SpeechVoiceSpec("leo", "en", speakerId = 7),
                 ),
                 supportsHindi = false,
-                supportsEnglish = true,
             ),
             SpeechModelSpec(
                 id = POCKET_TTS_ID,
-                label = "PocketTTS INT8 (Kyutai)",
-                subtitle = "High-fidelity zero-shot voice-conditioned English (24 kHz)",
                 engineFamily = "sherpa_pocket",
-                languages = listOf("en"),
-                sampleRate = 24_000,
                 estimatedBytes = 98_337_865L,
                 packageKind = PackageKind.TAR_BZ2_SINGLE,
                 archiveUrl = "${SHERPA_BASE}sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
                 defaultVoiceId = "default",
                 voices = listOf(
-                    SpeechVoiceSpec("default", "Pocket Studio", "Default zero-shot reference voice", "en"),
+                    SpeechVoiceSpec("default", "en"),
                 ),
                 supportsHindi = false,
-                supportsEnglish = true,
             ),
         )
 

@@ -32,8 +32,8 @@ class AgentToolsModule(context: ReactApplicationContext) : NativeAgentToolsSpec(
         return if (msg.contains("://")) fallback else msg.take(140)
     }
 
-    override fun configure(definitionsJson: String, promise: Promise) {
-        try { AgentToolBridge.configure(definitionsJson); promise.resolve(true) }
+    override fun configure(definitionsJson: String, instructions: String, promise: Promise) {
+        try { AgentToolBridge.configure(definitionsJson, instructions); promise.resolve(true) }
         catch (error: Exception) { promise.reject("ERR_TOOL_CONFIG", "Invalid tool catalog", error) }
     }
 

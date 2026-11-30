@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeEventEmitter, Platform } from 'react-native';
 import NativeLiveAudio, {
-  LiveAudioCapabilities,
+  NativeLiveAudioCapabilities,
   LiveAudioSessionConfig,
   LiveAudioStartResult,
 } from '../native/turbo_modules/LiveAudio/NativeLiveAudio';
 import { isValidTtsEnginePref } from '../utils/speechModels';
+import { formatSourceFooter } from '../agentCore/sourceFooter';
+import { DEFAULT_PHONON_VOICES, DEFAULT_SPEECH_MODELS } from '../store/slices/liveTalkSlice';
 import type {
   LiveInputMode,
   LiveLanguage,
@@ -77,6 +79,43 @@ export interface LiveTtsPreferences {
   voiceId: string;
 }
 
+const spokenStyles = {
+  auto: "You are in a live voice conversation. Detect the language of the user's message and respond naturally in that exact same language using its standard script in clear, natural spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis.",
+  en: "You are in a live voice conversation. Always respond in clear, natural English spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis.",
+  hi: "You are in a live voice conversation. Always respond naturally in Hindi using Devanagari script in clear, natural spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis.",
+};
+
+function modelLabel(id: string): string {
+  return DEFAULT_SPEECH_MODELS.find(model => model.id === id.trim().toLowerCase())?.label ?? id;
+}
+
+function withCatalog(caps: NativeLiveAudioCapabilities) {
+  return {
+    ...caps,
+    availableVoices: DEFAULT_PHONON_VOICES.map(voice => ({
+      ...voice, downloaded: caps.downloadedVoices.includes(voice.id),
+    })),
+    ttsModels: DEFAULT_SPEECH_MODELS.flatMap(model => {
+      const status = caps.ttsModels.find(item => item.id === model.id);
+      if (!status) return [];
+      return [{
+        ...model,
+        installedBytes: status.installedBytes,
+        installed: status.installed,
+        downloading: status.downloading,
+        percent: status.percent,
+        installedVoices: status.installedVoices,
+        voices: model.voices.map(voice => ({
+          ...voice, downloaded: status.installedVoices.includes(voice.id),
+        })),
+      }];
+    }),
+  };
+}
+
+type LiveAudioCapabilities = ReturnType<typeof withCatalog>;
+type SessionOptions = Omit<LiveAudioSessionConfig, 'spokenInstructions'> & { systemInstruction: string };
+
 const LIVE_TTS_PREFS_STORAGE_KEY = '@aotg/live_tts_prefs';
 const DEFAULT_TTS_PREFERENCES: LiveTtsPreferences = {
   ttsEngine: 'auto',
@@ -138,14 +177,14 @@ class LiveAudioServiceImpl {
         ttsModels: [],
       };
     }
-    return NativeLiveAudio.getCapabilities();
+    return withCatalog(await NativeLiveAudio.getCapabilities());
   }
 
   public async downloadTtsModel(modelId: string, voiceId: string = ''): Promise<boolean> {
     if (!this.isSupported() || !NativeLiveAudio) {
       return false;
     }
-    return NativeLiveAudio.downloadTtsModel(modelId, voiceId);
+    return NativeLiveAudio.downloadTtsModel(modelId, voiceId, modelLabel(modelId));
   }
 
   public async cancelTtsModelDownload(modelId: string): Promise<boolean> {
@@ -159,7 +198,7 @@ class LiveAudioServiceImpl {
     if (!this.isSupported() || !NativeLiveAudio) {
       return false;
     }
-    return NativeLiveAudio.deleteTtsModel(modelId);
+    return NativeLiveAudio.deleteTtsModel(modelId, modelLabel(modelId));
   }
 
   public async downloadPhononModel(
@@ -193,7 +232,7 @@ class LiveAudioServiceImpl {
     if (!this.isSupported() || !NativeLiveAudio) {
       return this.getCapabilities();
     }
-    return NativeLiveAudio.setTtsConfig(ttsEngine, voiceId);
+    return withCatalog(await NativeLiveAudio.setTtsConfig(ttsEngine, voiceId, modelLabel(ttsEngine)));
   }
 
   public async loadTtsPreferences(): Promise<LiveTtsPreferences> {
@@ -245,11 +284,20 @@ class LiveAudioServiceImpl {
     return applied === 'en' || applied === 'hi' ? applied : 'auto';
   }
 
-  public async startSession(config: LiveAudioSessionConfig): Promise<LiveAudioStartResult> {
+  public async startSession(config: SessionOptions): Promise<LiveAudioStartResult> {
     if (!this.isSupported() || !NativeLiveAudio) {
       throw new Error('Live Voice Talk is currently supported on Android only.');
     }
-    return NativeLiveAudio.startSession(config);
+    const { systemInstruction, ...options } = config;
+    const suffix = systemInstruction.trim() ? '\n\n' + systemInstruction.trim() : '';
+    return NativeLiveAudio.startSession({
+      ...options,
+      spokenInstructions: {
+        auto: spokenStyles.auto + suffix,
+        en: spokenStyles.en + suffix,
+        hi: spokenStyles.hi + suffix,
+      },
+    });
   }
 
   public async stopSession(): Promise<boolean> {
@@ -304,7 +352,7 @@ class LiveAudioServiceImpl {
   public onTurnCommitted(callback: (event: TurnCommittedEvent) => void): () => void {
     if (!this.eventEmitter) return () => {};
     const sub = this.eventEmitter.addListener('onTurnCommitted', (data: any) => {
-      callback(data as TurnCommittedEvent);
+      callback({ ...data, assistantText: data.assistantText + formatSourceFooter(data.sourcesJson) });
     });
     return () => sub.remove();
   }
@@ -342,7 +390,7 @@ class LiveAudioServiceImpl {
   ): () => void {
     if (!this.eventEmitter) return () => {};
     const sub = this.eventEmitter.addListener('onTtsConfigChanged', (data: any) => {
-      callback(data as LiveAudioCapabilities);
+      callback(withCatalog(data));
     });
     return () => sub.remove();
   }

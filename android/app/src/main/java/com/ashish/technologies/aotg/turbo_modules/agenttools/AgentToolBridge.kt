@@ -16,22 +16,19 @@ import java.util.concurrent.ConcurrentHashMap
 /** The inference actor suspends here; network work never runs on it or the audio thread. */
 internal object AgentToolBridge {
     private data class Pending(val generationId: String, val result: CompletableDeferred<String>, val context: ReactApplicationContext, val maxBytes: Int)
-    @Volatile private var descriptions: List<String> = emptyList()
+    @Volatile private var configured = Catalog(emptyList(), "")
     private val pending = ConcurrentHashMap<String, Pending>()
 
-    fun configure(json: String) {
-        require(json.length <= 16000) { "Tool catalog too large" }
+    fun configure(json: String, instructions: String = "") {
+        require(json.length <= 16000 && instructions.length <= 16000) { "Tool catalog too large" }
         val array = JSONArray(json)
         require(array.length() <= 12) { "Too many tools" }
-        descriptions = (0 until array.length()).map { array.getJSONObject(it).toString() }
-        if (descriptions.isEmpty()) pending.values.map { it.generationId }.distinct().forEach(::cancel)
+        val definitions = (0 until array.length()).map { array.getJSONObject(it).toString() }
+        configured = Catalog(definitions, instructions)
+        if (definitions.isEmpty()) pending.values.map { it.generationId }.distinct().forEach(::cancel)
     }
 
-    data class Catalog internal constructor(private val definitions: List<String>) {
-        val instructions: String get() = definitions.joinToString("\n") { definition ->
-            val tool = JSONObject(definition)
-            "${tool.getString("name")}: ${tool.getString("description")}"
-        }
+    data class Catalog internal constructor(val definitions: List<String>, val instructions: String) {
 
         fun providers(): List<ToolProvider> = definitions.map { description ->
             tool(object : OpenApiTool {
@@ -41,9 +38,9 @@ internal object AgentToolBridge {
         }
     }
 
-    fun catalog() = Catalog(descriptions)
+    fun catalog() = configured
 
-    fun isEnabled() = descriptions.isNotEmpty()
+    fun isEnabled() = configured.definitions.isNotEmpty()
 
     fun beginTurn(context: ReactApplicationContext, generationId: String, mode: String) {
         if (context.hasActiveReactInstance()) context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
@@ -65,7 +62,7 @@ internal object AgentToolBridge {
     suspend fun request(context: ReactApplicationContext, generationId: String, name: String, arguments: String,
                         maxResultBytes: Int, mode: String, isActive: () -> Boolean): String {
         if (!isActive() || !context.hasActiveReactInstance() || arguments.length > 6000 ||
-            descriptions.none { JSONObject(it).optString("name") == name }) return unavailable("Capability unavailable")
+            configured.definitions.none { JSONObject(it).optString("name") == name }) return unavailable("Capability unavailable")
         val requestId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<String>()
         pending[requestId] = Pending(generationId, deferred, context, maxResultBytes)

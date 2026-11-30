@@ -11,7 +11,7 @@ export interface LiveAudioSessionConfig {
   backend: string;
   supportsAudio: boolean;
   maxContextLength: number;
-  systemInstruction: string;
+  spokenInstructions: Readonly<{ auto: string; en: string; hi: string }>;
   seedHistory: Array<LiveSeedMessage>;
   useDeviceAsrFallback: boolean;
   vadSensitivity: number;
@@ -33,41 +33,16 @@ export interface LiveAudioStartResult {
   hwSampleRate: number;
 }
 
-export interface PhononVoiceInfo {
+export interface SpeechModelStatus {
   id: string;
-  label: string;
-  description: string;
-  downloaded: boolean;
-}
-
-export interface SpeechVoiceInfo {
-  id: string;
-  label: string;
-  description: string;
-  language: string;
-  downloaded: boolean;
-}
-
-export interface SpeechModelInfo {
-  id: string;
-  label: string;
-  subtitle: string;
-  engineFamily: string;
-  languages: Array<string>;
-  sampleRate: number;
-  estimatedBytes: number;
   installedBytes: number;
   installed: boolean;
   downloading: boolean;
   percent: number;
-  supportsHindi: boolean;
-  supportsEnglish: boolean;
-  defaultVoiceId: string;
   installedVoices: Array<string>;
-  voices: Array<SpeechVoiceInfo>;
 }
 
-export interface LiveAudioCapabilities {
+export interface NativeLiveAudioCapabilities {
   hasSileroModel: boolean;
   hasDeviceAsr: boolean;
   hasTtsEngine: boolean;
@@ -84,8 +59,7 @@ export interface LiveAudioCapabilities {
   selectedTtsEngine: string;
   selectedVoiceId: string;
   downloadedVoices: Array<string>;
-  availableVoices: Array<PhononVoiceInfo>;
-  ttsModels: Array<SpeechModelInfo>;
+  ttsModels: Array<SpeechModelStatus>;
 }
 
 export interface Spec extends TurboModule {
@@ -95,14 +69,14 @@ export interface Spec extends TurboModule {
   muteMic(muted: boolean): Promise<boolean>;
   commitTurn(): Promise<boolean>;
   setOutputRoute(route: string): Promise<string>;
-  getCapabilities(): Promise<LiveAudioCapabilities>;
+  getCapabilities(): Promise<NativeLiveAudioCapabilities>;
   downloadPhononModel(variant: string, voiceId: string): Promise<boolean>;
   cancelPhononDownload(): Promise<boolean>;
   deletePhononModel(): Promise<boolean>;
-  downloadTtsModel(modelId: string, voiceId: string): Promise<boolean>;
+  downloadTtsModel(modelId: string, voiceId: string, label: string): Promise<boolean>;
   cancelTtsModelDownload(modelId: string): Promise<boolean>;
-  deleteTtsModel(modelId: string): Promise<boolean>;
-  setTtsConfig(ttsEngine: string, voiceId: string): Promise<LiveAudioCapabilities>;
+  deleteTtsModel(modelId: string, label: string): Promise<boolean>;
+  setTtsConfig(ttsEngine: string, voiceId: string, label: string): Promise<NativeLiveAudioCapabilities>;
   setLanguage(language: string): Promise<string>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;

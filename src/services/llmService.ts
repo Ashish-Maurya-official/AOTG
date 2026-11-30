@@ -4,6 +4,7 @@ import NativeLLM, {
   InitializeResult,
   ContextUsage,
 } from '../native/turbo_modules/LLM/NativeLLM';
+import { formatSourceFooter } from '../agentCore/sourceFooter';
 
 export type { ContextUsage };
 
@@ -302,7 +303,7 @@ class LLMServiceImpl {
         );
       }
 
-      if (onComplete) {
+      if (onComplete || onToken) {
         subscriptions.push(
           this.eventEmitter.addListener(
             'onGenerationComplete',
@@ -310,7 +311,13 @@ class LLMServiceImpl {
               if (data.requestId !== requestId || settled) return;
               settled = true;
               subscriptions.forEach(sub => sub.remove());
-              onComplete(data as GenerationCompleteEvent);
+              const footer = formatSourceFooter(data.sourcesJson, data.fullText);
+              const fullText = data.fullText + footer;
+              try {
+                if (footer) onToken?.({ token: footer, text: fullText, isFinished: false });
+              } finally {
+                onComplete?.({ ...data, fullText });
+              }
             }
           )
         );
@@ -433,7 +440,12 @@ class LLMServiceImpl {
             if (data.requestId !== requestId || settled) return;
             settled = true;
             cleanup();
-            resolve(data.fullText);
+            const footer = formatSourceFooter(data.sourcesJson, data.fullText);
+            try {
+              if (footer) onStream?.(footer);
+            } finally {
+              resolve(data.fullText + footer);
+            }
           })
         );
         subscriptions.push(
@@ -495,7 +507,12 @@ class LLMServiceImpl {
             if (data.requestId !== requestId || settled) return;
             settled = true;
             cleanup();
-            resolve(data.fullText);
+            const footer = formatSourceFooter(data.sourcesJson, data.fullText);
+            try {
+              if (footer) onStream?.(footer);
+            } finally {
+              resolve(data.fullText + footer);
+            }
           })
         );
         subscriptions.push(

@@ -2,7 +2,7 @@ import type { TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
 
 export interface Spec extends TurboModule {
-  configure(definitionsJson: string): Promise<boolean>;
+  configure(definitionsJson: string, instructions: string): Promise<boolean>;
   resolveTool(requestId: string, resultJson: string): Promise<boolean>;
   fetchPage(requestId: string, url: string): Promise<string>;
   renderPage(requestId: string, url: string): Promise<string>;

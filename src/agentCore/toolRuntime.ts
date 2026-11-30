@@ -166,7 +166,14 @@ export function getModelSupportsTools(): boolean {
 export async function prepareModelTools(supported: boolean): Promise<void> {
   const registry = await initializeTools();
   modelSupportsTools = supported;
-  await NativeAgentTools?.configure(JSON.stringify(enabled && supported ? registry.descriptions() : []));
+  const definitions = enabled && supported ? registry.descriptions() : [];
+  const instructions = definitions.length ? [
+    'Tools:',
+    ...definitions.map(tool => `${tool.name}: ${tool.description}`),
+    'Rules:',
+    ...registry.getPlugins().map(plugin => plugin.instructions).filter(Boolean),
+  ].join('\n') : '';
+  await NativeAgentTools?.configure(JSON.stringify(definitions), instructions);
 }
 
 export async function getToolsEnabled(): Promise<boolean> {

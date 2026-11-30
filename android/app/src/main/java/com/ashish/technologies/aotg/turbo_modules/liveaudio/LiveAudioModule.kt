@@ -89,13 +89,6 @@ class LiveAudioModule(
             SpeechModelManager.PIPER_EN_ID,
         )
 
-        private const val SPOKEN_STYLE_DIRECTIVE =
-            "You are in a live voice conversation. Detect the language of the user's message and respond naturally in that exact same language using its standard script in clear, natural spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis."
-        private const val SPOKEN_STYLE_DIRECTIVE_EN =
-            "You are in a live voice conversation. Always respond in clear, natural English spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis."
-        private const val SPOKEN_STYLE_DIRECTIVE_HI =
-            "You are in a live voice conversation. Always respond naturally in Hindi using Devanagari script in clear, natural spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis."
-
         @Volatile
         private var nativeLibLoaded = false
 
@@ -236,9 +229,9 @@ class LiveAudioModule(
     @Volatile private var activeRoutePref: String = "auto"
     @Volatile private var activeOutputRoute: String = "speaker"
     @Volatile private var activeLanguagePref: String = "auto"
-    @Volatile private var userSystemPromptPref: String = ""
+    @Volatile private var spokenInstructions: Map<String, String> = emptyMap()
     @Volatile private var pendingDirectiveRefresh: Boolean = false
-    @Volatile private var effectiveSystemInstruction: String = SPOKEN_STYLE_DIRECTIVE
+    @Volatile private var effectiveSystemInstruction: String = ""
     @Volatile private var useOsAsrFallback: Boolean = false
 
     @Volatile private var activeTurnId: String = ""
@@ -358,12 +351,12 @@ class LiveAudioModule(
                     val requestedAsrFallback = if (config.hasKey("useDeviceAsrFallback")) config.getBoolean("useDeviceAsrFallback") else false
                     val vadSensitivity = if (config.hasKey("vadSensitivity")) config.getDouble("vadSensitivity").toFloat() else 0.5f
                     val speakerRoute = if (config.hasKey("speakerRoute")) config.getString("speakerRoute") ?: "auto" else "auto"
-                    val userSystemPrompt = if (config.hasKey("systemInstruction")) config.getString("systemInstruction")?.trim().orEmpty() else ""
+                    val instructions = requireNotNull(config.getMap("spokenInstructions"))
                     val requestedLang = normalizeLanguagePref(
                         if (config.hasKey("language")) config.getString("language") else null
                     )
                     activeLanguagePref = requestedLang
-                    userSystemPromptPref = userSystemPrompt
+                    spokenInstructions = listOf("auto", "en", "hi").associateWith { requireNotNull(instructions.getString(it)) }
                     pendingDirectiveRefresh = false
                     asrEngine.preferredLanguage = requestedLang
                     androidTtsEngine.setPreferredLanguage(requestedLang)
@@ -387,7 +380,7 @@ class LiveAudioModule(
                         }
                     }
 
-                    effectiveSystemInstruction = buildEffectiveSystemInstruction(requestedLang, userSystemPrompt)
+                    effectiveSystemInstruction = spokenInstructions.getValue(requestedLang)
 
                     committedShadowHistory.clear()
                     if (config.hasKey("seedHistory")) {
@@ -634,7 +627,7 @@ class LiveAudioModule(
         }
     }
 
-    override fun downloadTtsModel(modelId: String, voiceId: String, promise: Promise) {
+    override fun downloadTtsModel(modelId: String, voiceId: String, label: String, promise: Promise) {
         val cleanId = normalizeTtsPref(modelId)
         if (cleanId == PhononStreamingTtsEngine.ENGINE_NAME) {
             downloadPhononModel(PhononModelManager.VARIANT_Q4, voiceId, promise)
@@ -651,7 +644,7 @@ class LiveAudioModule(
         moduleScope.launch {
             try {
                 emitTtsConfigChangedEvent()
-                val res = speechModelManager.downloadModel(spec.id, resolvedVoice) { progress ->
+                val res = speechModelManager.downloadModel(spec.id, label, resolvedVoice) { progress ->
                     emitSpeechDownloadProgressEvent(progress)
                 }
                 if (res.isSuccess) {
@@ -669,7 +662,7 @@ class LiveAudioModule(
                 }
             } catch (t: Throwable) {
                 emitTtsConfigChangedEvent()
-                promise.reject("ERR_TTS_DOWNLOAD", t.message ?: "Failed to download ${spec.label}.", t)
+                promise.reject("ERR_TTS_DOWNLOAD", t.message ?: "Failed to download $label.", t)
             }
         }
     }
@@ -685,7 +678,7 @@ class LiveAudioModule(
         promise.resolve(true)
     }
 
-    override fun deleteTtsModel(modelId: String, promise: Promise) {
+    override fun deleteTtsModel(modelId: String, label: String, promise: Promise) {
         val cleanId = SpeechModelManager.sanitizeModelId(modelId)
         if (cleanId == PhononStreamingTtsEngine.ENGINE_NAME) {
             deletePhononModel(promise)
@@ -727,12 +720,12 @@ class LiveAudioModule(
                 )
                 promise.resolve(deleted)
             } catch (t: Throwable) {
-                promise.reject("ERR_TTS_DELETE", t.message ?: "Failed to delete ${spec.label}.", t)
+                promise.reject("ERR_TTS_DELETE", t.message ?: "Failed to delete $label.", t)
             }
         }
     }
 
-    override fun setTtsConfig(ttsEngine: String, voiceId: String, promise: Promise) {
+    override fun setTtsConfig(ttsEngine: String, voiceId: String, label: String, promise: Promise) {
         val nextPref = normalizeTtsPref(ttsEngine)
         val speechSpec = speechModelManager.findSpec(nextPref)
         val nextVoice = when {
@@ -767,7 +760,7 @@ class LiveAudioModule(
                     if (speechSpec.packageKind == SpeechModelManager.PackageKind.TAR_BZ2_PER_VOICE &&
                         !speechModelManager.isVoiceInstalled(speechSpec.id, nextVoice)
                     ) {
-                        speechModelManager.downloadModel(speechSpec.id, nextVoice) { progress ->
+                        speechModelManager.downloadModel(speechSpec.id, label, nextVoice) { progress ->
                             emitSpeechDownloadProgressEvent(progress)
                         }
                     }
@@ -779,7 +772,7 @@ class LiveAudioModule(
                         activeTtsEngine = androidTtsEngine
                         emitErrorEvent(
                             "WARN_TTS_FALLBACK",
-                            "${speechSpec.label} is not ready yet; using device TTS fallback.",
+                            "$label is not ready yet; using device TTS fallback.",
                             true,
                         )
                     }
@@ -828,7 +821,7 @@ class LiveAudioModule(
         activeLanguagePref = normalized
         asrEngine.preferredLanguage = normalized
         androidTtsEngine.setPreferredLanguage(normalized)
-        effectiveSystemInstruction = buildEffectiveSystemInstruction(normalized, userSystemPromptPref)
+        effectiveSystemInstruction = spokenInstructions[normalized].orEmpty()
 
         if (!isSessionActive.get()) {
             pendingDirectiveRefresh = false
@@ -1003,7 +996,8 @@ class LiveAudioModule(
             sendEvent(EVENT_TURN_COMMITTED, Arguments.createMap().apply {
                 putString("turnId", turnId)
                 putString("userText", userText)
-                putString("assistantText", assistantText + sources)
+                putString("assistantText", assistantText)
+                putString("sourcesJson", sources)
                 putBoolean("wasInterrupted", false)
                 putString("inputMode", inputMode)
             })
@@ -1123,8 +1117,8 @@ class LiveAudioModule(
         })
 
         val listener = object : LLMModule.LiveGenerationListener {
-            override fun onSources(markdown: String) {
-                if (turnEpoch == activeTurnEpoch.get() && isSessionActive.get()) currentTurnSources = markdown
+            override fun onSources(sourcesJson: String) {
+                if (turnEpoch == activeTurnEpoch.get() && isSessionActive.get()) currentTurnSources = sourcesJson
             }
             override fun onChunk(chunk: String) {
                 if (turnEpoch != activeTurnEpoch.get() || !isSessionActive.get()) return
@@ -1249,7 +1243,8 @@ class LiveAudioModule(
             sendEvent(EVENT_TURN_COMMITTED, Arguments.createMap().apply {
                 putString("turnId", turnId)
                 putString("userText", userText)
-                putString("assistantText", spokenPrefix + if (spokenPrefix.isNotBlank()) sources else "")
+                putString("assistantText", spokenPrefix)
+                if (spokenPrefix.isNotBlank()) putString("sourcesJson", sources)
                 putBoolean("wasInterrupted", true)
                 putString("inputMode", inputMode)
             })
@@ -1723,19 +1718,6 @@ class LiveAudioModule(
         }
     }
 
-    private fun buildEffectiveSystemInstruction(language: String, userPrompt: String): String {
-        val baseDirective = when (language) {
-            "hi" -> SPOKEN_STYLE_DIRECTIVE_HI
-            "en" -> SPOKEN_STYLE_DIRECTIVE_EN
-            else -> SPOKEN_STYLE_DIRECTIVE
-        }
-        return if (userPrompt.isNotEmpty()) {
-            "$baseDirective\n\n$userPrompt"
-        } else {
-            baseDirective
-        }
-    }
-
     private suspend fun tryPrepareEngine(engineId: String, voiceOverride: String? = null): StreamingTtsEngine? {
         if (memoryPressureDegraded && engineId != ENGINE_ANDROID_TTS) return null
         return when (engineId) {
@@ -1950,58 +1932,20 @@ class LiveAudioModule(
         val downloadedVoicesArray = Arguments.createArray().apply {
             snapshot.downloadedVoices.forEach { pushString(it) }
         }
-        val availableVoicesArray = Arguments.createArray().apply {
-            PhononModelManager.CURATED_VOICES.forEach { v ->
-                pushMap(
-                    Arguments.createMap().apply {
-                        putString("id", v.id)
-                        putString("label", v.label)
-                        putString("description", v.description)
-                        putBoolean("downloaded", snapshot.downloadedVoices.contains(v.id))
-                    },
-                )
-            }
-        }
         val ttsModelsArray = Arguments.createArray().apply {
             speechModelManager.getAllSpecs().forEach { spec ->
                 val installedVoices = speechModelManager.getInstalledVoices(spec.id)
-                val voicesArr = Arguments.createArray().apply {
-                    spec.voices.forEach { v ->
-                        pushMap(
-                            Arguments.createMap().apply {
-                                putString("id", v.id)
-                                putString("label", v.label)
-                                putString("description", v.description)
-                                putString("language", v.language)
-                                putBoolean("downloaded", speechModelManager.isVoiceInstalled(spec.id, v.id))
-                            },
-                        )
-                    }
-                }
-                val langsArr = Arguments.createArray().apply {
-                    spec.languages.forEach { pushString(it) }
-                }
                 val installedVoicesArr = Arguments.createArray().apply {
                     installedVoices.forEach { pushString(it) }
                 }
                 pushMap(
                     Arguments.createMap().apply {
                         putString("id", spec.id)
-                        putString("label", spec.label)
-                        putString("subtitle", spec.subtitle)
-                        putString("engineFamily", spec.engineFamily)
-                        putArray("languages", langsArr)
-                        putInt("sampleRate", spec.sampleRate)
-                        putDouble("estimatedBytes", spec.estimatedBytes.toDouble())
                         putDouble("installedBytes", speechModelManager.getInstalledBytes(spec.id).toDouble())
                         putBoolean("installed", speechModelManager.isModelInstalled(spec.id))
                         putBoolean("downloading", speechModelManager.isDownloading(spec.id))
                         putInt("percent", speechModelManager.getDownloadPercent(spec.id))
-                        putBoolean("supportsHindi", spec.supportsHindi)
-                        putBoolean("supportsEnglish", spec.supportsEnglish)
-                        putString("defaultVoiceId", spec.defaultVoiceId)
                         putArray("installedVoices", installedVoicesArr)
-                        putArray("voices", voicesArr)
                     },
                 )
             }
@@ -2027,7 +1971,6 @@ class LiveAudioModule(
             putString("selectedTtsEngine", ttsEnginePref)
             putString("selectedVoiceId", activeVoiceForUi)
             putArray("downloadedVoices", downloadedVoicesArray)
-            putArray("availableVoices", availableVoicesArray)
             putArray("ttsModels", ttsModelsArray)
         }
     }

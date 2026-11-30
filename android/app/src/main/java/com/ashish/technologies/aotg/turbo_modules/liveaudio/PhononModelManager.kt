@@ -23,12 +23,6 @@ import kotlin.coroutines.coroutineContext
  */
 internal class PhononModelManager(private val context: Context) {
 
-    data class VoiceSpec(
-        val id: String,
-        val label: String,
-        val description: String,
-    )
-
     data class DownloadProgress(
         val status: String, // "idle" | "downloading" | "ready" | "cancelled" | "error"
         val percent: Int,
@@ -120,7 +114,6 @@ internal class PhononModelManager(private val context: Context) {
     fun getDownloadedVoiceIds(): List<String> {
         val voicesDir = File(modelRootDir, "voices")
         if (!voicesDir.isDirectory) return emptyList()
-        val curatedOrder = CURATED_VOICES.map { it.id }
         val present = voicesDir.listFiles()
             ?.asSequence()
             ?.filter { it.isFile && it.name.endsWith(".bin") && it.length() >= MIN_VOICE_BYTES && (it.length() % VOICE_FRAME_BYTES) == 0L }
@@ -128,7 +121,7 @@ internal class PhononModelManager(private val context: Context) {
             ?.toList()
             ?: emptyList()
         return present.sortedBy { id ->
-            val idx = curatedOrder.indexOf(id)
+            val idx = CURATED_VOICE_IDS.indexOf(id)
             if (idx >= 0) idx else Int.MAX_VALUE
         }
     }
@@ -523,16 +516,7 @@ internal class PhononModelManager(private val context: Context) {
         private const val VOICE_FILE_BYTES = 125L * VOICE_FRAME_BYTES
         private const val MIN_VOICE_BYTES = VOICE_FRAME_BYTES
 
-        val CURATED_VOICES: List<VoiceSpec> = listOf(
-            VoiceSpec("easton", "Easton", "Warm & clear"),
-            VoiceSpec("juniper", "Juniper", "Bright & friendly"),
-            VoiceSpec("zoey", "Zoey", "Crisp & expressive"),
-            VoiceSpec("harper", "Harper", "Calm narrator"),
-            VoiceSpec("micah", "Micah", "Steady & natural"),
-            VoiceSpec("freya", "Freya", "Soft conversational"),
-            VoiceSpec("alfie", "Alfie", "Upbeat & brisk"),
-            VoiceSpec("delia", "Delia", "Balanced & studio"),
-        )
+        private val CURATED_VOICE_IDS = listOf("easton", "juniper", "zoey", "harper", "micah", "freya", "alfie", "delia")
 
         fun sanitizeVoiceId(raw: String?): String {
             val cleaned = raw?.trim()?.lowercase()?.replace(Regex("[^a-z0-9_-]"), "").orEmpty()

@@ -57,6 +57,7 @@ export interface AgentTool {
 export interface AgentPlugin {
   id: string;
   tools: AgentTool[];
+  instructions?: string;
   Settings?: ComponentType;
 }
 

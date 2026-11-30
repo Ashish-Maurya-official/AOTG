@@ -69,6 +69,18 @@ it('cleans listeners when completion arrives before the native start promise res
   expect(DeviceEventEmitter.listenerCount('onGenerationError')).toBe(0);
 });
 
+it('streams and saves the same source footer for the completed request', async () => {
+  const onChunk = jest.fn();
+  const answer = LLMService.generate('lookup', onChunk);
+  const requestId = native.startGeneration.mock.calls[0][1];
+  const fullText = 'Example\n```js\nexample()';
+  const sourcesJson = JSON.stringify([{ title: 'Example', url: 'https://example.org/(a)' }]);
+  DeviceEventEmitter.emit('onGenerationComplete', { requestId, fullText, sourcesJson });
+  const footer = '\n```\n\nSources checked:\n- [Example](https://example.org/%28a%29)';
+  await expect(answer).resolves.toBe(fullText + footer);
+  expect(onChunk.mock.calls).toEqual([[footer]]);
+});
+
 it('ignores late audio events after an error and removes subscriptions on rejection', async () => {
   const audio = LLMService.generateWithAudio('transcribe', '/audio.wav');
   const failure = audio.catch(error => error);
