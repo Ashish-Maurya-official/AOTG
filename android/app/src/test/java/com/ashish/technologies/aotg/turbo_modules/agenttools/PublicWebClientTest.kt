@@ -267,4 +267,36 @@ class PublicWebClientTest {
         assertTrue(payload.text.contains("Mirzapur movie premieres November 10"))
         assertTrue(payload.text.contains("Dec 18, 2026"))
     }
+
+    @Test fun extractsHttpsNonSvgFaviconAndRejectsUnsafeFavicons() {
+        val htmlWithSvgFirstThenPng = """
+            <html>
+              <head>
+                <link rel="icon" href="https://example.org/icon.svg" />
+                <link rel="icon" href="/assets/favicon-32.png" />
+              </head>
+              <body><main><p>Article content that is long enough to extract cleanly from page body.</p></main></body>
+            </html>
+        """.trimIndent()
+        val pngPayload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(htmlWithSvgFirstThenPng, "https://example.org/article"),
+            "example.org",
+        )
+        assertEquals("https://example.org/assets/favicon-32.png", pngPayload.iconUrl)
+
+        val unsafeHtml = """
+            <html>
+              <head>
+                <link rel="icon" href="http://insecure.example.org/favicon.ico" />
+                <link rel="shortcut icon" href="file:///etc/passwd" />
+              </head>
+              <body><main><p>Article content that is long enough to extract cleanly from page body.</p></main></body>
+            </html>
+        """.trimIndent()
+        val unsafePayload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(unsafeHtml, "https://example.org/unsafe"),
+            "example.org",
+        )
+        assertEquals(null, unsafePayload.iconUrl)
+    }
 }

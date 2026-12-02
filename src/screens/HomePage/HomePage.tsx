@@ -50,6 +50,8 @@ import {
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
 import AgentToolActivity from '../../components/AgentToolActivity';
+import GroupedSourcesBar from '../../components/GroupedSourcesBar';
+import { TaskStageIcon } from '../../components/TaskIcons';
 import {
     areToolsAvailable,
     clearToolActivity,
@@ -59,8 +61,8 @@ import {
     subscribeToolActivity,
     subscribeToolsEnabled,
 } from '../../agentCore/toolRuntime';
-import { formatSourceFooter } from '../../agentCore/sourceFooter';
-import type { ToolActivity } from '../../agentCore/types';
+import { extractSourceHost, mergeUniqueSources, splitSourceFooter } from '../../agentCore/sourceFooter';
+import type { TaskStageKind, ToolActivity } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
@@ -69,6 +71,7 @@ import {
     extractLastTwoChats,
     formatCurrentTimestamp,
     getLocalCalendarDateKey,
+    stripThinkingTags,
     type PromptPrefs,
 } from '../../prompts/contextBuilders';
 import { buildSystemPrompt } from '../../prompts/promptRegistry';
@@ -113,16 +116,21 @@ import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, Thi
 const { width, height: windowHeight } = Dimensions.get('window');
 
 function resolvePersistedToolActivity(
-    responseText: string,
     activity: ToolActivity | null
 ): ToolActivity | undefined {
     if (!activity || activity.state === 'idle') return undefined;
-    const hasSourcesFooter = responseText.includes('\n\nSources checked:');
-    if (!hasSourcesFooter && (activity.state !== 'complete' || !responseText.trim())) {
-        return activity;
-    }
-    return undefined;
+    return activity;
 }
+
+const STREAMING_STAGE_LABELS: Record<TaskStageKind, string> = {
+    thinking: 'Thinking',
+    web_search: 'Searching web',
+    visit_website: 'Visiting websites',
+    read_document: 'Reading document',
+    analyze_media: 'Analyzing media',
+    summarizing: 'Synthesizing sources',
+    answering: 'Answering',
+};
 
 function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): string {
     let formatted = rawContent;
@@ -215,6 +223,39 @@ const ChatMessageItem = memo(({
     const displayModelName = msg.modelName || modelName;
     const displayBackendName = msg.backend || backendName || 'GPU';
 
+    const { bodyText, footerSources } = useMemo(
+        () => (msg.role === 'assistant' ? splitSourceFooter(msg.text) : { bodyText: msg.text, footerSources: [] }),
+        [msg.role, msg.text]
+    );
+    const groupedSources = useMemo(
+        () => (msg.role === 'assistant' ? mergeUniqueSources(msg.toolActivity?.sources, footerSources) : []),
+        [footerSources, msg.role, msg.toolActivity?.sources]
+    );
+    const [sourcesSheetState, setSourcesSheetState] = useState<{ visible: boolean; citation: number | null }>({
+        visible: false,
+        citation: null,
+    });
+    const handlePressCitation = useCallback((citationNumber: number) => {
+        setSourcesSheetState({ visible: true, citation: citationNumber });
+    }, []);
+    const handleOpenSourcesSheet = useCallback(() => {
+        setSourcesSheetState({ visible: true, citation: null });
+    }, []);
+    const handleCloseSourcesSheet = useCallback(() => {
+        setSourcesSheetState(prev => (prev.visible ? { visible: false, citation: null } : prev));
+    }, []);
+    const handleCopyClean = useCallback(() => {
+        onCopy(msg.id, bodyText || msg.text);
+    }, [bodyText, msg.id, msg.text, onCopy]);
+    const handleShareClean = useCallback(() => {
+        onShare(bodyText || msg.text);
+    }, [bodyText, msg.text, onShare]);
+
+    const showNonSuccessToolStatus =
+        !!msg.toolActivity &&
+        msg.toolActivity.state !== 'complete' &&
+        msg.toolActivity.state !== 'partial';
+
     return (
         <View>
             <View
@@ -234,11 +275,25 @@ const ChatMessageItem = memo(({
                 )}
                 {msg.role === 'assistant' ? (
                     <>
-                        {msg.toolActivity ? (
+                        {showNonSuccessToolStatus ? (
                             <AgentToolActivity mode="chat" activityOverride={msg.toolActivity} />
                         ) : null}
-                        {msg.text.trim().length > 0 ? (
-                            <MessageRenderer content={msg.text} showThinking={showThinking} />
+                        {bodyText.trim().length > 0 ? (
+                            <MessageRenderer
+                                content={bodyText}
+                                showThinking={showThinking}
+                                sources={groupedSources}
+                                onPressCitation={handlePressCitation}
+                            />
+                        ) : null}
+                        {groupedSources.length > 0 ? (
+                            <GroupedSourcesBar
+                                sources={groupedSources}
+                                highlightedCitationIndex={sourcesSheetState.citation}
+                                sheetVisible={sourcesSheetState.visible}
+                                onOpenSheet={handleOpenSourcesSheet}
+                                onCloseSheet={handleCloseSourcesSheet}
+                            />
                         ) : null}
                     </>
                 ) : (
@@ -285,13 +340,13 @@ const ChatMessageItem = memo(({
                 styles.actionBar,
                 msg.role === 'user' ? styles.actionBarUser : styles.actionBarAssistant,
             ]}>
-                <Pressable onPress={() => onCopy(msg.id, msg.text)} hitSlop={8} style={styles.actionBtn}>
+                <Pressable onPress={handleCopyClean} hitSlop={8} style={styles.actionBtn}>
                     <CopyIcon size={15} color={colors.secondaryText} />
                     {isCopied && (
                         <Text style={[styles.actionLabel, { color: colors.secondaryText }]}>Copied</Text>
                     )}
                 </Pressable>
-                <Pressable onPress={() => onShare(msg.text)} hitSlop={8} style={styles.actionBtn}>
+                <Pressable onPress={handleShareClean} hitSlop={8} style={styles.actionBtn}>
                     <ShareIcon size={15} color={colors.secondaryText} />
                 </Pressable>
                 {msg.role === 'assistant' && (
@@ -360,6 +415,10 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
     const [toolsEnabled, setToolsEnabledState] = useState(false);
     const [chatToolActivity, setChatToolActivity] = useState<ToolActivity | undefined>(undefined);
+    const [liveSourcesModal, setLiveSourcesModal] = useState<{ visible: boolean; citation: number | null }>({
+        visible: false,
+        citation: null,
+    });
     const streamedTextRef = useRef('');
     const turnToolActivityRef = useRef<ToolActivity | null>(null);
     const turnAbortControllerRef = useRef<AbortController | null>(null);
@@ -1138,6 +1197,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const turnController = new AbortController();
         turnAbortControllerRef.current = turnController;
         setChatToolActivity(undefined);
+        setLiveSourcesModal({ visible: false, citation: null });
         turnToolActivityRef.current = null;
         dispatch(setIsGenerating(true));
 
@@ -1148,6 +1208,19 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         };
 
         try {
+            if (canUseTools && !isImageAttachment && !isAudioAttachment && !isDocumentAttachment) {
+                setChatToolActivity({
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    toolName: 'router',
+                    stage: 'thinking',
+                    statusLabel: 'Analyzing request',
+                    detail: 'Checking if live lookup is needed',
+                    mode: 'chat',
+                    state: 'running',
+                    sources: [],
+                });
+            }
             const now = new Date();
             const timestamp = formatCurrentTimestamp(now);
             const decision = await routeUserTurn({
@@ -1199,12 +1272,24 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
                     toolName,
+                    stage:
+                        toolName === 'web_search'
+                            ? 'web_search'
+                            : toolName === 'web_read'
+                                ? 'visit_website'
+                                : 'read_document',
                     statusLabel:
                         toolName === 'web_search'
-                            ? 'Searching related sites…'
+                            ? 'Searching the web'
                             : toolName === 'web_read'
-                                ? 'Reading page…'
-                                : 'Checking saved sources…',
+                                ? 'Reading webpage'
+                                : 'Checking saved pages',
+                    detail:
+                        toolName === 'web_read'
+                            ? extractSourceHost(decision.url)
+                            : toolName === 'web_search'
+                                ? 'Discovering relevant links'
+                                : 'Searching offline archive',
                     mode: 'chat',
                     state: 'running',
                     sources: [],
@@ -1220,11 +1305,14 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     signal: turnController.signal,
                     maxResultBytes: 18000,
                     turn: {},
-                    onProgress: ({ statusLabel, sources }) => {
+                    onProgress: ({ stage, statusLabel, detail, progressRatio, sources }) => {
                         if (turnController.signal.aborted) return;
                         localToolActivity = {
                             ...(localToolActivity ?? runningActivity),
+                            ...(stage ? { stage } : {}),
                             ...(statusLabel ? { statusLabel } : {}),
+                            ...(detail !== undefined ? { detail } : {}),
+                            ...(progressRatio !== undefined ? { progressRatio } : {}),
                             ...(sources ? { sources } : {}),
                         };
                         turnToolActivityRef.current = localToolActivity;
@@ -1247,17 +1335,29 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     sources: toolResult.sources ?? [],
                 };
                 turnToolActivityRef.current = localToolActivity;
-                setChatToolActivity(localToolActivity);
 
                 if (turnController.signal.aborted) return;
 
                 if (toolResult.status === 'unavailable' || toolResult.status === 'no_evidence') {
+                    setChatToolActivity(localToolActivity);
                     const gapCopy = toolResult.userMessage
                         ? `${toolResult.userMessage}. ${toolResult.content}`
                         : toolResult.content;
                     await appendAssistantMessage(gapCopy, undefined, localToolActivity);
                     return;
                 }
+
+                const srcCount = localToolActivity.sources.length;
+                setChatToolActivity({
+                    ...localToolActivity,
+                    stage: 'summarizing',
+                    statusLabel: 'Synthesizing sources',
+                    detail: srcCount
+                        ? `Preparing answer from ${srcCount} verified ${srcCount === 1 ? 'source' : 'sources'}`
+                        : 'Organizing verified findings',
+                    progressRatio: 0.96,
+                    state: 'running',
+                });
 
                 const groundedNow = formatCurrentTimestamp();
                 const groundedSystem = buildSystemPrompt('chat_grounded', {
@@ -1302,14 +1402,19 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
 
                 response = await generate(groundedPrompt, trackToken);
-                if (toolResult.sources?.length && !response.includes('\n\nSources checked:')) {
-                    const footer = formatSourceFooter(JSON.stringify(toolResult.sources), response);
-                    if (footer) {
-                        response += footer;
-                    }
-                }
             } else if ((decision.route === 'vision' || decision.route === 'audio') && attachment) {
                 conversationMetaRef.current = null;
+                setChatToolActivity({
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    toolName: decision.route,
+                    stage: 'analyze_media',
+                    statusLabel: decision.route === 'vision' ? 'Analyzing image' : 'Listening to audio',
+                    detail: attachment.name,
+                    mode: 'chat',
+                    state: 'running',
+                    sources: [],
+                });
                 const mmSystem = buildSystemPrompt(decision.route, {
                     timestamp,
                     toolsEnabled: canUseTools,
@@ -1348,12 +1453,53 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             } else if (decision.route === 'doc_rag' && attachment) {
                 conversationMetaRef.current = null;
                 setIsProcessingDocument(true);
-                const unsubscribe = documentService.onProgress(() => { });
+                setChatToolActivity({
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    toolName: 'doc_rag',
+                    stage: 'read_document',
+                    statusLabel: 'Reading document',
+                    detail: attachment.name,
+                    mode: 'chat',
+                    state: 'running',
+                    sources: [],
+                });
+                const unsubscribe = documentService.onProgress((ev) => {
+                    if (turnController.signal.aborted) return;
+                    const ratio = typeof ev?.progress === 'number' && Number.isFinite(ev.progress)
+                        ? Math.max(0.05, Math.min(0.9, ev.progress > 1 ? ev.progress / 100 : ev.progress))
+                        : undefined;
+                    setChatToolActivity({
+                        requestId: assistantMsgId,
+                        generationId: assistantMsgId,
+                        toolName: 'doc_rag',
+                        stage: 'read_document',
+                        statusLabel: 'Reading document',
+                        detail: ev?.message || attachment.name,
+                        ...(ratio !== undefined ? { progressRatio: ratio } : {}),
+                        mode: 'chat',
+                        state: 'running',
+                        sources: [],
+                    });
+                });
 
                 try {
                     const filePath = attachment.uri.replace('file://', '');
                     const docResult = await documentService.processDocument(filePath);
                     unsubscribe();
+
+                    setChatToolActivity({
+                        requestId: assistantMsgId,
+                        generationId: assistantMsgId,
+                        toolName: 'doc_rag',
+                        stage: 'summarizing',
+                        statusLabel: 'Selecting key sections',
+                        detail: attachment.name,
+                        progressRatio: 0.92,
+                        mode: 'chat',
+                        state: 'running',
+                        sources: [],
+                    });
 
                     if (docResult.warnings && docResult.warnings.length > 0) {
                         await appendAssistantMessage(
@@ -1420,6 +1566,17 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     setIsProcessingDocument(false);
                 }
             } else {
+                setChatToolActivity({
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    toolName: 'direct',
+                    stage: 'thinking',
+                    statusLabel: useThinking ? 'Thinking deeply' : 'Preparing response',
+                    ...(useThinking ? { detail: 'Reasoning step by step' } : {}),
+                    mode: 'chat',
+                    state: 'running',
+                    sources: [],
+                });
                 const calendarDate = getLocalCalendarDateKey(now);
                 const meta = conversationMetaRef.current;
                 const isStale =
@@ -1487,7 +1644,6 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
 
             const toolActivity = resolvePersistedToolActivity(
-                response,
                 localToolActivity ?? turnToolActivityRef.current
             );
             await appendAssistantMessage(response, undefined, toolActivity);
@@ -1509,6 +1665,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 turnAbortControllerRef.current = null;
             }
             setChatToolActivity(undefined);
+            setLiveSourcesModal({ visible: false, citation: null });
             dispatch(setIsGenerating(false));
         }
     }, [
@@ -1782,6 +1939,39 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         [colors.border]
     );
 
+    const handlePressLiveCitation = useCallback((citationNumber: number) => {
+        setLiveSourcesModal({ visible: true, citation: citationNumber });
+    }, []);
+    const handleOpenLiveSourcesSheet = useCallback(() => {
+        setLiveSourcesModal({ visible: true, citation: null });
+    }, []);
+    const handleCloseLiveSourcesSheet = useCallback(() => {
+        setLiveSourcesModal(prev => (prev.visible ? { visible: false, citation: null } : prev));
+    }, []);
+
+    const liveHasVisibleBody = useMemo(
+        () => stripThinkingTags(streamedText).trim().length > 0,
+        [streamedText]
+    );
+    const liveHasThinkTag = useMemo(
+        () => /<think>/i.test(streamedText),
+        [streamedText]
+    );
+    const liveHeaderStage: TaskStageKind = liveHasVisibleBody
+        ? 'answering'
+        : liveHasThinkTag
+            ? 'thinking'
+            : (chatToolActivity?.stage ?? 'thinking');
+    const liveHeaderLabel = liveHasVisibleBody
+        ? STREAMING_STAGE_LABELS.answering
+        : liveHasThinkTag
+            ? 'Thinking deeply'
+            : (chatToolActivity?.statusLabel || STREAMING_STAGE_LABELS[liveHeaderStage]);
+    const liveStreamingSources = chatToolActivity?.sources ?? [];
+    const showPreAnswerTaskCard = !liveHasVisibleBody && !(useThinking && liveHasThinkTag);
+    const showLiveGroupedSources =
+        (liveHasVisibleBody || (useThinking && liveHasThinkTag)) && liveStreamingSources.length > 0;
+
     const hasMessages = messages.length > 0 || isGenerating;
 
     // --- Assign shortcut refs ---
@@ -1911,24 +2101,42 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                             styles.assistantBubble,
                                         ]}>
                                         <View style={styles.assistantHeader}>
-                                            <ActivityIndicator
-                                                size="small"
-                                                color={colors.text}
+                                            <TaskStageIcon
+                                                stage={liveHeaderStage}
+                                                color={colors.primary}
+                                                size={14}
                                             />
                                             <Text
                                                 style={[
                                                     styles.assistantModelTag,
                                                     { color: colors.text },
                                                 ]}>
-                                                Generating with {selectedModel.name}...
+                                                {liveHeaderLabel} · {selectedModel.name}
                                             </Text>
                                         </View>
-                                        <AgentToolActivity mode="chat" activityOverride={chatToolActivity} />
-                                        {selectedModel.supportsThinking && useThinking && !streamedText && (
-                                            <Text style={[styles.thinkingHint, { color: colors.primary }]}>Thinking deeply...</Text>
-                                        )}
-                                        <MessageRenderer content={streamedText || (selectedModel.supportsThinking && useThinking ? '' : 'Thinking...')} showThinking={useThinking} />
-                                        <Text style={[styles.streamingCursor, { color: colors.text }]}> ▋</Text>
+                                        {showPreAnswerTaskCard ? (
+                                            <AgentToolActivity mode="chat" activityOverride={chatToolActivity} />
+                                        ) : null}
+                                        {(liveHasVisibleBody || (useThinking && liveHasThinkTag)) ? (
+                                            <>
+                                                <MessageRenderer
+                                                    content={streamedText}
+                                                    showThinking={useThinking}
+                                                    sources={liveStreamingSources}
+                                                    onPressCitation={handlePressLiveCitation}
+                                                />
+                                                <Text style={[styles.streamingCursor, { color: colors.text }]}> ▋</Text>
+                                            </>
+                                        ) : null}
+                                        {showLiveGroupedSources ? (
+                                            <GroupedSourcesBar
+                                                sources={liveStreamingSources}
+                                                highlightedCitationIndex={liveSourcesModal.citation}
+                                                sheetVisible={liveSourcesModal.visible}
+                                                onOpenSheet={handleOpenLiveSourcesSheet}
+                                                onCloseSheet={handleCloseLiveSourcesSheet}
+                                            />
+                                        ) : null}
                                     </View>
                                 )}
                             </ScrollView>

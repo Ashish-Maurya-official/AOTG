@@ -23,11 +23,21 @@ export interface ToolParameters extends ParameterSchema {
   additionalProperties: false;
 }
 
+export type TaskStageKind =
+  | 'thinking'
+  | 'web_search'
+  | 'visit_website'
+  | 'read_document'
+  | 'analyze_media'
+  | 'summarizing'
+  | 'answering';
+
 export interface EvidenceSource {
   id: string;
   title: string;
   url: string;
   fetchedAt: string;
+  iconUrl?: string;
 }
 
 export interface ToolResult {
@@ -38,7 +48,10 @@ export interface ToolResult {
 }
 
 export interface ToolProgressUpdate {
+  stage?: TaskStageKind;
   statusLabel?: string;
+  detail?: string;
+  progressRatio?: number;
   sources?: EvidenceSource[];
 }
 
@@ -71,7 +84,10 @@ export interface ToolActivity {
   requestId: string;
   generationId: string;
   toolName: string;
+  stage?: TaskStageKind;
   statusLabel?: string;
+  detail?: string;
+  progressRatio?: number;
   userMessage?: string;
   mode: 'chat' | 'live';
   state: 'idle' | 'running' | 'complete' | 'partial' | 'no_evidence' | 'failed' | 'cancelled' | 'timeout';

@@ -114,7 +114,9 @@ describe('shared chat and voice tool execution', () => {
     });
     expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
       state: 'running',
-      statusLabel: 'Discovered 88 links · Scraped 46/100 sites · 12 verified',
+      stage: 'visit_website',
+      statusLabel: 'Visiting websites',
+      detail: 'Reading 46 of 100 websites · 12 verified',
     });
 
     emitter.emit('onWebSearchProgress', {
@@ -125,7 +127,9 @@ describe('shared chat and voice tool execution', () => {
     });
     expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
       state: 'running',
-      statusLabel: 'Scraped 18/25 sites',
+      stage: 'visit_website',
+      statusLabel: 'Visiting websites',
+      detail: 'Reading 18 of 25 websites',
     });
 
     finish({ status: 'ok', content: 'Done' });

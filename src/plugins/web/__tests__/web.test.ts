@@ -401,9 +401,9 @@ it('prioritizes distinct websites during web_search and binds the user question 
   expect(res.content).toContain('December 18, 2026');
 });
 
-it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and emits live progress', async () => {
+it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and emits live stage progress', async () => {
   const visitedSiteUrls = new Set<string>();
-  const progressLabels: string[] = [];
+  const progressUpdates: Array<{ stage?: string; statusLabel?: string; detail?: string }> = [];
 
   (native.fetchBatch as jest.Mock).mockImplementation(async (_batchId: string, requestsJson: string) => {
     const items = JSON.parse(requestsJson) as Array<{ id?: string; url: string }>;
@@ -426,6 +426,7 @@ it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and em
       return {
         ...page,
         url: item.url,
+        iconUrl: 'https://seed0.example.org/icon.png',
         title: `Benchmark Report ${visitedSiteUrls.size}`,
         text: `Published: 2026-12-01\n\nVerified 2026 AI benchmarks report from ${item.url} showing latency and accuracy metric #${visitedSiteUrls.size}.`,
         links: isSeed0
@@ -446,7 +447,11 @@ it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and em
       ...context(),
       maxResultBytes: 18000,
       onProgress: update => {
-        if (update.statusLabel) progressLabels.push(update.statusLabel);
+        progressUpdates.push({
+          stage: update.stage,
+          statusLabel: update.statusLabel,
+          detail: update.detail,
+        });
       },
     }
   );
@@ -456,5 +461,8 @@ it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and em
   const parsed = JSON.parse(res.content) as { visitedCount?: number; pages?: Array<{ url: string; text: string }> };
   expect(parsed.visitedCount).toBe(100);
   expect(res.sources).toHaveLength(25);
-  expect(progressLabels.some(label => /Scraped 100\/100 sites/.test(label))).toBe(true);
+  expect(res.sources?.[0]?.iconUrl).toBe('https://seed0.example.org/icon.png');
+  expect(progressUpdates.some(u => u.stage === 'web_search')).toBe(true);
+  expect(progressUpdates.some(u => u.stage === 'visit_website' && /Reading 100 of 100 websites/.test(u.detail ?? ''))).toBe(true);
+  expect(progressUpdates.some(u => u.stage === 'summarizing')).toBe(true);
 });

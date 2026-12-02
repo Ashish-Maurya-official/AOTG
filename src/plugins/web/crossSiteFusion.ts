@@ -13,6 +13,7 @@ export interface FusedPage {
   url: string;
   title: string;
   fetchedAt: string;
+  iconUrl?: string;
   text: string;
   score: number;
 }
@@ -144,6 +145,7 @@ interface CandidatePassage {
   host: string;
   title: string;
   fetchedAt: string;
+  iconUrl?: string;
   chunkIndex: number;
   text: string;
   simhash: [number, number];
@@ -219,6 +221,7 @@ export function fuseCrossSiteEvidence(
         host,
         title: page.title,
         fetchedAt: page.fetchedAt,
+        ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}),
         chunkIndex: chunk.index,
         text: chunk.text,
         simhash: computeSimHash64(chunk.text),
@@ -237,6 +240,7 @@ export function fuseCrossSiteEvidence(
         host,
         title: page.title,
         fetchedAt: page.fetchedAt,
+        ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}),
         chunkIndex: 0,
         text: opening,
         simhash: computeSimHash64(opening),
@@ -332,7 +336,7 @@ export function fuseCrossSiteEvidence(
   }
 
   // Group passages back by website in descending relevance order.
-  const grouped = new Map<string, { url: string; title: string; fetchedAt: string; chunks: CandidatePassage[]; bestScore: number }>();
+  const grouped = new Map<string, { url: string; title: string; fetchedAt: string; iconUrl?: string; chunks: CandidatePassage[]; bestScore: number }>();
   for (const item of selected) {
     let entry = grouped.get(item.url);
     if (!entry) {
@@ -340,6 +344,7 @@ export function fuseCrossSiteEvidence(
         url: item.url,
         title: item.title,
         fetchedAt: item.fetchedAt,
+        ...(item.iconUrl ? { iconUrl: item.iconUrl } : {}),
         chunks: [],
         bestScore: item.baseScore,
       };
@@ -355,6 +360,7 @@ export function fuseCrossSiteEvidence(
       url: entry.url,
       title: entry.title,
       fetchedAt: entry.fetchedAt,
+      ...(entry.iconUrl ? { iconUrl: entry.iconUrl } : {}),
       text: entry.chunks
         .sort((a, b) => a.chunkIndex - b.chunkIndex)
         .map(c => c.text)
@@ -373,6 +379,7 @@ export function fuseCrossSiteEvidence(
         title: p.title,
         url: p.url,
         fetchedAt: p.fetchedAt,
+        ...(p.iconUrl ? { iconUrl: p.iconUrl } : {}),
       });
     }
   }
@@ -384,6 +391,7 @@ export function fuseCrossSiteEvidence(
         title: p.title,
         url: p.url,
         fetchedAt: p.fetchedAt,
+        ...(p.iconUrl ? { iconUrl: p.iconUrl } : {}),
       });
     }
   }

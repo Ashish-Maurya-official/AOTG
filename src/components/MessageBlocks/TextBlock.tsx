@@ -1,13 +1,16 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
+import type { EvidenceSource } from '../../agentCore/types';
 import { useTheme } from '../../theme/ThemeProvider';
 import { InlineText } from './InlineText';
 
 interface TextBlockProps {
     content: string;
+    sources?: EvidenceSource[];
+    onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
 }
 
-const TextBlock: React.FC<TextBlockProps> = ({ content }) => {
+const TextBlock: React.FC<TextBlockProps> = ({ content, sources, onPressCitation }) => {
     const { colors } = useTheme();
 
     // Render a single line as nested <Text>
@@ -35,7 +38,7 @@ const TextBlock: React.FC<TextBlockProps> = ({ content }) => {
 
             return (
                 <Text key={`h-${idx}`} style={[styles.text, { fontSize, fontWeight: 'bold', letterSpacing: 0.2, color: colors.text }]}>
-                    <InlineText text={headingMatch[2]} />{lineBreak}
+                    <InlineText text={headingMatch[2]} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
                 </Text>
             );
         }
@@ -46,7 +49,7 @@ const TextBlock: React.FC<TextBlockProps> = ({ content }) => {
             const indent = '  '.repeat(Math.floor(bulletMatch[1].length / 2));
             return (
                 <Text key={`b-${idx}`} style={[styles.text, { color: colors.text }]}>
-                    {indent}{'•  '}<InlineText text={bulletMatch[3]} />{lineBreak}
+                    {indent}{'•  '}<InlineText text={bulletMatch[3]} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
                 </Text>
             );
         }
@@ -57,7 +60,7 @@ const TextBlock: React.FC<TextBlockProps> = ({ content }) => {
             const indent = '  '.repeat(Math.floor(numMatch[1].length / 2));
             return (
                 <Text key={`n-${idx}`} style={[styles.text, { color: colors.text }]}>
-                    {indent}{numMatch[2]}{'  '}<InlineText text={numMatch[3]} />{lineBreak}
+                    {indent}{numMatch[2]}{'  '}<InlineText text={numMatch[3]} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
                 </Text>
             );
         }
@@ -65,7 +68,7 @@ const TextBlock: React.FC<TextBlockProps> = ({ content }) => {
         // Normal text
         return (
             <Text key={`t-${idx}`} style={[styles.text, { color: colors.text }]}>
-                <InlineText text={line} />{lineBreak}
+                <InlineText text={line} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
             </Text>
         );
     };

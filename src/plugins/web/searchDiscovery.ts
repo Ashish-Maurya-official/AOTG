@@ -11,6 +11,7 @@ export interface ScrapedWebPage {
   mimeType: string;
   truncated: boolean;
   httpStatus?: number;
+  iconUrl?: string;
   links: WebLink[];
   nextForms?: Array<Record<string, string>>;
   error?: string;

@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { View, StyleSheet } from 'react-native';
+import type { EvidenceSource } from '../../agentCore/types';
 import { parseMessage } from '../../utils/MessageParser';
 import { useTheme } from '../../theme/ThemeProvider';
 import CodeBlock from './CodeBlock';
@@ -13,9 +14,16 @@ import ThinkBlock from './ThinkBlock';
 interface MessageRendererProps {
     content: string;
     showThinking?: boolean;
+    sources?: EvidenceSource[];
+    onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
 }
 
-const MessageRenderer: React.FC<MessageRendererProps> = ({ content, showThinking = true }) => {
+const MessageRenderer: React.FC<MessageRendererProps> = ({
+    content,
+    showThinking = true,
+    sources,
+    onPressCitation,
+}) => {
     const { colors } = useTheme();
     // Memoize the parsed blocks so we don't re-parse on every render
     // unless the content changes (useful for streaming).
@@ -30,11 +38,11 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({ content, showThinking
                     case 'terminal':
                         return <TerminalBlock key={block.id} content={block.content} />;
                     case 'table':
-                        return <TableBlock key={block.id} content={block.content} />;
+                        return <TableBlock key={block.id} content={block.content} sources={sources} onPressCitation={onPressCitation} />;
                     case 'json':
                         return <JsonBlock key={block.id} content={block.content} />;
                     case 'blockquote':
-                        return <BlockquoteBlock key={block.id} content={block.content} />;
+                        return <BlockquoteBlock key={block.id} content={block.content} sources={sources} onPressCitation={onPressCitation} />;
                     case 'horizontalRule':
                         return (
                             <View
@@ -49,7 +57,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({ content, showThinking
                     default:
                         // Only render non-empty text blocks
                         return block.content.trim().length > 0 ? (
-                            <TextBlock key={block.id} content={block.content} />
+                            <TextBlock key={block.id} content={block.content} sources={sources} onPressCitation={onPressCitation} />
                         ) : null;
                 }
             })}

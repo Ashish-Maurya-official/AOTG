@@ -1,5 +1,6 @@
 import React, { useCallback } from 'react';
 import { Text, StyleSheet, Linking, Platform } from 'react-native';
+import type { EvidenceSource } from '../../agentCore/types';
 import { useTheme } from '../../theme/ThemeProvider';
 
 const formatMathText = (content: string): string => {
@@ -18,12 +19,23 @@ const formatMathText = (content: string): string => {
         .replace(/\\(log|ln|max|min|sin|cos|tan)\b/g, '$1');
 };
 
-export const InlineText = ({ text }: { text: string }) => {
+export interface InlineTextProps {
+    text: string;
+    sources?: EvidenceSource[];
+    onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
+}
+
+export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) => {
     const { colors, mode } = useTheme();
 
     // Warm yellowish / amber color for formulas, identical to GPT / Gemini math highlighting
     const formulaColor = mode === 'dark' ? '#FBBF24' : '#D97706';
     const linkColor = mode === 'dark' ? '#58A6FF' : '#0969DA';
+    const citationBg = mode === 'dark' ? 'rgba(16, 163, 127, 0.22)' : 'rgba(16, 163, 127, 0.14)';
+    const citationBadgeStyle = React.useMemo(
+        () => [styles.citationBadge, { backgroundColor: citationBg, color: colors.primary }],
+        [citationBg, colors.primary]
+    );
 
     const handleOpenUrl = useCallback((rawUrl: string) => {
         let url = rawUrl.trim();
@@ -35,6 +47,49 @@ export const InlineText = ({ text }: { text: string }) => {
             console.warn('[InlineText] Failed to open URL:', url, err);
         });
     }, []);
+
+    const renderCitationAwareSegment = (segment: string, keyPrefix: string | number) => {
+        const cleanSegment = segment.replace(/\\rightarrow/g, '→').replace(/\\leftarrow/g, '←');
+        if (!sources?.length) {
+            return <Text key={keyPrefix}>{cleanSegment}</Text>;
+        }
+        const citationParts = cleanSegment.split(/(\[\d+(?:\s*,\s*\d+)*\])/g);
+        if (citationParts.length === 1) {
+            return <Text key={keyPrefix}>{cleanSegment}</Text>;
+        }
+        return (
+            <Text key={keyPrefix}>
+                {citationParts.map((subPart, subIdx) => {
+                    const groupMatch = subPart.match(/^\[(\d+(?:\s*,\s*\d+)*)\]$/);
+                    if (!groupMatch) {
+                        return <Text key={`${keyPrefix}-${subIdx}`}>{subPart}</Text>;
+                    }
+                    const nums = groupMatch[1].split(',').map(n => parseInt(n.trim(), 10));
+                    if (nums.some(n => !Number.isInteger(n) || n < 1 || n > sources.length)) {
+                        return <Text key={`${keyPrefix}-${subIdx}`}>{subPart}</Text>;
+                    }
+                    return (
+                        <Text key={`${keyPrefix}-${subIdx}`}>
+                            {nums.map((num, nIdx) => (
+                                <React.Fragment key={`${keyPrefix}-${subIdx}-${num}`}>
+                                    {nIdx > 0 ? ' ' : ''}
+                                    <Text
+                                        onPress={() => {
+                                            const source = sources[num - 1];
+                                            if (source) onPressCitation?.(num, source);
+                                        }}
+                                        suppressHighlighting={false}
+                                        style={citationBadgeStyle}>
+                                        {`\u200A${num}\u200A`}
+                                    </Text>
+                                </React.Fragment>
+                            ))}
+                        </Text>
+                    );
+                })}
+            </Text>
+        );
+    };
 
     // Order matters: markdown links first (before $/* inside titles), then inline formatting and bare URLs
     const parts = text.split(/(\[[^\]\n]+\]\((?:[^()\s]+|\([^()\s]*\))+\)|~~.*?~~|\*\*.*?\*\*|\*[^\*]+\*|`.*?`|\$[\s\S]*?\$|https?:\/\/\S+|www\.\S+)/g);
@@ -65,7 +120,7 @@ export const InlineText = ({ text }: { text: string }) => {
                     }
                     return (
                         <Text key={index} style={{ fontWeight: 'bold' }}>
-                            {inner}
+                            {renderCitationAwareSegment(inner, `b-${index}`)}
                         </Text>
                     );
                 }
@@ -84,7 +139,7 @@ export const InlineText = ({ text }: { text: string }) => {
                     }
                     return (
                         <Text key={index} style={{ fontStyle: 'italic' }}>
-                            {inner}
+                            {renderCitationAwareSegment(inner, `i-${index}`)}
                         </Text>
                     );
                 }
@@ -144,9 +199,8 @@ export const InlineText = ({ text }: { text: string }) => {
                     );
                 }
 
-                // Clean up loose escaped latex in normal text
-                let cleaned = part.replace(/\\rightarrow/g, '→').replace(/\\leftarrow/g, '←');
-                return <Text key={index}>{cleaned}</Text>;
+                // Clean up loose escaped latex and format inline numeric citations in normal text
+                return renderCitationAwareSegment(part, index);
             })}
         </>
     );
@@ -169,5 +223,11 @@ const styles = StyleSheet.create({
     link: {
         textDecorationLine: 'underline',
         fontWeight: '500',
+    },
+    citationBadge: {
+        fontSize: 11,
+        fontWeight: '700',
+        borderRadius: 4,
+        overflow: 'hidden',
     },
 });

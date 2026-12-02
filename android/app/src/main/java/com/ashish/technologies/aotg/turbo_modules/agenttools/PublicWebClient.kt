@@ -98,7 +98,8 @@ internal class PublicWebClient {
             val text: String,
             val truncated: Boolean,
             val links: List<ExtractedLink>,
-            val nextForms: List<Map<String, String>> = emptyList()
+            val nextForms: List<Map<String, String>> = emptyList(),
+            val iconUrl: String? = null
         )
 
         internal fun truncateHtmlAtTagBoundary(
@@ -372,8 +373,21 @@ internal class PublicWebClient {
             }
         }
 
+        private fun extractIconUrl(document: Document): String? {
+            val candidates = document.select("link[rel~=apple-touch-icon][href],link[rel=\"shortcut icon\"][href],link[rel~=icon][href]")
+            for (el in candidates) {
+                val href = el.absUrl("href").trim()
+                if (href.isEmpty() || href.length > 512) continue
+                val validated = runCatching { validateUrl(href) }.getOrNull() ?: continue
+                if (validated.encodedPath.endsWith(".svg", ignoreCase = true)) continue
+                return validated.toString()
+            }
+            return null
+        }
+
         internal fun extractHtmlData(document: Document, urlHost: String): ExtractedPage {
             val nextForms = extractSearchForms(document, urlHost)
+            val iconUrl = extractIconUrl(document)
             val metadataLines = extractStructuredMetadata(document)
             // Keep content inside form wrappers if present, removing site chrome, headers/menus, and hidden elements.
             document.select("script,style,noscript,iframe,svg,canvas,template,input,button,textarea,select,option,[hidden],[aria-hidden=true],[role=navigation],[role=menubar],[role=menu],[role=banner],menu,nav,footer,header:not(article header):not(main header)").remove()
@@ -461,7 +475,8 @@ internal class PublicWebClient {
                 text = text.take(MAX_TEXT_CHARS),
                 truncated = text.length > MAX_TEXT_CHARS,
                 links = links,
-                nextForms = nextForms
+                nextForms = nextForms,
+                iconUrl = iconUrl
             )
         }
     }
@@ -676,6 +691,7 @@ internal class PublicWebClient {
                                     .put("text", extracted.text)
                                     .put("links", jsonLinks)
                                     .put("truncated", extracted.truncated || htmlTruncated)
+                                extracted.iconUrl?.let { result.put("iconUrl", it) }
                                 if (extracted.nextForms.isNotEmpty()) {
                                     val formsArray = JSONArray()
                                     extracted.nextForms.forEach { formMap ->

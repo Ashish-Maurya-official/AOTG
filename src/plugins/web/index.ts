@@ -250,12 +250,20 @@ function buildPageEvidence(page: ScrapedWebPage, question: string, budget: numbe
 
 async function readPage(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult> {
   const address = publicHttpsUrl(input.url as string);
+  const targetHost = splitHttpsUrl(address).host.replace(/^www\./i, '');
   const state = getTurnState(context);
   if (state.restrictedToAllowed && !state.allowedUrls.has(address)) return {
     status: 'unavailable',
     userMessage: 'URL was not in verified search results',
     content: 'Choose an exact source or link returned this turn. Ask the user to open a separate request for a different address.',
   };
+
+  context.onProgress?.({
+    stage: 'visit_website',
+    statusLabel: 'Reading webpage',
+    detail: targetHost,
+    sources: [{ id: context.requestId, title: targetHost, url: address, fetchedAt: '' }],
+  });
 
   let page: ScrapedWebPage | undefined;
   let initialBlocked = false;
@@ -279,6 +287,11 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
       (page.text.trim().length < 80 || isJavaScriptShell(page)));
 
   if (shouldRender) {
+    context.onProgress?.({
+      stage: 'visit_website',
+      statusLabel: 'Loading dynamic page',
+      detail: targetHost,
+    });
     try {
       page = await fetchPage(page ? page.url : address, context, true, context.requestId, SEARCH_TIMEOUT_MS);
     } catch (error) {
@@ -342,7 +355,13 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
   if (!text) return { status: 'no_evidence', userMessage: 'No matching passage on this page',
     content: 'The page did not provide a relevant passage. Try another result or refine the query.' };
   const links = page.links.slice(0, 5).map(link => ({ title: link.title, url: link.url }));
-  const sources = [{ id: context.requestId, title: page.title, url: page.url, fetchedAt: page.fetchedAt }];
+  const sources = [{
+    id: context.requestId,
+    title: page.title,
+    url: page.url,
+    fetchedAt: page.fetchedAt,
+    ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}),
+  }];
   const resolvedUrl = page.url;
   const resolvedTitle = page.title;
   const pageWasTruncated = page.truncated;
@@ -405,24 +424,36 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   let inWaveFetch = false;
   const verifiedPreview: EvidenceSource[] = [];
 
-  const emitSearchProgress = (customLabel?: string) => {
+  const emitSearchProgress = (
+    customLabel?: string,
+    stage: 'web_search' | 'visit_website' | 'summarizing' = 'visit_website',
+    customDetail?: string,
+    progressRatio?: number
+  ) => {
     context.onProgress?.({
-      statusLabel:
-        customLabel ??
-        `Discovered ${discoveredCount} links · Scraped ${scrapedCount}/${targetCount} sites · ${verifiedCount} verified`,
+      stage,
+      statusLabel: customLabel ?? 'Visiting websites',
+      detail:
+        customDetail ??
+        `Reading ${scrapedCount} of ${targetCount} websites · ${verifiedCount} verified`,
+      ...(progressRatio !== undefined ? { progressRatio } : {}),
       ...(verifiedPreview.length ? { sources: verifiedPreview.slice(0, 25) } : {}),
     });
   };
 
-  emitSearchProgress('Discovering links across search engines…');
+  emitSearchProgress('Searching the web', 'web_search', 'Discovering relevant website links');
 
   const unsubProgress = subscribeWebProgress(context.requestId, payload => {
     if (!inWaveFetch || context.signal.aborted) return;
     if (payload.batchId?.includes(':discover')) return;
     if (typeof payload.completed === 'number') {
       const liveScraped = Math.min(targetCount, waveBaseScraped + payload.completed);
+      const ratio = targetCount > 0 ? Math.min(0.85, (liveScraped / targetCount) * 0.85) : undefined;
       emitSearchProgress(
-        `Discovered ${discoveredCount} links · Scraped ${liveScraped}/${targetCount} sites · ${verifiedCount} verified`
+        'Visiting websites',
+        'visit_website',
+        `Reading ${liveScraped} of ${targetCount} websites · ${verifiedCount} verified`,
+        ratio
       );
     }
   });
@@ -462,7 +493,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
     discoveredCount = candidates.length;
     targetCount = Math.min(MAX_TARGET_SITES, discoveredCount);
-    emitSearchProgress();
+    emitSearchProgress('Visiting websites', 'visit_website', `Found ${discoveredCount} candidate links`, 0.05);
 
     const queue: SearchCandidate[] = [...candidates];
     const queuedOrVisited = new Set<string>(candidates.map(c => c.url));
@@ -504,6 +535,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
             title: page.title,
             url: page.url,
             fetchedAt: page.fetchedAt,
+            ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}),
           });
         }
       }
@@ -589,7 +621,12 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
         targetCount = Math.min(MAX_TARGET_SITES, Math.max(discoveredCount, visitedUrls.size));
       }
 
-      emitSearchProgress();
+      emitSearchProgress(
+        'Visiting websites',
+        'visit_website',
+        `Reading ${scrapedCount} of ${targetCount} websites · ${verifiedCount} verified`,
+        targetCount > 0 ? Math.min(0.85, (scrapedCount / targetCount) * 0.85) : undefined
+      );
       waveIndex += 1;
     }
 
@@ -600,21 +637,36 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
         ...toRender.filter(item => !seenScrapedHosts.has(splitHttpsUrl(item.url).host)),
         ...toRender.filter(item => seenScrapedHosts.has(splitHttpsUrl(item.url).host)),
       ];
+      const renderCandidates = prioritizedRender.slice(0, MAX_TIER2_RENDERS);
       let renderedAttempted = 0;
-      for (const candidate of prioritizedRender.slice(0, MAX_TIER2_RENDERS)) {
+      for (const candidate of renderCandidates) {
         if (context.signal.aborted || Date.now() - startedAt >= 98000) break;
         if (verifiedCount >= 12 || (!renderQueue.length && verifiedCount >= 2)) break;
         renderedAttempted += 1;
+        emitSearchProgress(
+          'Loading protected pages',
+          'visit_website',
+          `Rendering ${renderedAttempted} of ${renderCandidates.length} interactive sites`,
+          0.85 + (renderedAttempted / Math.max(1, renderCandidates.length)) * 0.08
+        );
         try {
           const rendered = await fetchPage(candidate.url, context, true, context.requestId, SEARCH_TIMEOUT_MS);
           recordScrapedPage(rendered);
-          emitSearchProgress();
         } catch (error) {
           if (context.signal.aborted) throw error;
         }
         if (renderedAttempted >= MAX_TIER2_RENDERS) break;
       }
     }
+
+    emitSearchProgress(
+      'Synthesizing sources',
+      'summarizing',
+      verifiedCount > 0
+        ? `Comparing findings across ${verifiedCount} verified ${verifiedCount === 1 ? 'site' : 'sites'}`
+        : 'Selecting relevant passages',
+      0.95
+    );
 
     // Cross-site SimHash dedup + global BM25 + recency + domain diversity fusion.
     const evidenceCharBudget = Math.max(400, Math.floor(context.maxResultBytes * 0.72));

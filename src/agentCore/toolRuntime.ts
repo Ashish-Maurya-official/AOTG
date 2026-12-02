@@ -69,7 +69,10 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
     sources: [...turnSources.values()],
   };
   emit(activity);
+  let latestStage = activity.stage;
   let latestStatusLabel = activity.statusLabel;
+  let latestDetail = activity.detail;
+  let latestProgressRatio = activity.progressRatio;
   const timer = setTimeout(() => {
     if (!abortReasons.has(event.requestId)) abortReasons.set(event.requestId, 'timeout');
     controller.abort();
@@ -84,10 +87,16 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
       signal: controller.signal, maxResultBytes: Math.max(256, Math.min(20000, event.maxResultBytes)),
       onProgress: update => {
         if (controller.signal.aborted) return;
+        if (update.stage) latestStage = update.stage;
         if (update.statusLabel) latestStatusLabel = update.statusLabel;
+        if (update.detail !== undefined) latestDetail = update.detail;
+        if (update.progressRatio !== undefined) latestProgressRatio = update.progressRatio;
         emit({
           ...activity,
+          ...(latestStage ? { stage: latestStage } : {}),
           statusLabel: latestStatusLabel,
+          ...(latestDetail !== undefined ? { detail: latestDetail } : {}),
+          ...(latestProgressRatio !== undefined ? { progressRatio: latestProgressRatio } : {}),
           sources: mergeTurnSources(update.sources),
         });
       },
@@ -178,20 +187,31 @@ export function initializeTools(): Promise<ToolRegistry> {
             ? [...requests.keys()].find(id => payload.batchId === id || payload.batchId!.startsWith(`${id}:`))
             : undefined;
         if (!targetId || !requests.has(targetId) || hasWebProgressSubscriber(targetId)) return;
+        const detail =
+          typeof payload.discovered === 'number' && typeof payload.scraped === 'number' && typeof payload.total === 'number'
+            ? `Reading ${payload.scraped} of ${payload.total} websites · ${payload.verified ?? 0} verified`
+            : typeof payload.completed === 'number' && typeof payload.total === 'number' && !payload.batchId?.includes(':discover')
+              ? `Reading ${payload.completed} of ${payload.total} websites`
+              : undefined;
         const label =
           typeof payload.statusLabel === 'string' && payload.statusLabel
             ? payload.statusLabel
-            : typeof payload.discovered === 'number' && typeof payload.scraped === 'number' && typeof payload.total === 'number'
-              ? `Discovered ${payload.discovered} links · Scraped ${payload.scraped}/${payload.total} sites · ${payload.verified ?? 0} verified`
-              : typeof payload.completed === 'number' && typeof payload.total === 'number' && !payload.batchId?.includes(':discover')
-                ? `Scraped ${payload.completed}/${payload.total} sites`
-                : undefined;
+            : detail
+              ? 'Visiting websites'
+              : undefined;
         if (!label) return;
+        const progressRatio =
+          typeof payload.completed === 'number' && typeof payload.total === 'number' && payload.total > 0
+            ? Math.min(0.85, (payload.completed / payload.total) * 0.85)
+            : undefined;
         emit({
           requestId: targetId,
           generationId: lastActivity?.requestId === targetId ? lastActivity.generationId : (activeGenerationId ?? ''),
           toolName: lastActivity?.requestId === targetId && lastActivity.toolName ? lastActivity.toolName : 'web_search',
+          stage: detail ? 'visit_website' : 'web_search',
           statusLabel: label,
+          ...(detail ? { detail } : {}),
+          ...(progressRatio !== undefined ? { progressRatio } : {}),
           mode: lastActivity?.requestId === targetId ? lastActivity.mode : 'chat',
           state: 'running',
           sources: [...turnSources.values()],

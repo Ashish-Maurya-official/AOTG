@@ -1,13 +1,16 @@
 import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import type { EvidenceSource } from '../../agentCore/types';
 import { useTheme } from '../../theme/ThemeProvider';
 import { InlineText } from './InlineText';
 
 interface TableBlockProps {
     content: string;
+    sources?: EvidenceSource[];
+    onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
 }
 
-const TableBlock: React.FC<TableBlockProps> = ({ content }) => {
+const TableBlock: React.FC<TableBlockProps> = ({ content, sources, onPressCitation }) => {
     const { colors } = useTheme();
 
     const parsedTable = useMemo(() => {
@@ -65,7 +68,7 @@ const TableBlock: React.FC<TableBlockProps> = ({ content }) => {
                                 { width: colWidths[index] }
                             ]}>
                                 <Text style={[styles.headerText, { color: colors.text }]}>
-                                    <InlineText text={cell} />
+                                    <InlineText text={cell} sources={sources} onPressCitation={onPressCitation} />
                                 </Text>
                             </View>
                         ))}
@@ -83,7 +86,7 @@ const TableBlock: React.FC<TableBlockProps> = ({ content }) => {
                                     { width: colWidths[cellIndex] }
                                 ]}>
                                     <Text style={[styles.cellText, { color: colors.text }]}>
-                                        <InlineText text={cellText} />
+                                        <InlineText text={cellText} sources={sources} onPressCitation={onPressCitation} />
                                     </Text>
                                 </View>
                             ))}
