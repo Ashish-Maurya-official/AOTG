@@ -48,3 +48,19 @@ it('does not split Unicode surrogate pairs at chunk or context boundaries', () =
   expect(chunks.every(chunk => !/[\uD800-\uDBFF]$/.test(chunk.text))).toBe(true);
   expect(retrieveContext('summarize', text, 76)).not.toMatch(/[\uD800-\uDBFF]$/);
 });
+
+it('only appends chunks[0] when remaining maxChars allows without squeezing higher-BM25 passages', () => {
+  const intro = '[Page 1]\n' + 'Unrelated preamble overview text about corporate history. '.repeat(5).trim();
+  const bestMatch = '[Page 4]\nQuantum processor error rate dropped to 0.14% in 2026 lab trials.';
+  const text = `${intro}\n\n[Page 2]\nGeneral filler section.\n\n[Page 3]\nMore filler.\n\n${bestMatch}`;
+
+  // Budget fits bestMatch cleanly (~80 chars) but cannot fit intro (~280 chars)
+  const tight = retrieveContext('quantum error rate', text, 140);
+  expect(tight).toContain('0.14%');
+  expect(tight).not.toContain('corporate history');
+
+  // Budget large enough for both preserves bestMatch plus opening context
+  const roomy = retrieveContext('quantum error rate', text, 800);
+  expect(roomy).toContain('0.14%');
+  expect(roomy).toContain('corporate history');
+});

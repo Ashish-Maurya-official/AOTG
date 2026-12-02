@@ -33,7 +33,7 @@ internal object AgentToolBridge {
         fun providers(): List<ToolProvider> = definitions.map { description ->
             tool(object : OpenApiTool {
                 override fun getToolDescriptionJsonString() = description
-                override fun execute(paramsJsonString: String) = unavailable("Automatic native dispatch is disabled")
+                override fun execute(paramsJsonString: String) = unavailable("ERR_UNAVAILABLE")
             })
         }
     }
@@ -62,12 +62,12 @@ internal object AgentToolBridge {
     suspend fun request(context: ReactApplicationContext, generationId: String, name: String, arguments: String,
                         maxResultBytes: Int, mode: String, isActive: () -> Boolean): String {
         if (!isActive() || !context.hasActiveReactInstance() || arguments.length > 6000 ||
-            configured.definitions.none { JSONObject(it).optString("name") == name }) return unavailable("Capability unavailable")
+            configured.definitions.none { JSONObject(it).optString("name") == name }) return unavailable("ERR_UNAVAILABLE")
         val requestId = UUID.randomUUID().toString()
         val deferred = CompletableDeferred<String>()
         pending[requestId] = Pending(generationId, deferred, context, maxResultBytes)
         try {
-            if (!isActive()) return unavailable("Request cancelled")
+            if (!isActive()) return unavailable("ERR_CANCELLED")
             context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                 .emit("onAgentToolRequest", Arguments.createMap().apply {
                     putString("requestId", requestId)
@@ -77,9 +77,9 @@ internal object AgentToolBridge {
                     putInt("maxResultBytes", maxResultBytes)
                     putString("mode", mode)
                 })
-            val result = withTimeoutOrNull(62000) { deferred.await() }
+            val result = withTimeoutOrNull(120000) { deferred.await() }
             if (result != null) return result
-            deferred.complete(unavailable("Source retrieval timed out; current data is unverified"))
+            deferred.complete(unavailable("ERR_TIMEOUT"))
             emitCancellation(context, requestId, "timeout")
             return deferred.getCompleted()
         } finally {
@@ -90,14 +90,14 @@ internal object AgentToolBridge {
 
     fun resolve(requestId: String, json: String): Boolean {
         val request = pending[requestId] ?: return false
-        if (json.toByteArray(Charsets.UTF_8).size > request.maxBytes) return request.result.complete(unavailable("Tool output exceeded budget"))
+        if (json.toByteArray(Charsets.UTF_8).size > request.maxBytes) return request.result.complete(unavailable("ERR_BUDGET_EXCEEDED"))
         JSONObject(json) // Reject malformed bridge output.
         return request.result.complete(json)
     }
 
     fun cancel(generationId: String) {
         pending.entries.filter { it.value.generationId == generationId }.forEach { (id, request) ->
-            request.result.complete(unavailable("Request cancelled"))
+            request.result.complete(unavailable("ERR_CANCELLED"))
             emitCancellation(request.context, id, "cancelled")
         }
     }

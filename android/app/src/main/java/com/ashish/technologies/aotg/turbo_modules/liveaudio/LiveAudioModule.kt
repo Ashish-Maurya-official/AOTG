@@ -1102,7 +1102,7 @@ class LiveAudioModule(
             }
             userDisplayText = recognized
         } else {
-            userDisplayText = "Voice message"
+            userDisplayText = "[Audio turn]"
         }
 
         val turnId = UUID.randomUUID().toString()

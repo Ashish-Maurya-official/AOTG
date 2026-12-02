@@ -15,7 +15,21 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Clipboard from '@react-native-clipboard/clipboard';
 import { useTheme } from '../../theme/ThemeProvider';
 import { RootState } from '../../store/store';
-import { BackendType, setPreferredBackend } from '../../store/slices/llmSlice';
+import {
+    BackendType,
+    ContextCap,
+    ResponseTone,
+    StreamingMode,
+    hydrateInferencePrefs,
+    loadPersistedInferencePrefs,
+    resetInferencePrefs,
+    setContextCap,
+    setDocumentChunkSize,
+    setPreferredBackend,
+    setResponseTone,
+    setStreamingMode,
+    setTemperature,
+} from '../../store/slices/llmSlice';
 import { ThemeMode, setTheme } from '../../store/slices/themeSlice';
 import AccessibilityService from '../../services/accessibilityService';
 import LLMService from '../../services/llmService';
@@ -65,9 +79,18 @@ const CONTEXT_CAPS = [
     { label: '8192', tokens: 8192, vram: '~3.2 GB' },
 ];
 
-const STREAMING_MODES = ['Smooth Typewriter', 'Instant Block'];
-const CHUNK_OPTIONS = ['256 Tokens', '512 Tokens', '1024 Tokens'];
+const STREAMING_MODES: StreamingMode[] = ['Smooth Typewriter', 'Instant Block'];
+const CHUNK_OPTIONS = [
+    { label: '256 Tokens', tokens: 256 },
+    { label: '512 Tokens', tokens: 512 },
+    { label: '1024 Tokens', tokens: 1024 },
+];
 const TEMP_OPTIONS = [0.2, 0.5, 0.7, 0.9];
+const TONE_OPTIONS: { key: ResponseTone; label: string }[] = [
+    { key: 'concise', label: 'Concise' },
+    { key: 'balanced', label: 'Balanced' },
+    { key: 'detailed', label: 'Detailed' },
+];
 const DELAY_OPTIONS = [350, 650, 1000];
 
 const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
@@ -78,19 +101,27 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     const currentThemeMode = useSelector((state: RootState) => state.theme.themeMode);
     const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
+    const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
+    const selectedContextCap = inferencePrefs.contextCap;
+    const temperature = inferencePrefs.temperature;
+    const selectedStreamingMode = inferencePrefs.streamingMode;
+    const documentChunkSize = inferencePrefs.documentChunkSize;
+    const responseTone = inferencePrefs.responseTone;
 
     const [isAccessibilityEnabled, setIsAccessibilityEnabled] = useState(false);
     const [modelsDirectory, setModelsDirectory] = useState('');
-    const [selectedContextCap, setSelectedContextCap] = useState(4096);
-    const [temperature, setTemperature] = useState(0.7);
-    const [selectedStreamingMode, setSelectedStreamingMode] = useState('Smooth Typewriter');
     const [syntaxHighlighting, setSyntaxHighlighting] = useState(true);
-    const [documentChunkSize, setDocumentChunkSize] = useState('512 Tokens');
     const [actionDelay, setActionDelay] = useState(650);
     const [copiedPath, setCopiedPath] = useState(false);
 
     useEffect(() => {
         let cancelled = false;
+
+        loadPersistedInferencePrefs().then((prefs) => {
+            if (!cancelled) {
+                dispatch(hydrateInferencePrefs(prefs));
+            }
+        });
 
         AccessibilityService.isServiceEnabled().then((enabled) => {
             if (!cancelled) {
@@ -107,7 +138,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [dispatch]);
 
     const totalDownloadedSizeGB = useMemo(() => {
         let totalBytes = 0;
@@ -190,11 +221,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                     onPress: () => {
                         dispatch(setTheme('system'));
                         dispatch(setPreferredBackend('AUTO'));
-                        setSelectedContextCap(4096);
-                        setTemperature(0.7);
-                        setSelectedStreamingMode('Smooth Typewriter');
+                        dispatch(resetInferencePrefs());
                         setSyntaxHighlighting(true);
-                        setDocumentChunkSize('512 Tokens');
                         setActionDelay(650);
                     },
                 },
@@ -339,7 +367,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                                         styles.segmentButton,
                                         isSelected ? [styles.segmentActive, { backgroundColor: colors.card }, styles.borderCyan] : undefined,
                                     ]}
-                                    onPress={() => setSelectedStreamingMode(streamMode)}>
+                                    onPress={() => dispatch(setStreamingMode(streamMode))}>
                                     <Text
                                         style={[
                                             styles.segmentText,
@@ -437,7 +465,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                                         styles.segmentButton,
                                         isSelected ? [styles.segmentActive, { backgroundColor: colors.card }, styles.borderCyan] : undefined,
                                     ]}
-                                    onPress={() => setSelectedContextCap(cap.tokens)}>
+                                    onPress={() => dispatch(setContextCap(cap.tokens as ContextCap))}>
                                     <Text
                                         style={[
                                             styles.segmentText,
@@ -472,9 +500,38 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                                         { backgroundColor: colors.background, borderColor: colors.border },
                                         isSelected ? styles.tempChipSelected : undefined,
                                     ]}
-                                    onPress={() => setTemperature(tempVal)}>
+                                    onPress={() => dispatch(setTemperature(tempVal))}>
                                     <Text style={[styles.tempChipText, isSelected ? styles.textEmerald : dynamicSubtitleStyle]}>
                                         {tempVal.toFixed(1)} {tempVal === 0.2 ? 'Exact' : tempVal === 0.7 ? 'Standard' : tempVal === 0.9 ? 'Creative' : 'Balanced'}
+                                    </Text>
+                                </Pressable>
+                            );
+                        })}
+                    </View>
+
+                    {/* Response Tone */}
+                    <View style={styles.subItemDivider} />
+                    <Text style={[styles.cardTitle, dynamicTitleStyle]}>Response Style & Tone</Text>
+                    <Text style={[styles.cardDescription, dynamicSubtitleStyle]}>
+                        Preferred answer verbosity passed in system prompts
+                    </Text>
+                    <View style={dynamicTrackStyle}>
+                        {TONE_OPTIONS.map((toneOpt) => {
+                            const isSelected = responseTone === toneOpt.key;
+                            return (
+                                <Pressable
+                                    key={toneOpt.key}
+                                    style={[
+                                        styles.segmentButton,
+                                        isSelected ? [styles.segmentActive, { backgroundColor: colors.card }, styles.borderEmerald] : undefined,
+                                    ]}
+                                    onPress={() => dispatch(setResponseTone(toneOpt.key))}>
+                                    <Text
+                                        style={[
+                                            styles.segmentText,
+                                            isSelected ? styles.textEmeraldBold : dynamicSubtitleStyle,
+                                        ]}>
+                                        {toneOpt.label}
                                     </Text>
                                 </Pressable>
                             );
@@ -506,21 +563,21 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                     </Text>
                     <View style={dynamicTrackStyle}>
                         {CHUNK_OPTIONS.map((chunkOpt) => {
-                            const isSelected = documentChunkSize === chunkOpt;
+                            const isSelected = documentChunkSize === chunkOpt.tokens;
                             return (
                                 <Pressable
-                                    key={chunkOpt}
+                                    key={chunkOpt.tokens}
                                     style={[
                                         styles.segmentButton,
                                         isSelected ? [styles.segmentActive, { backgroundColor: colors.card }, styles.borderCyan] : undefined,
                                     ]}
-                                    onPress={() => setDocumentChunkSize(chunkOpt)}>
+                                    onPress={() => dispatch(setDocumentChunkSize(chunkOpt.tokens))}>
                                     <Text
                                         style={[
                                             styles.segmentText,
                                             isSelected ? styles.textCyanBold : dynamicSubtitleStyle,
                                         ]}>
-                                        {chunkOpt}
+                                        {chunkOpt.label}
                                     </Text>
                                 </Pressable>
                             );

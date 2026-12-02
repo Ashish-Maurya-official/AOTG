@@ -1,4 +1,69 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+export type ContextCap = 2048 | 4096 | 8192;
+export type StreamingMode = 'Smooth Typewriter' | 'Instant Block';
+export type ResponseTone = 'concise' | 'balanced' | 'detailed';
+
+export interface InferencePrefs {
+  contextCap: ContextCap;
+  temperature: number;
+  documentChunkSize: number;
+  streamingMode: StreamingMode;
+  responseTone: ResponseTone;
+}
+
+export const INFERENCE_PREFS_STORAGE_KEY = '@aotg/inference_prefs';
+
+export const DEFAULT_INFERENCE_PREFS: InferencePrefs = {
+  contextCap: 4096,
+  temperature: 0.7,
+  documentChunkSize: 512,
+  streamingMode: 'Smooth Typewriter',
+  responseTone: 'concise',
+};
+
+function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_INFERENCE_PREFS };
+  const candidate = raw as Record<string, unknown>;
+  const contextCap: ContextCap =
+    candidate.contextCap === 2048 || candidate.contextCap === 4096 || candidate.contextCap === 8192
+      ? candidate.contextCap
+      : DEFAULT_INFERENCE_PREFS.contextCap;
+  const temperature =
+    typeof candidate.temperature === 'number' && Number.isFinite(candidate.temperature) && candidate.temperature >= 0 && candidate.temperature <= 1.5
+      ? Math.round(candidate.temperature * 100) / 100
+      : DEFAULT_INFERENCE_PREFS.temperature;
+  const documentChunkSize =
+    candidate.documentChunkSize === 256 || candidate.documentChunkSize === 512 || candidate.documentChunkSize === 1024
+      ? candidate.documentChunkSize
+      : DEFAULT_INFERENCE_PREFS.documentChunkSize;
+  const streamingMode: StreamingMode =
+    candidate.streamingMode === 'Smooth Typewriter' || candidate.streamingMode === 'Instant Block'
+      ? candidate.streamingMode
+      : DEFAULT_INFERENCE_PREFS.streamingMode;
+  const responseTone: ResponseTone =
+    candidate.responseTone === 'concise' || candidate.responseTone === 'balanced' || candidate.responseTone === 'detailed'
+      ? candidate.responseTone
+      : DEFAULT_INFERENCE_PREFS.responseTone;
+  return { contextCap, temperature, documentChunkSize, streamingMode, responseTone };
+}
+
+export async function loadPersistedInferencePrefs(): Promise<InferencePrefs> {
+  try {
+    const raw = await AsyncStorage.getItem(INFERENCE_PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_INFERENCE_PREFS };
+    return sanitizeInferencePrefs(JSON.parse(raw));
+  } catch {
+    return { ...DEFAULT_INFERENCE_PREFS };
+  }
+}
+
+export async function savePersistedInferencePrefs(prefs: InferencePrefs): Promise<void> {
+  try {
+    await AsyncStorage.setItem(INFERENCE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {}
+}
 
 export type ModelStatus =
   | 'not_downloaded'
@@ -2358,6 +2423,7 @@ interface LLMState {
   modelStatuses: Record<string, ModelState>;
   isGenerating: boolean;
   customModels: ModelInfo[];
+  inferencePrefs: InferencePrefs;
 }
 
 const initialModelStatuses: Record<string, ModelState> = AVAILABLE_MODELS.reduce(
@@ -2383,6 +2449,7 @@ const initialState: LLMState = {
   modelStatuses: initialModelStatuses,
   isGenerating: false,
   customModels: [],
+  inferencePrefs: DEFAULT_INFERENCE_PREFS,
 };
 
 const llmSlice = createSlice({
@@ -2591,6 +2658,38 @@ const llmSlice = createSlice({
         state.selectedModelId = 'gemma-4-e2b-it-litert-lm';
       }
     },
+    hydrateInferencePrefs: (state, action: PayloadAction<InferencePrefs>) => {
+      state.inferencePrefs = sanitizeInferencePrefs(action.payload);
+    },
+    setContextCap: (state, action: PayloadAction<ContextCap>) => {
+      state.inferencePrefs.contextCap = action.payload;
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
+    setTemperature: (state, action: PayloadAction<number>) => {
+      const val = Number.isFinite(action.payload)
+        ? Math.max(0, Math.min(1.5, Math.round(action.payload * 100) / 100))
+        : DEFAULT_INFERENCE_PREFS.temperature;
+      state.inferencePrefs.temperature = val;
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
+    setDocumentChunkSize: (state, action: PayloadAction<number>) => {
+      if (action.payload === 256 || action.payload === 512 || action.payload === 1024) {
+        state.inferencePrefs.documentChunkSize = action.payload;
+        savePersistedInferencePrefs({ ...state.inferencePrefs });
+      }
+    },
+    setStreamingMode: (state, action: PayloadAction<StreamingMode>) => {
+      state.inferencePrefs.streamingMode = action.payload;
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
+    setResponseTone: (state, action: PayloadAction<ResponseTone>) => {
+      state.inferencePrefs.responseTone = action.payload;
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
+    resetInferencePrefs: (state) => {
+      state.inferencePrefs = { ...DEFAULT_INFERENCE_PREFS };
+      savePersistedInferencePrefs(state.inferencePrefs);
+    },
   },
 });
 
@@ -2614,6 +2713,13 @@ export const {
   addCustomModel,
   updateCustomModel,
   removeCustomModel,
+  hydrateInferencePrefs,
+  setContextCap,
+  setTemperature,
+  setDocumentChunkSize,
+  setStreamingMode,
+  setResponseTone,
+  resetInferencePrefs,
 } = llmSlice.actions;
 
 export default llmSlice.reducer;

@@ -7,6 +7,8 @@ import NativeLiveAudio, {
 } from '../native/turbo_modules/LiveAudio/NativeLiveAudio';
 import { isValidTtsEnginePref } from '../utils/speechModels';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
+import { formatCurrentTimestamp, type PromptPrefs } from '../prompts/contextBuilders';
+import { buildSystemPrompt } from '../prompts/promptRegistry';
 import { DEFAULT_PHONON_VOICES, DEFAULT_SPEECH_MODELS } from '../store/slices/liveTalkSlice';
 import type {
   LiveInputMode,
@@ -79,12 +81,6 @@ export interface LiveTtsPreferences {
   voiceId: string;
 }
 
-const spokenStyles = {
-  auto: "You are in a live voice conversation. Detect the language of the user's message and respond naturally in that exact same language using its standard script in clear, natural spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis.",
-  en: "You are in a live voice conversation. Always respond in clear, natural English spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis.",
-  hi: "You are in a live voice conversation. Always respond naturally in Hindi using Devanagari script in clear, natural spoken sentences without markdown, asterisks, bullet lists, code blocks, or emojis.",
-};
-
 function modelLabel(id: string): string {
   return DEFAULT_SPEECH_MODELS.find(model => model.id === id.trim().toLowerCase())?.label ?? id;
 }
@@ -114,7 +110,11 @@ function withCatalog(caps: NativeLiveAudioCapabilities) {
 }
 
 type LiveAudioCapabilities = ReturnType<typeof withCatalog>;
-type SessionOptions = Omit<LiveAudioSessionConfig, 'spokenInstructions'> & { systemInstruction: string };
+type SessionOptions = Omit<LiveAudioSessionConfig, 'spokenInstructions'> & {
+  systemInstruction: string;
+  toolsEnabled?: boolean;
+  prefs?: PromptPrefs;
+};
 
 const LIVE_TTS_PREFS_STORAGE_KEY = '@aotg/live_tts_prefs';
 const DEFAULT_TTS_PREFERENCES: LiveTtsPreferences = {
@@ -288,14 +288,19 @@ class LiveAudioServiceImpl {
     if (!this.isSupported() || !NativeLiveAudio) {
       throw new Error('Live Voice Talk is currently supported on Android only.');
     }
-    const { systemInstruction, ...options } = config;
+    const { systemInstruction, toolsEnabled = false, prefs, ...options } = config;
     const suffix = systemInstruction.trim() ? '\n\n' + systemInstruction.trim() : '';
+    const promptCtx = {
+      timestamp: formatCurrentTimestamp(),
+      toolsEnabled,
+      prefs: prefs ?? { responseTone: 'concise' as const },
+    };
     return NativeLiveAudio.startSession({
       ...options,
       spokenInstructions: {
-        auto: spokenStyles.auto + suffix,
-        en: spokenStyles.en + suffix,
-        hi: spokenStyles.hi + suffix,
+        auto: buildSystemPrompt('live_auto', promptCtx) + suffix,
+        en: buildSystemPrompt('live_en', promptCtx) + suffix,
+        hi: buildSystemPrompt('live_hi', promptCtx) + suffix,
       },
     });
   }

@@ -5,6 +5,7 @@ export interface Spec extends TurboModule {
   configure(definitionsJson: string, instructions: string): Promise<boolean>;
   resolveTool(requestId: string, resultJson: string): Promise<boolean>;
   fetchPage(requestId: string, url: string): Promise<string>;
+  fetchBatch(batchId: string, requestsJson: string): Promise<string>;
   renderPage(requestId: string, url: string): Promise<string>;
   saveSource(url: string): Promise<string>;
   searchSources(query: string): Promise<string>;

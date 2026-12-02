@@ -60,3 +60,26 @@ it('supports future function arguments without editing the registry', async () =
     await expect(registry.execute('calculate', { count, round: true, values: [] }, context())).rejects.toThrow();
   }
 });
+
+it('preserves up to 25 sources when byte budget allows and trims gracefully when tight', () => {
+  const sources = Array.from({ length: 30 }, (_, idx) => ({
+    id: `s-${idx + 1}`,
+    title: `Source ${idx + 1}`,
+    url: `https://site${idx + 1}.example.org/article`,
+    fetchedAt: '2026-12-02T10:00:00Z',
+  }));
+  const largePacked = packToolResult({ status: 'ok', content: 'Verified evidence.', sources }, 18000);
+  expect(largePacked.status).toBe('ok');
+  expect(largePacked.sources).toHaveLength(25);
+  expect(largePacked.content).toBe('Verified evidence.');
+
+  const tightPacked = packToolResult({ status: 'ok', content: 'Evidence summary text.', sources }, 800);
+  expect(tightPacked.status).toBe('ok');
+  expect(tightPacked.sources!.length).toBeGreaterThan(1);
+  expect(tightPacked.sources!.length).toBeLessThan(25);
+  expect(tightPacked.content.length).toBeGreaterThan(0);
+  expect(require('buffer').Buffer.byteLength(JSON.stringify(tightPacked), 'utf8')).toBeLessThanOrEqual(800);
+
+  const tinyFail = packToolResult({ status: 'ok', content: 'Evidence', sources }, 80);
+  expect(tinyFail.status).toBe('unavailable');
+});

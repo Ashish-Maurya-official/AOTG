@@ -5,8 +5,32 @@ import NativeLLM, {
   ContextUsage,
 } from '../native/turbo_modules/LLM/NativeLLM';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
+import { extractLastTwoChats, type SeedTurn } from '../prompts/contextBuilders';
+import type { ChatMessage } from './chatStorageService';
 
 export type { ContextUsage };
+
+export interface ConversationConfigOptions {
+  systemInstruction?: string;
+  seedHistory?: SeedTurn[];
+  enableThinking?: boolean;
+  temperature?: number;
+  enableTools?: boolean;
+}
+
+const NATIVE_ERROR_MESSAGES: Record<string, string> = {
+  ERR_LOW_CONTEXT_BUDGET: 'Not enough model context for sources. Start a new conversation.',
+  ERR_TOOL_LIMIT_REACHED: 'Online tool limit reached. Please narrow the request.',
+  ERR_TIMEOUT: 'Source retrieval timed out; current data is unverified.',
+  ERR_CANCELLED: 'Request cancelled.',
+  ERR_UNAVAILABLE: 'Capability unavailable.',
+};
+
+export function mapNativeErrorMessage(rawError?: string): string {
+  const clean = (rawError || '').trim();
+  if (!clean) return 'Unknown generation error';
+  return NATIVE_ERROR_MESSAGES[clean] || clean;
+}
 
 /**
  * Conservative chars→tokens estimate for on-device tokenizers. JSON-heavy
@@ -212,6 +236,7 @@ class LLMServiceImpl {
     maxContextLength: number = 4096,
     isAudio: boolean = false,
     supportsFunctionCalling: boolean = false,
+    contextCap?: number,
   ): Promise<InitializeResult> {
     const { prepareModelTools, getModelSupportsTools } = require('../agentCore/toolRuntime') as typeof import('../agentCore/toolRuntime');
     const previousToolsSupport = typeof getModelSupportsTools === 'function' ? getModelSupportsTools() : undefined;
@@ -257,10 +282,11 @@ class LLMServiceImpl {
 
       const backendStr = Array.from(chainSet).join(',');
       
-      // Enforce mobile KV-cache ceiling (16K max for large-context models, respecting ekv<N> suffixes)
+      // Enforce mobile KV-cache ceiling (16K max for large-context models, respecting ekv<N> suffixes and user cap)
       const ekvMatch = modelPath.match(/ekv(\d+)/i);
       const modelCap = ekvMatch ? Math.max(512, parseInt(ekvMatch[1], 10)) : 16384;
-      const safeContextLength = Math.min(Math.max(maxContextLength || 4096, 512), modelCap);
+      const requestedLength = contextCap ? Math.min(maxContextLength || 4096, contextCap) : (maxContextLength || 4096);
+      const safeContextLength = Math.min(Math.max(requestedLength, 512), modelCap);
       const result = await NativeLLM.initialize(modelPath, backendStr, isVision, isAudio, safeContextLength);
       
       return {
@@ -331,7 +357,7 @@ class LLMServiceImpl {
               if (data.requestId !== requestId || settled) return;
               settled = true;
               subscriptions.forEach(sub => sub.remove());
-              onError(data as GenerationErrorEvent);
+              onError({ error: mapNativeErrorMessage(data?.error) });
             }
           )
         );
@@ -453,7 +479,7 @@ class LLMServiceImpl {
             if (data.requestId !== requestId || settled) return;
             settled = true;
             cleanup();
-            reject(new Error(data.error));
+            reject(new Error(mapNativeErrorMessage(data?.error)));
           })
         );
       }
@@ -520,7 +546,7 @@ class LLMServiceImpl {
             if (data.requestId !== requestId || settled) return;
             settled = true;
             cleanup();
-            reject(new Error(data.error));
+            reject(new Error(mapNativeErrorMessage(data?.error)));
           })
         );
       }
@@ -602,6 +628,79 @@ class LLMServiceImpl {
       console.error('[LLMService] resetConversation error:', err);
       return false;
     }
+  }
+
+  /**
+   * Configures a fresh conversation with RN-defined system prompt, seed history,
+   * thinking toggle, temperature, and tool flag.
+   */
+  public async configureConversation(
+    opts: ConversationConfigOptions,
+    ownerId: string = '',
+  ): Promise<boolean> {
+    if (typeof NativeLLM.configureConversation !== 'function') {
+      return this.resetConversation(ownerId);
+    }
+    try {
+      return await NativeLLM.configureConversation(JSON.stringify(opts), ownerId);
+    } catch (err) {
+      console.error('[LLMService] configureConversation error:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Runs a stateless single-turn classification/routing call on the loaded model
+   * using ThinkingConfig(false, 0) and temperature=0.0.
+   */
+  public async routeTurn(
+    prompt: string,
+    systemInstruction: string,
+    ownerId: string = '',
+  ): Promise<string> {
+    if (typeof NativeLLM.runStatelessTurn !== 'function') {
+      throw new Error('Stateless routing is unavailable');
+    }
+    const requestId = `route-${Date.now()}-${++this.requestSequence}`;
+    return NativeLLM.runStatelessTurn(
+      prompt,
+      JSON.stringify({
+        systemInstruction,
+        enableThinking: false,
+        temperature: 0.0,
+        enableTools: false,
+      }),
+      requestId,
+      ownerId,
+    );
+  }
+
+  /**
+   * Rehydrates the active conversation with sanitized last-2-chats history
+   * and an RN-defined system instruction.
+   */
+  public async rehydrateConversation(
+    messages: ChatMessage[],
+    systemInstruction: string,
+    opts?: {
+      enableThinking?: boolean;
+      temperature?: number;
+      enableTools?: boolean;
+      excludeMessageId?: string;
+      ownerId?: string;
+    },
+  ): Promise<boolean> {
+    const seedHistory = extractLastTwoChats(messages, opts?.excludeMessageId).toSeedMessages();
+    return this.configureConversation(
+      {
+        systemInstruction,
+        seedHistory,
+        enableThinking: opts?.enableThinking ?? false,
+        temperature: opts?.temperature ?? 0.7,
+        enableTools: opts?.enableTools ?? false,
+      },
+      opts?.ownerId ?? '',
+    );
   }
 
   /**

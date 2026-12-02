@@ -49,6 +49,8 @@ export interface Spec extends TurboModule {
   getContextUsage(): Promise<ContextUsage>;
   /** Drop the conversation history / KV cache and start a fresh one on the same engine */
   resetConversation(ownerId: string): Promise<boolean>;
+  configureConversation(configJson: string, ownerId: string): Promise<boolean>;
+  runStatelessTurn(prompt: string, configJson: string, requestId: string, ownerId: string): Promise<string>;
   unloadModel(): Promise<boolean>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;

@@ -15,89 +15,33 @@ import type {
   AgentAction,
   AgentConfig,
 } from './types';
+import { stripThinkingTags } from '../prompts/contextBuilders';
+import { buildSystemPrompt } from '../prompts/promptRegistry';
 
 // ─────────────────────────────────────────────────────────────
 // System Prompt
 // ─────────────────────────────────────────────────────────────
 
-const SYSTEM_PROMPT_VISION = `You are an AI agent controlling an Android device to complete user tasks.
-You receive BOTH a screenshot of the current screen AND a compact accessibility tree.
-
-## How to use your inputs
-- The SCREENSHOT shows you visually what is on screen (positions, colours, text, images).
-- The ACCESSIBILITY TREE gives you semantic IDs to interact with elements precisely.
-- Always prefer node actions using the element "id" over coordinate taps.
-
-## Rules
-1. Respond with ONLY a valid JSON object — no markdown, no explanation.
-2. Analyze the screenshot AND the element list before deciding.
-3. If a target element is not visible, scroll to find it.
-4. After typing text, tap the search/submit button or press enter.
-5. Handle any dialog/popup before proceeding.
-6. If stuck (same screen after action), try an alternative approach.
-7. Use "done" when the task is complete, "error" if it cannot be completed.
-
-## Action Schema — respond with ONE of:
-{"type":"click","target":"<id>","reasoning":"<why>"}
-{"type":"long_click","target":"<id>","reasoning":"<why>"}
-{"type":"set_text","target":"<id>","value":"<text>","reasoning":"<why>"}
-{"type":"scroll","target":"<id>","direction":"forward|backward","reasoning":"<why>"}
-{"type":"tap_coordinates","x":<n>,"y":<n>,"reasoning":"<why>"}
-{"type":"swipe","startX":<n>,"startY":<n>,"endX":<n>,"endY":<n>,"reasoning":"<why>"}
-{"type":"back","reasoning":"<why>"}
-{"type":"home","reasoning":"<why>"}
-{"type":"wait","durationMs":<ms>,"reasoning":"<why>"}
-{"type":"done","result":"<summary>"}
-{"type":"error","message":"<why>"}`;
-
-const SYSTEM_PROMPT_TEXT = `You are an AI agent controlling an Android device to complete user tasks.
-You receive a compact accessibility tree describing the elements currently on screen. You do NOT have a screenshot — rely only on the element list.
-
-## How to use your inputs
-- Each element has a semantic "id", plus text/description/type and a center point "xy":[x,y].
-- Always prefer node actions using the element "id". Only use tap_coordinates when no suitable id exists (use the element's "xy" values).
-
-## Rules
-1. Respond with ONLY a valid JSON object — no markdown, no explanation.
-2. Analyze the element list carefully before deciding.
-3. If a target element is not in the list, scroll to reveal more elements.
-4. After typing text, tap the search/submit button or press enter.
-5. Handle any dialog/popup before proceeding.
-6. If stuck (same screen after action), try an alternative approach.
-7. Use "done" when the task is complete, "error" if it cannot be completed.
-
-## Action Schema — respond with ONE of:
-{"type":"click","target":"<id>","reasoning":"<why>"}
-{"type":"long_click","target":"<id>","reasoning":"<why>"}
-{"type":"set_text","target":"<id>","value":"<text>","reasoning":"<why>"}
-{"type":"scroll","target":"<id>","direction":"forward|backward","reasoning":"<why>"}
-{"type":"tap_coordinates","x":<n>,"y":<n>,"reasoning":"<why>"}
-{"type":"swipe","startX":<n>,"startY":<n>,"endX":<n>,"endY":<n>,"reasoning":"<why>"}
-{"type":"back","reasoning":"<why>"}
-{"type":"home","reasoning":"<why>"}
-{"type":"wait","durationMs":<ms>,"reasoning":"<why>"}
-{"type":"done","result":"<summary>"}
-{"type":"error","message":"<why>"}`;
+export function buildAgentSystemPrompt(useVision: boolean = true): string {
+  return buildSystemPrompt(useVision ? 'agent_vision' : 'agent_text');
+}
 
 // ─────────────────────────────────────────────────────────────
 // Prompt Building
 // ─────────────────────────────────────────────────────────────
 
 /**
- * Builds the complete prompt for the LLM to decide the next action.
- * When useVision=true, the prompt is text-only (image is passed separately).
+ * Builds the step prompt for the LLM to decide the next action.
+ * System instructions live in buildAgentSystemPrompt() for ConversationConfig.
  */
 export function buildActionPrompt(
   instruction: string,
   observation: ScreenObservation,
   history: AgentStep[],
   config: AgentConfig,
-  useVision: boolean = true,
+  _useVision: boolean = true,
 ): string {
   const parts: string[] = [];
-
-  parts.push(useVision ? SYSTEM_PROMPT_VISION : SYSTEM_PROMPT_TEXT);
-  parts.push('');
 
   parts.push(`## Task`);
   parts.push(`"${instruction}"`);
@@ -273,8 +217,8 @@ function formatStepSummary(step: AgentStep): string {
  * Handles common LLM output issues (markdown wrapping, extra text, etc.)
  */
 export function parseActionResponse(response: string): AgentAction {
-  // Strip markdown code blocks if present
-  let cleaned = response.trim();
+  // Strip hidden thinking blocks and markdown code blocks before locating JSON braces
+  let cleaned = stripThinkingTags(response).trim();
   if (cleaned.startsWith('```json')) {
     cleaned = cleaned.slice(7);
   } else if (cleaned.startsWith('```')) {
@@ -295,7 +239,11 @@ export function parseActionResponse(response: string): AgentAction {
   const jsonStr = cleaned.substring(jsonStart, jsonEnd + 1);
 
   try {
-    const parsed = JSON.parse(jsonStr) as AgentAction;
+    const rawParsed = JSON.parse(jsonStr) as AgentAction & { r?: string };
+    if (typeof rawParsed.r === 'string' && !('reasoning' in rawParsed && rawParsed.reasoning)) {
+      (rawParsed as { reasoning?: string }).reasoning = rawParsed.r;
+    }
+    const parsed = rawParsed as AgentAction;
 
     // Validate required fields
     if (!parsed.type) {

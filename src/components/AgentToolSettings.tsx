@@ -44,9 +44,10 @@ const AgentToolSettings = memo(() => {
       <Switch accessibilityLabel="Enable online agent tools" value={enabled} onValueChange={toggle} disabled={saving} />
     </View>
     <Text style={descriptionStyle}>Website requests and search queries leave your device. Changing the available tools starts a fresh model context on the next turn.</Text>
-    {enabled && <Text style={descriptionStyle}>{!loadedModel ? 'Load a model with function calling to use online tools.'
+    {enabled && <Text style={descriptionStyle}>{!loadedModel ? 'Load an instruct model to use online tools.'
       : loadedModel.supportsFunctionCalling ? 'Online tools are available to this model on its next chat or LiveTalk turn.'
-      : 'The loaded model is configured without function calling. Choose a compatible model to use online tools.'}</Text>}
+      : loadedModel.isInstruct ? 'Online tools are enabled for this model via smart routing.'
+      : 'The loaded model is not configured for instructions or tool routing. Choose an instruct model to use online tools.'}</Text>}
     {plugins.map(renderPlugin)}
   </View>;
 });

@@ -42,7 +42,7 @@ describe('shared chat and voice tool execution', () => {
   afterEach(() => { jest.useRealTimers(); });
 
   it('configures tools only for a supported model and an enabled preference', async () => {
-    expect(native.configure).toHaveBeenLastCalledWith('[{"name":"test_read","description":"Read source"}]', 'Tools:\ntest_read: Read source\nRules:');
+    expect(native.configure).toHaveBeenLastCalledWith('[{"name":"test_read","description":"Read source"}]', '');
     await runtime.prepareModelTools(false);
     expect(native.configure).toHaveBeenLastCalledWith('[]', '');
     await runtime.setToolsEnabled(false);
@@ -93,8 +93,44 @@ describe('shared chat and voice tool execution', () => {
     execute.mockImplementation(() => new Promise(() => {}));
     emitter.emit('onAgentToolRequest', event);
     await jest.advanceTimersByTimeAsync(60000);
+    expect(execute.mock.calls[0][2].signal.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(55000);
     expect(execute.mock.calls[0][2].signal.aborted).toBe(true);
     expect(JSON.parse(native.resolveTool.mock.calls[0][1]).content).toContain('timed out');
+  });
+
+  it('streams live onWebSearchProgress updates to AgentToolActivity', async () => {
+    let finish!: (value: unknown) => void;
+    execute.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const activity = jest.fn();
+    const unsubscribe = runtime.subscribeToolActivity(activity);
+    emitter.emit('onAgentToolRequest', { ...event, name: 'web_search' });
+    emitter.emit('onWebSearchProgress', {
+      requestId: event.requestId,
+      discovered: 88,
+      scraped: 46,
+      total: 100,
+      verified: 12,
+    });
+    expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'running',
+      statusLabel: 'Discovered 88 links · Scraped 46/100 sites · 12 verified',
+    });
+
+    emitter.emit('onWebSearchProgress', {
+      batchId: `${event.requestId}:w1`,
+      completed: 18,
+      total: 25,
+      succeeded: 15,
+    });
+    expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
+      state: 'running',
+      statusLabel: 'Scraped 18/25 sites',
+    });
+
+    finish({ status: 'ok', content: 'Done' });
+    await flush();
+    unsubscribe();
   });
 
   it('keeps cancellation from an old turn out of the new turn UI', async () => {

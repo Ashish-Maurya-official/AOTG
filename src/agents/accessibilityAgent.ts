@@ -1,6 +1,6 @@
 import type {Agent, AgentAction, AgentConfig, AgentResult, AgentStep} from './types';
 import {DEFAULT_AGENT_CONFIG} from './types';
-import {buildActionPrompt, parseActionResponse} from './promptBuilder';
+import {buildActionPrompt, buildAgentSystemPrompt, parseActionResponse} from './promptBuilder';
 import AccessibilityService from '../services/accessibilityService';
 import LLMService, {estimateTokens} from '../services/llmService';
 
@@ -80,18 +80,29 @@ class AccessibilityAgentImpl implements Agent {
           const screenshot = config.useVision && config.includeScreenshots
             ? await AccessibilityService.takeScreenshotToFile() : null;
           const visionOverhead = screenshot ? 512 : 0;
+          const agentSystemPrompt = buildAgentSystemPrompt(!!screenshot);
+          const systemOverhead = estimateTokens(agentSystemPrompt);
+          if (typeof LLMService.configureConversation === 'function') {
+            const configured = await LLMService.configureConversation({
+              systemInstruction: agentSystemPrompt,
+              enableThinking: false,
+              temperature: 0.1,
+              enableTools: false,
+            }, taskId);
+            if (!configured) throw new Error('Could not reset the agent conversation');
+          }
           let available = await LLMService.getRemainingContextTokens();
           let maxElements = Math.max(5, Math.min(100, config.maxElementsInPrompt));
           let prompt = buildActionPrompt(instruction, step.observation, steps, {...config, maxElementsInPrompt: maxElements}, !!screenshot);
-          if (estimateTokens(prompt) + visionOverhead > available) {
+          if (estimateTokens(prompt) + systemOverhead + visionOverhead > available) {
             if (!await LLMService.resetConversation(taskId)) throw new Error('Could not reset the agent conversation');
             available = await LLMService.getRemainingContextTokens();
           }
-          while (estimateTokens(prompt) + visionOverhead > available && maxElements > 5) {
+          while (estimateTokens(prompt) + systemOverhead + visionOverhead > available && maxElements > 5) {
             maxElements = Math.max(5, Math.floor(maxElements / 2));
             prompt = buildActionPrompt(instruction, step.observation, steps, {...config, maxElementsInPrompt: maxElements}, !!screenshot);
           }
-          if (estimateTokens(prompt) + visionOverhead > available) throw new Error('The instruction and screen exceed the model context');
+          if (estimateTokens(prompt) + systemOverhead + visionOverhead > available) throw new Error('The instruction and screen exceed the model context');
           await this.waitUntilReady(taskId, deadline);
           if ((await AccessibilityService.getAgentServiceState()).screenEpoch !== epoch) {
             throw new Error('Device state changed; observing again');

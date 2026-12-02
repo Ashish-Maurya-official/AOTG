@@ -43,6 +43,9 @@ import {
     clearExternalPath,
     addCustomModel,
     removeCustomModel,
+    hydrateInferencePrefs,
+    loadPersistedInferencePrefs,
+    setIsGenerating,
 } from '../../store/slices/llmSlice';
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
@@ -50,15 +53,26 @@ import AgentToolActivity from '../../components/AgentToolActivity';
 import {
     areToolsAvailable,
     clearToolActivity,
+    getToolsEnabled,
+    initializeTools,
     setToolsEnabled,
     subscribeToolActivity,
     subscribeToolsEnabled,
 } from '../../agentCore/toolRuntime';
+import { formatSourceFooter } from '../../agentCore/sourceFooter';
 import type { ToolActivity } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
-import LLMService, { estimateTokens } from '../../services/llmService';
+import LLMService, { estimateTokens, RESPONSE_RESERVE_TOKENS } from '../../services/llmService';
+import {
+    extractLastTwoChats,
+    formatCurrentTimestamp,
+    getLocalCalendarDateKey,
+    type PromptPrefs,
+} from '../../prompts/contextBuilders';
+import { buildSystemPrompt } from '../../prompts/promptRegistry';
+import { routeUserTurn } from '../../routing/queryRouter';
 import documentService from '../../services/documentService';
 import {
     loadExternalModelPaths,
@@ -108,6 +122,28 @@ function resolvePersistedToolActivity(
         return activity;
     }
     return undefined;
+}
+
+function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): string {
+    let formatted = rawContent;
+    try {
+        const parsed = JSON.parse(rawContent) as {
+            pages?: Array<{ url?: string; title?: string; text?: string }>;
+            url?: string;
+            title?: string;
+            evidence?: string;
+        };
+        if (Array.isArray(parsed.pages) && parsed.pages.length > 0) {
+            formatted = parsed.pages
+                .map((p, idx) => `[${idx + 1}] ${p.title || p.url || 'Source'} (${p.url || ''})\n${p.text || ''}`)
+                .join('\n\n');
+        } else if (typeof parsed.evidence === 'string') {
+            formatted = `[1] ${parsed.title || parsed.url || 'Source'} (${parsed.url || ''})\n${parsed.evidence}`;
+        }
+    } catch {
+        // Already plain/formatted passages (e.g., cross-site fusion or web_recall).
+    }
+    return formatted.length <= maxChars ? formatted : `${formatted.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
 const ChatImage = memo(({ uri, onPress }: { uri: string; onPress: () => void }) => {
@@ -302,6 +338,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const customModels = useSelector(
         (state: RootState) => state.llm.customModels
     );
+    const inferencePrefs = useSelector(
+        (state: RootState) => state.llm.inferencePrefs
+    );
     const currentStatus =
         modelStatuses[selectedModelId]?.status || 'not_downloaded';
 
@@ -320,8 +359,20 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const [isProcessingDocument, setIsProcessingDocument] = useState(false);
     const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
     const [toolsEnabled, setToolsEnabledState] = useState(false);
+    const [chatToolActivity, setChatToolActivity] = useState<ToolActivity | undefined>(undefined);
     const streamedTextRef = useRef('');
     const turnToolActivityRef = useRef<ToolActivity | null>(null);
+    const turnAbortControllerRef = useRef<AbortController | null>(null);
+    const conversationMetaRef = useRef<{
+        route: string;
+        timestampMs: number;
+        calendarDate: string;
+        toolsEnabled: boolean;
+        useThinking: boolean;
+        temperature: number;
+        responseTone: string;
+        sessionId: string | null;
+    } | null>(null);
 
     useEffect(() => {
         if (!areToolsAvailable) return undefined;
@@ -337,10 +388,14 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         };
     }, []);
 
-    // Hydrate persisted active session messages on app start
+    // Hydrate persisted inference prefs and active session messages on app start
     useEffect(() => {
         let isCancelled = false;
         (async () => {
+            const prefs = await loadPersistedInferencePrefs();
+            if (!isCancelled) {
+                dispatch(hydrateInferencePrefs(prefs));
+            }
             const savedActiveId = await loadActiveSessionId();
             if (savedActiveId && !isCancelled) {
                 const all = await loadSessions();
@@ -349,13 +404,27 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     setActiveSessionId(session.id);
                     activeSessionIdRef.current = session.id;
                     setMessages(session.messages);
+                    conversationMetaRef.current = null;
+                    if (await LLMService.isModelLoaded().catch(() => false) && !isCancelled) {
+                        const bootToolsEnabled = await getToolsEnabled().catch(() => false);
+                        const sys = buildSystemPrompt('chat_direct', {
+                            timestamp: formatCurrentTimestamp(),
+                            toolsEnabled: bootToolsEnabled,
+                            prefs: { responseTone: prefs.responseTone },
+                        });
+                        await LLMService.rehydrateConversation(session.messages, sys, {
+                            enableThinking: false,
+                            temperature: prefs.temperature,
+                            enableTools: false,
+                        }).catch(() => {});
+                    }
                 }
             }
         })();
         return () => {
             isCancelled = true;
         };
-    }, []);
+    }, [dispatch]);
 
     // Re-entrancy guard: prevents two rapid messages from both triggering
     // auto-load concurrently (the native side rejects with ERR_BUSY but the
@@ -647,13 +716,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         [dispatch]
     );
 
+    const handleStopGeneration = useCallback(async () => {
+        turnAbortControllerRef.current?.abort();
+        return stopGeneration();
+    }, [stopGeneration]);
+
     // New Chat: stop any in-flight answer, clear the transcript and give the
     // model a fresh context window (drops the KV cache on the same engine).
     const handleNewChat = useCallback(async () => {
+        turnAbortControllerRef.current?.abort();
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
         turnToolActivityRef.current = null;
+        setChatToolActivity(undefined);
+        conversationMetaRef.current = null;
         clearToolActivity('chat');
         setActiveSessionId(null);
         activeSessionIdRef.current = null;
@@ -669,14 +746,14 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     }, [isGenerating, stopGeneration, currentStatus, inputHeightAnim]);
 
     const handleSelectSession = useCallback(async (sessionId: string) => {
+        turnAbortControllerRef.current?.abort();
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
         turnToolActivityRef.current = null;
+        setChatToolActivity(undefined);
+        conversationMetaRef.current = null;
         clearToolActivity('chat');
-        if (currentStatus === 'loaded') {
-            await LLMService.resetConversation();
-        }
         const all = await loadSessions();
         const found = all.find((s) => s.id === sessionId);
         if (found) {
@@ -687,13 +764,56 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             setInputText('');
             setPendingAttachment(null);
             inputHeightAnim.setValue(INPUT_HEIGHT_NORMAL);
+            if (currentStatus === 'loaded') {
+                const canUseTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
+                const now = new Date();
+                const sys = buildSystemPrompt('chat_direct', {
+                    timestamp: formatCurrentTimestamp(now),
+                    toolsEnabled: canUseTools,
+                    prefs: { responseTone: inferencePrefs.responseTone },
+                });
+                const ok = await LLMService.rehydrateConversation(found.messages || [], sys, {
+                    enableThinking: useThinking,
+                    temperature: inferencePrefs.temperature,
+                    enableTools: false,
+                });
+                if (ok) {
+                    conversationMetaRef.current = {
+                        route: 'direct',
+                        timestampMs: now.getTime(),
+                        calendarDate: getLocalCalendarDateKey(now),
+                        toolsEnabled: canUseTools,
+                        useThinking,
+                        temperature: inferencePrefs.temperature,
+                        responseTone: inferencePrefs.responseTone,
+                        sessionId: found.id,
+                    };
+                }
+            }
+        } else if (currentStatus === 'loaded') {
+            await LLMService.resetConversation();
         }
         closeDrawer();
-    }, [isGenerating, stopGeneration, currentStatus, closeDrawer, inputHeightAnim]);
+    }, [
+        isGenerating,
+        stopGeneration,
+        currentStatus,
+        closeDrawer,
+        inputHeightAnim,
+        toolsEnabled,
+        selectedModel.isInstruct,
+        selectedModel.supportsFunctionCalling,
+        inferencePrefs.responseTone,
+        inferencePrefs.temperature,
+        useThinking,
+    ]);
 
     const handleDeleteSession = useCallback(async (sessionId: string) => {
         if (activeSessionIdRef.current === sessionId) {
+            turnAbortControllerRef.current?.abort();
             turnToolActivityRef.current = null;
+            setChatToolActivity(undefined);
+            conversationMetaRef.current = null;
             clearToolActivity('chat');
             setActiveSessionId(null);
             activeSessionIdRef.current = null;
@@ -894,6 +1014,521 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         animateInputHeight(INPUT_HEIGHT_NORMAL);
     }, [animateInputHeight]);
 
+    const executeRoutedTurn = useCallback(async ({
+        userMessage,
+        priorMessages,
+        sessionId,
+        assistantMsgId,
+        appendAssistantMessage,
+    }: {
+        userMessage: ChatMessage;
+        priorMessages: ChatMessage[];
+        sessionId: string | null;
+        assistantMsgId: string;
+        appendAssistantMessage: (
+            msgText: string,
+            customId?: string,
+            toolActivity?: ToolActivity
+        ) => Promise<void>;
+    }) => {
+        const query = userMessage.text.trim();
+        const attachment = userMessage.attachment ?? null;
+
+        if (selectedModel.isEmbedding) {
+            await appendAssistantMessage(
+                `"${selectedModel.name}" is an embedding model used for feature extraction, not a conversational assistant. It does not support standard chat.`
+            );
+            return;
+        }
+
+        if (selectedModel.isASR || selectedModel.isOCR) {
+            await appendAssistantMessage(
+                `"${selectedModel.name}" is an Audio/Image recognition model, not a conversational language model. It cannot be used for chat.`
+            );
+            return;
+        }
+
+        if (selectedModel.isExperimental) {
+            await appendAssistantMessage(
+                `"${selectedModel.name}" uses an experimental multi-prefill architecture which is not currently supported by the stable on-device engine.`
+            );
+            return;
+        }
+
+        if (selectedModel.isDraftModel) {
+            await appendAssistantMessage(
+                `"${selectedModel.name}" is a draft model designed for speculative decoding and is not intended for standalone conversational chat.`
+            );
+            return;
+        }
+
+        const isImageAttachment = !!attachment && SUPPORTED_IMAGE_TYPES.includes(attachment.type.toLowerCase());
+        const isAudioAttachment = !!attachment && SUPPORTED_AUDIO_TYPES.includes(attachment.type.toLowerCase());
+        const isDocumentAttachment = !!attachment && !isImageAttachment && !isAudioAttachment;
+        const modelSupportsVision = !!selectedModel.supportsVision;
+        const modelSupportsAudio = !!selectedModel.supportsAudio;
+
+        if (isImageAttachment && !modelSupportsVision) {
+            await appendAssistantMessage(
+                `"${selectedModel.name}" doesn't support image input. Please select a vision-capable model to process images, or send a text-only message.`
+            );
+            return;
+        }
+
+        if (isAudioAttachment && !modelSupportsAudio) {
+            await appendAssistantMessage(
+                `"${selectedModel.name}" doesn't support audio input. Please select an audio-capable model (e.g. Gemma 4) to process audio files, or send a text-only message.`
+            );
+            return;
+        }
+
+        if (currentStatus !== 'loaded') {
+            if (currentStatus === 'loading' || isAutoLoadingRef.current) {
+                await appendAssistantMessage(
+                    `"${selectedModel.name}" is still loading. Please wait a moment and send your message again.`
+                );
+                return;
+            }
+            if (currentStatus !== 'downloaded') {
+                await appendAssistantMessage(
+                    `"${selectedModel.name}" isn't downloaded yet. Open the model selector (top-right) to download and load it before chatting.`
+                );
+                setIsModelModalVisible(true);
+                return;
+            }
+
+            isAutoLoadingRef.current = true;
+            dispatch(startLoadingModel(selectedModel.id));
+            try {
+                const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
+                const result = await loadModel(
+                    modelPath,
+                    preferredBackend,
+                    selectedModel.supportedBackends,
+                    selectedModel.supportsVision,
+                    selectedModel.maxContextLength,
+                    selectedModel.supportsAudio,
+                    selectedModel.supportsFunctionCalling,
+                    inferencePrefs.contextCap
+                );
+                conversationMetaRef.current = null;
+                dispatch(
+                    setLoadedModel({
+                        modelId: selectedModel.id,
+                        backend: result.actualBackend,
+                    })
+                );
+            } catch (loadErr: any) {
+                console.error('[HomePage] Model load error:', loadErr);
+                dispatch(
+                    setModelLoadFailed({
+                        modelId: selectedModel.id,
+                        error: loadErr?.message || 'Failed to load model',
+                    })
+                );
+                await appendAssistantMessage(
+                    `Could not load ${selectedModel.name}: ${loadErr?.message || 'initialization failed'}. Try a different acceleration backend, or re-download the model from the selector.`
+                );
+                return;
+            } finally {
+                isAutoLoadingRef.current = false;
+            }
+        }
+
+        const turnController = new AbortController();
+        turnAbortControllerRef.current = turnController;
+        setChatToolActivity(undefined);
+        turnToolActivityRef.current = null;
+        dispatch(setIsGenerating(true));
+
+        const canUseTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
+        const promptPrefs: PromptPrefs = { responseTone: inferencePrefs.responseTone };
+        const trackToken = (chunk: string) => {
+            streamedTextRef.current += chunk;
+        };
+
+        try {
+            const now = new Date();
+            const timestamp = formatCurrentTimestamp(now);
+            const decision = await routeUserTurn({
+                query,
+                messages: priorMessages,
+                excludeMessageId: userMessage.id,
+                toolsEnabled: canUseTools,
+                hasImage: isImageAttachment,
+                hasAudio: isAudioAttachment,
+                hasDocument: isDocumentAttachment,
+                timestamp,
+                signal: turnController.signal,
+            });
+
+            if (turnController.signal.aborted) return;
+
+            if (decision.stage !== 'stage0') {
+                conversationMetaRef.current = null;
+            }
+
+            if (decision.route === 'clarify') {
+                await appendAssistantMessage(
+                    decision.clarifyPrompt || 'Could you share a more specific name, place, or detail?'
+                );
+                return;
+            }
+
+            let response = '';
+            let localToolActivity: ToolActivity | null = null;
+
+            if (decision.route === 'search' || decision.route === 'read' || decision.route === 'recall') {
+                conversationMetaRef.current = null;
+                const toolName =
+                    decision.route === 'search'
+                        ? 'web_search'
+                        : decision.route === 'read'
+                            ? 'web_read'
+                            : 'web_recall';
+                const toolArgs =
+                    decision.route === 'search'
+                        ? {
+                            query: decision.query,
+                            ...(decision.subject ? { subject: decision.subject } : {}),
+                        }
+                        : decision.route === 'read'
+                            ? { url: decision.url, question: query || 'summarize' }
+                            : { query: decision.query };
+                const runningActivity: ToolActivity = {
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    toolName,
+                    statusLabel:
+                        toolName === 'web_search'
+                            ? 'Searching related sites…'
+                            : toolName === 'web_read'
+                                ? 'Reading page…'
+                                : 'Checking saved sources…',
+                    mode: 'chat',
+                    state: 'running',
+                    sources: [],
+                };
+                localToolActivity = runningActivity;
+                turnToolActivityRef.current = runningActivity;
+                setChatToolActivity(runningActivity);
+
+                const registry = await initializeTools();
+                const toolResult = await registry.execute(toolName, toolArgs, {
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    signal: turnController.signal,
+                    maxResultBytes: 18000,
+                    turn: {},
+                    onProgress: ({ statusLabel, sources }) => {
+                        if (turnController.signal.aborted) return;
+                        localToolActivity = {
+                            ...(localToolActivity ?? runningActivity),
+                            ...(statusLabel ? { statusLabel } : {}),
+                            ...(sources ? { sources } : {}),
+                        };
+                        turnToolActivityRef.current = localToolActivity;
+                        setChatToolActivity(localToolActivity);
+                    },
+                });
+
+                const resultState: ToolActivity['state'] =
+                    toolResult.status === 'ok'
+                        ? 'complete'
+                        : toolResult.status === 'partial'
+                            ? 'partial'
+                            : toolResult.status === 'no_evidence'
+                                ? 'no_evidence'
+                                : 'failed';
+                localToolActivity = {
+                    ...runningActivity,
+                    state: resultState,
+                    ...(toolResult.userMessage ? { userMessage: toolResult.userMessage } : {}),
+                    sources: toolResult.sources ?? [],
+                };
+                turnToolActivityRef.current = localToolActivity;
+                setChatToolActivity(localToolActivity);
+
+                if (turnController.signal.aborted) return;
+
+                if (toolResult.status === 'unavailable' || toolResult.status === 'no_evidence') {
+                    const gapCopy = toolResult.userMessage
+                        ? `${toolResult.userMessage}. ${toolResult.content}`
+                        : toolResult.content;
+                    await appendAssistantMessage(gapCopy, undefined, localToolActivity);
+                    return;
+                }
+
+                const groundedNow = formatCurrentTimestamp();
+                const groundedSystem = buildSystemPrompt('chat_grounded', {
+                    timestamp: groundedNow,
+                    toolsEnabled: canUseTools,
+                    prefs: promptPrefs,
+                });
+                const seedHistory = extractLastTwoChats(priorMessages, userMessage.id).toSeedMessages();
+                await LLMService.configureConversation({
+                    systemInstruction: groundedSystem,
+                    seedHistory,
+                    enableThinking: useThinking,
+                    temperature: inferencePrefs.temperature,
+                    enableTools: false,
+                });
+
+                const usage = await LLMService.getContextUsage();
+                const seedTokens =
+                    estimateTokens(groundedSystem) +
+                    seedHistory.reduce((sum, item) => sum + estimateTokens(item.text), 0);
+                const effectiveMax = usage.isLoaded && usage.maxTokens > 0 ? usage.maxTokens : inferencePrefs.contextCap;
+                const remainingTokens = Math.max(
+                    0,
+                    effectiveMax - Math.max(usage.tokenCount, seedTokens) - RESPONSE_RESERVE_TOKENS
+                );
+                const maxEvidenceChars = Math.max(400, Math.floor(remainingTokens * 0.65 * 3.2));
+                const verifiedSources = formatVerifiedSourcesForPrompt(toolResult.content, maxEvidenceChars);
+                const groundedPrompt = `Verified Sources:\n${verifiedSources}\n\nUser Question: ${query || 'Summarize the verified sources.'}`;
+
+                const wasReset = await LLMService.ensureContextBudget(estimateTokens(groundedPrompt));
+                if (wasReset) {
+                    await LLMService.configureConversation({
+                        systemInstruction: groundedSystem,
+                        enableThinking: useThinking,
+                        temperature: inferencePrefs.temperature,
+                        enableTools: false,
+                    });
+                    await appendAssistantMessage(
+                        '_Context window was full — earlier messages are no longer visible to the model._',
+                        `${assistantMsgId}-ctx`
+                    );
+                }
+
+                response = await generate(groundedPrompt, trackToken);
+                if (toolResult.sources?.length && !response.includes('\n\nSources checked:')) {
+                    const footer = formatSourceFooter(JSON.stringify(toolResult.sources), response);
+                    if (footer) {
+                        response += footer;
+                    }
+                }
+            } else if ((decision.route === 'vision' || decision.route === 'audio') && attachment) {
+                conversationMetaRef.current = null;
+                const mmSystem = buildSystemPrompt(decision.route, {
+                    timestamp,
+                    toolsEnabled: canUseTools,
+                    prefs: promptPrefs,
+                });
+                const seedHistory = extractLastTwoChats(priorMessages, userMessage.id).toSeedMessages();
+                await LLMService.configureConversation({
+                    systemInstruction: mmSystem,
+                    seedHistory,
+                    enableThinking: useThinking,
+                    temperature: inferencePrefs.temperature,
+                    enableTools: false,
+                });
+
+                const mediaPath = attachment.uri.replace('file://', '');
+                const mediaPrompt = query || (decision.route === 'vision' ? 'Describe this image.' : 'Describe this audio.');
+                const mediaReserve = decision.route === 'vision' ? 512 : 256;
+                const wasReset = await LLMService.ensureContextBudget(estimateTokens(mediaPrompt) + mediaReserve);
+                if (wasReset) {
+                    await LLMService.configureConversation({
+                        systemInstruction: mmSystem,
+                        enableThinking: useThinking,
+                        temperature: inferencePrefs.temperature,
+                        enableTools: false,
+                    });
+                    await appendAssistantMessage(
+                        '_Context window was full — earlier messages are no longer visible to the model._',
+                        `${assistantMsgId}-ctx`
+                    );
+                }
+
+                response =
+                    decision.route === 'vision'
+                        ? await generateWithVision(mediaPrompt, mediaPath, trackToken)
+                        : await generateWithAudio(mediaPrompt, mediaPath, trackToken);
+            } else if (decision.route === 'doc_rag' && attachment) {
+                conversationMetaRef.current = null;
+                setIsProcessingDocument(true);
+                const unsubscribe = documentService.onProgress(() => { });
+
+                try {
+                    const filePath = attachment.uri.replace('file://', '');
+                    const docResult = await documentService.processDocument(filePath);
+                    unsubscribe();
+
+                    if (docResult.warnings && docResult.warnings.length > 0) {
+                        await appendAssistantMessage(
+                            `_Note: ${docResult.warnings.join(', ')}_`,
+                            `${assistantMsgId}-warn`
+                        );
+                    }
+
+                    const docSystem = buildSystemPrompt('doc_rag', {
+                        timestamp,
+                        toolsEnabled: canUseTools,
+                        prefs: promptPrefs,
+                    });
+                    const seedHistory = extractLastTwoChats(priorMessages, userMessage.id).toSeedMessages();
+                    await LLMService.configureConversation({
+                        systemInstruction: docSystem,
+                        seedHistory,
+                        enableThinking: useThinking,
+                        temperature: inferencePrefs.temperature,
+                        enableTools: false,
+                    });
+
+                    const usage = await LLMService.getContextUsage();
+                    const seedTokens =
+                        estimateTokens(docSystem) +
+                        seedHistory.reduce((sum, item) => sum + estimateTokens(item.text), 0);
+                    const effectiveMax = usage.isLoaded && usage.maxTokens > 0 ? usage.maxTokens : inferencePrefs.contextCap;
+                    const effectiveRemaining = Math.max(
+                        0,
+                        effectiveMax - Math.max(usage.tokenCount, seedTokens) - RESPONSE_RESERVE_TOKENS
+                    );
+                    const maxDocTokens = Math.max(
+                        0,
+                        Math.min(inferencePrefs.documentChunkSize, Math.floor(effectiveRemaining * 0.65))
+                    );
+                    const relevantContext = documentService.getRelevantContext(query, docResult.text, maxDocTokens);
+
+                    const finalPrompt = relevantContext
+                        ? `[Document Excerpts from ${attachment.name}]\n${relevantContext}\n\nUser Question: ${query || 'Summarize the document.'}`
+                        : `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${query || 'Summarize the document.'}`;
+
+                    const wasReset = await LLMService.ensureContextBudget(estimateTokens(finalPrompt));
+                    if (wasReset) {
+                        const canKeepHistory =
+                            seedTokens + estimateTokens(finalPrompt) <= effectiveMax - RESPONSE_RESERVE_TOKENS;
+                        await LLMService.configureConversation({
+                            systemInstruction: docSystem,
+                            ...(canKeepHistory ? { seedHistory } : {}),
+                            enableThinking: useThinking,
+                            temperature: inferencePrefs.temperature,
+                            enableTools: false,
+                        });
+                        await appendAssistantMessage(
+                            '_Context window was full — earlier messages are no longer visible to the model._',
+                            `${assistantMsgId}-ctx`
+                        );
+                    }
+
+                    response = await generate(finalPrompt, trackToken);
+                } catch (docErr: any) {
+                    unsubscribe();
+                    throw new Error(`Failed to process document: ${docErr.message}`);
+                } finally {
+                    setIsProcessingDocument(false);
+                }
+            } else {
+                const calendarDate = getLocalCalendarDateKey(now);
+                const meta = conversationMetaRef.current;
+                const isStale =
+                    !meta ||
+                    meta.route !== 'direct' ||
+                    meta.sessionId !== sessionId ||
+                    meta.calendarDate !== calendarDate ||
+                    Date.now() - meta.timestampMs > 15 * 60 * 1000 ||
+                    meta.toolsEnabled !== canUseTools ||
+                    meta.useThinking !== useThinking ||
+                    meta.temperature !== inferencePrefs.temperature ||
+                    meta.responseTone !== inferencePrefs.responseTone ||
+                    decision.stage !== 'stage0';
+
+                const directSystem = buildSystemPrompt('chat_direct', {
+                    timestamp,
+                    toolsEnabled: canUseTools,
+                    prefs: promptPrefs,
+                });
+
+                if (isStale) {
+                    await LLMService.rehydrateConversation(priorMessages, directSystem, {
+                        enableThinking: useThinking,
+                        temperature: inferencePrefs.temperature,
+                        enableTools: false,
+                        excludeMessageId: userMessage.id,
+                    });
+                    conversationMetaRef.current = {
+                        route: 'direct',
+                        timestampMs: now.getTime(),
+                        calendarDate,
+                        toolsEnabled: canUseTools,
+                        useThinking,
+                        temperature: inferencePrefs.temperature,
+                        responseTone: inferencePrefs.responseTone,
+                        sessionId,
+                    };
+                }
+
+                const wasReset = await LLMService.ensureContextBudget(estimateTokens(query));
+                if (wasReset) {
+                    await LLMService.rehydrateConversation(priorMessages, directSystem, {
+                        enableThinking: useThinking,
+                        temperature: inferencePrefs.temperature,
+                        enableTools: false,
+                        excludeMessageId: userMessage.id,
+                    });
+                    conversationMetaRef.current = {
+                        route: 'direct',
+                        timestampMs: now.getTime(),
+                        calendarDate,
+                        toolsEnabled: canUseTools,
+                        useThinking,
+                        temperature: inferencePrefs.temperature,
+                        responseTone: inferencePrefs.responseTone,
+                        sessionId,
+                    };
+                    await appendAssistantMessage(
+                        '_Context window was full — earlier messages are no longer visible to the model._',
+                        `${assistantMsgId}-ctx`
+                    );
+                }
+
+                response = await generate(query, trackToken);
+            }
+
+            const toolActivity = resolvePersistedToolActivity(
+                response,
+                localToolActivity ?? turnToolActivityRef.current
+            );
+            await appendAssistantMessage(response, undefined, toolActivity);
+        } catch (err: any) {
+            if (turnController.signal.aborted && !streamedTextRef.current) {
+                return;
+            }
+            console.error('[HomePage] Generation error:', err);
+            const lastTool = turnToolActivityRef.current;
+            await appendAssistantMessage(
+                streamedTextRef.current ||
+                err?.message ||
+                'Error: Could not generate a response on device. Please try again.',
+                undefined,
+                lastTool && lastTool.state !== 'idle' ? lastTool : undefined
+            );
+        } finally {
+            if (turnAbortControllerRef.current === turnController) {
+                turnAbortControllerRef.current = null;
+            }
+            setChatToolActivity(undefined);
+            dispatch(setIsGenerating(false));
+        }
+    }, [
+        selectedModel,
+        currentStatus,
+        dispatch,
+        modelStatuses,
+        loadModel,
+        preferredBackend,
+        inferencePrefs.contextCap,
+        inferencePrefs.responseTone,
+        inferencePrefs.temperature,
+        inferencePrefs.documentChunkSize,
+        toolsEnabled,
+        useThinking,
+        generate,
+        generateWithVision,
+        generateWithAudio,
+    ]);
+
     // Send Message / Generate Output
     const handleSend = useCallback(async () => {
         const query = inputText.trim();
@@ -908,6 +1543,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         setPendingAttachment(null);
         animateInputHeight(INPUT_HEIGHT_NORMAL);
         streamedTextRef.current = '';
+        setChatToolActivity(undefined);
         clearToolActivity('chat');
 
         // If editing a previous message, truncate from that point
@@ -918,6 +1554,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 if (idx >= 0) return prev.slice(0, idx);
                 return prev;
             });
+            conversationMetaRef.current = null;
             editingMessageIdRef.current = null;
         }
 
@@ -976,6 +1613,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
         }
 
+        const priorMessages = currentSession.messages.slice(0, -1);
         const appendAssistantMessage = async (
             msgText: string,
             customId?: string,
@@ -1002,204 +1640,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
         };
 
-        if (selectedModel.isEmbedding) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" is an embedding model used for feature extraction, not a conversational assistant. It does not support standard chat.`
-            );
-            return;
-        }
-
-        if (selectedModel.isASR || selectedModel.isOCR) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" is an Audio/Image recognition model, not a conversational language model. It cannot be used for chat.`
-            );
-            return;
-        }
-
-        if (selectedModel.isExperimental) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" uses an experimental multi-prefill architecture which is not currently supported by the stable on-device engine.`
-            );
-            return;
-        }
-
-        if (selectedModel.isDraftModel) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" is a draft model designed for speculative decoding and is not intended for standalone conversational chat.`
-            );
-            return;
-        }
-
-        // Check attachment type
-        const isImageAttachment = attachment && SUPPORTED_IMAGE_TYPES.includes(attachment.type.toLowerCase());
-        const isAudioAttachment = attachment && SUPPORTED_AUDIO_TYPES.includes(attachment.type.toLowerCase());
-        const modelSupportsVision = !!selectedModel.supportsVision;
-        const modelSupportsAudio = !!selectedModel.supportsAudio;
-
-        if (isImageAttachment && !modelSupportsVision) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" doesn't support image input. Please select a vision-capable model to process images, or send a text-only message.`
-            );
-            return;
-        }
-
-        if (isAudioAttachment && !modelSupportsAudio) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" doesn't support audio input. Please select an audio-capable model (e.g. Gemma 4) to process audio files, or send a text-only message.`
-            );
-            return;
-        }
-
-        // If the selected model isn't loaded, load it first — but only when it
-        // has actually been downloaded. Otherwise guide the user to the picker
-        // instead of trying (and failing) to initialize a missing file.
-        if (currentStatus !== 'loaded') {
-            if (currentStatus === 'loading' || isAutoLoadingRef.current) {
-                await appendAssistantMessage(
-                    `"${selectedModel.name}" is still loading. Please wait a moment and send your message again.`
-                );
-                return;
-            }
-            if (currentStatus !== 'downloaded') {
-                await appendAssistantMessage(
-                    `"${selectedModel.name}" isn't downloaded yet. Open the model selector (top-right) to download and load it before chatting.`
-                );
-                setIsModelModalVisible(true);
-                return;
-            }
-
-            isAutoLoadingRef.current = true;
-            dispatch(startLoadingModel(selectedModel.id));
-            try {
-                const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
-                const result = await loadModel(modelPath, preferredBackend, selectedModel.supportedBackends, selectedModel.supportsVision, selectedModel.maxContextLength, selectedModel.supportsAudio, selectedModel.supportsFunctionCalling);
-                dispatch(
-                    setLoadedModel({
-                        modelId: selectedModel.id,
-                        backend: result.actualBackend,
-                    })
-                );
-            } catch (loadErr: any) {
-                console.error('[HomePage] Model load error:', loadErr);
-                dispatch(
-                    setModelLoadFailed({
-                        modelId: selectedModel.id,
-                        error: loadErr?.message || 'Failed to load model',
-                    })
-                );
-                await appendAssistantMessage(
-                    `Could not load ${selectedModel.name}: ${loadErr?.message || 'initialization failed'}. Try a different acceleration backend, or re-download the model from the selector.`
-                );
-                return;
-            } finally {
-                isAutoLoadingRef.current = false;
-            }
-        }
-
-        try {
-            // Keep the conversation inside the model's context window.
-            const promptText = query || (attachment ? `[Image: ${attachment.name}]` : '');
-            const wasReset = await LLMService.ensureContextBudget(estimateTokens(promptText));
-            if (wasReset) {
-                await appendAssistantMessage(
-                    '_Context window was full — earlier messages are no longer visible to the model._',
-                    `${assistantMsgId}-ctx`
-                );
-            }
-
-            let response: string;
-
-            let queryForModel = query;
-            if (selectedModel.supportsThinking && !useThinking) {
-                queryForModel = `[System Instruction: Provide a direct response without any internal reasoning or <think> tags]\n\n${query}`;
-            }
-
-            const trackToken = (chunk: string) => {
-                streamedTextRef.current += chunk;
-            };
-
-            if (isImageAttachment && modelSupportsVision && attachment) {
-                // Vision path: send image + text together
-                const imagePath = attachment.uri.replace('file://', '');
-                response = await generateWithVision(queryForModel || 'Describe this image.', imagePath, trackToken);
-            } else if (isAudioAttachment && modelSupportsAudio && attachment) {
-                // Audio path: send audio + text together
-                const audioPath = attachment.uri.replace('file://', '');
-                response = await generateWithAudio(queryForModel || 'Describe this audio.', audioPath, trackToken);
-            } else if (attachment && !isImageAttachment && !isAudioAttachment) {
-                // Document processing path
-                setIsProcessingDocument(true);
-
-                const unsubscribe = documentService.onProgress(() => { });
-
-                try {
-                    const filePath = attachment.uri.replace('file://', '');
-                    const docResult = await documentService.processDocument(filePath);
-                    unsubscribe();
-
-                    if (docResult.warnings && docResult.warnings.length > 0) {
-                        await appendAssistantMessage(
-                            `_Note: ${docResult.warnings.join(', ')}_`,
-                            `${assistantMsgId}-warn`
-                        );
-                    }
-
-                    const maxTokens = 2000; // Leave room for response
-                    const relevantContext = documentService.getRelevantContext(query, docResult.text, maxTokens);
-
-                    let finalPrompt = queryForModel;
-                    if (relevantContext) {
-                        finalPrompt = `[Document Context from ${attachment.name}]\n${relevantContext}\n\nUser Question: ${queryForModel || 'Summarize the document.'}`;
-                    } else {
-                        finalPrompt = `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${queryForModel || 'Summarize the document.'}`;
-                    }
-
-                    response = await generate(finalPrompt, trackToken);
-                } catch (docErr: any) {
-                    unsubscribe();
-                    throw new Error(`Failed to process document: ${docErr.message}`);
-                } finally {
-                    setIsProcessingDocument(false);
-                }
-            } else {
-                // Text-only path (existing flow)
-                response = await generate(queryForModel, trackToken);
-            }
-
-            const toolActivity = resolvePersistedToolActivity(response, turnToolActivityRef.current);
-
-            await appendAssistantMessage(
-                response,
-                undefined,
-                toolActivity
-            );
-        } catch (err: any) {
-            console.error('[HomePage] Generation error:', err);
-            const lastTool = turnToolActivityRef.current;
-            await appendAssistantMessage(
-                streamedTextRef.current ||
-                err?.message ||
-                'Error: Could not generate a response on device. Please try again.',
-                undefined,
-                lastTool && lastTool.state !== 'idle' ? lastTool : undefined
-            );
-        }
+        await executeRoutedTurn({
+            userMessage,
+            priorMessages,
+            sessionId: currentSession.id,
+            assistantMsgId,
+            appendAssistantMessage,
+        });
     }, [
         inputText,
         pendingAttachment,
         isGenerating,
-        currentStatus,
-        modelStatuses,
-        selectedModel,
-        useThinking,
-        loadModel,
-        generate,
-        generateWithVision,
-        generateWithAudio,
-        dispatch,
-        preferredBackend,
-        currentBackendName,
         animateInputHeight,
+        selectedModel.name,
+        currentBackendName,
+        executeRoutedTurn,
     ]);
 
     // --- Message Action Handlers ---
@@ -1226,86 +1681,72 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         if (msgIndex < 0) return;
 
         // Find the preceding user message
-        let userMsg: ChatMessage | undefined;
+        let userMsgIndex = -1;
         for (let i = msgIndex - 1; i >= 0; i--) {
             if (messages[i].role === 'user') {
-                userMsg = messages[i];
+                userMsgIndex = i;
                 break;
             }
         }
-        if (!userMsg) return;
+        if (userMsgIndex < 0) return;
+        const userMsg = messages[userMsgIndex];
 
         // Remove this assistant message and everything after it
         const remainingMessages = messages.slice(0, msgIndex);
+        const priorMessages = remainingMessages.slice(0, userMsgIndex);
         setMessages(remainingMessages);
-
-        // Reset conversation on native engine so KV cache rewinds
-        if (currentStatus === 'loaded') {
-            await LLMService.resetConversation();
-        }
+        conversationMetaRef.current = null;
+        streamedTextRef.current = '';
+        setChatToolActivity(undefined);
+        clearToolActivity('chat');
 
         const regenerateSessionId = activeSessionIdRef.current;
-        // Re-generate using the original user query
         const newAssistantId = Date.now().toString();
-        streamedTextRef.current = '';
-        clearToolActivity('chat');
-        const trackToken = (chunk: string) => {
-            streamedTextRef.current += chunk;
-        };
-        try {
-            const response = await generate(userMsg.text, trackToken);
-            const toolActivity = resolvePersistedToolActivity(response, turnToolActivityRef.current);
-            if (!response.trim() && !toolActivity) {
+        let persistedSession: ChatSession | undefined;
+        if (regenerateSessionId) {
+            const all = await loadSessions();
+            persistedSession = all.find((s) => s.id === regenerateSessionId);
+            if (persistedSession) {
+                persistedSession.messages = [...remainingMessages];
+                persistedSession.updatedAt = Date.now();
+                await saveSession(persistedSession);
+            }
+        }
+
+        const appendAssistantMessage = async (
+            msgText: string,
+            customId?: string,
+            toolActivity?: ToolActivity
+        ) => {
+            if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
                 return;
             }
-            const newAssistantMsg: ChatMessage = {
-                id: newAssistantId,
+            const msg: ChatMessage = {
+                id: customId || newAssistantId,
                 role: 'assistant',
-                text: response,
+                text: msgText,
                 modelName: selectedModel.name,
                 backend: currentBackendName,
                 ...(toolActivity ? { toolActivity } : {}),
             };
             if (activeSessionIdRef.current === regenerateSessionId) {
-                setMessages((prev) => [...prev, newAssistantMsg]);
+                setMessages((prev) => [...prev, msg]);
             }
-            if (regenerateSessionId) {
-                const all = await loadSessions();
-                const session = all.find((s) => s.id === regenerateSessionId);
-                if (session) {
-                    session.messages = [...remainingMessages, newAssistantMsg];
-                    session.updatedAt = Date.now();
-                    await saveSession(session);
-                }
+            if (persistedSession) {
+                persistedSession.messages = [...persistedSession.messages, msg];
+                persistedSession.updatedAt = Date.now();
+                await saveSession(persistedSession);
             }
-        } catch (err: any) {
-            console.error('[HomePage] Regenerate error:', err);
-            const lastTool = turnToolActivityRef.current;
-            const errorMsg: ChatMessage = {
-                id: newAssistantId,
-                role: 'assistant',
-                text:
-                    streamedTextRef.current ||
-                    err?.message ||
-                    'Error: Could not regenerate the response. Please try again.',
-                modelName: selectedModel.name,
-                backend: currentBackendName,
-                ...(lastTool && lastTool.state !== 'idle' ? { toolActivity: lastTool } : {}),
-            };
-            if (activeSessionIdRef.current === regenerateSessionId) {
-                setMessages((prev) => [...prev, errorMsg]);
-            }
-            if (regenerateSessionId) {
-                const all = await loadSessions();
-                const session = all.find((s) => s.id === regenerateSessionId);
-                if (session) {
-                    session.messages = [...remainingMessages, errorMsg];
-                    session.updatedAt = Date.now();
-                    await saveSession(session);
-                }
-            }
-        }
-    }, [isGenerating, messages, currentStatus, generate, selectedModel.name, currentBackendName]);
+        };
+
+        await executeRoutedTurn({
+            userMessage: userMsg,
+            priorMessages,
+            sessionId: regenerateSessionId,
+            assistantMsgId: newAssistantId,
+            appendAssistantMessage,
+        });
+    }, [isGenerating, messages, selectedModel.name, currentBackendName, executeRoutedTurn]);
 
     const handleEditMessage = useCallback((msgId: string, text: string) => {
         // Store the message ID — truncation happens on Send
@@ -1482,7 +1923,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                                 Generating with {selectedModel.name}...
                                             </Text>
                                         </View>
-                                        <AgentToolActivity mode="chat" />
+                                        <AgentToolActivity mode="chat" activityOverride={chatToolActivity} />
                                         {selectedModel.supportsThinking && useThinking && !streamedText && (
                                             <Text style={[styles.thinkingHint, { color: colors.primary }]}>Thinking deeply...</Text>
                                         )}
@@ -1621,7 +2062,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                     ) : isGenerating ? (
                                         <Reanimated.View key="stop" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
                                             <Pressable
-                                                onPress={stopGeneration}
+                                                onPress={handleStopGeneration}
                                                 style={styles.iconButton}>
                                                 <StopIcon color="#FF453A" />
                                             </Pressable>
@@ -1695,7 +2136,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                         </Reanimated.View>
                                     </>
                                 )}
-                                {areToolsAvailable && selectedModel?.supportsFunctionCalling && (
+                                {areToolsAvailable && (selectedModel?.isInstruct || selectedModel?.supportsFunctionCalling) && (
                                     <>
                                         <Reanimated.View entering={ZoomIn.delay(50).duration(200)} exiting={ZoomOut.duration(150)}>
                                             <Pressable

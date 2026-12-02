@@ -98,7 +98,9 @@ class LLMModule(
     private data class LiveConversationSpec(
         val systemInstruction: String?,
         val initialMessages: List<LiveTurnMessage>,
-        val disableThinking: Boolean
+        val disableThinking: Boolean,
+        val temperature: Double = 0.7,
+        val enableTools: Boolean = true
     )
 
     private val executor: ExecutorService = Executors.newCachedThreadPool()
@@ -155,6 +157,7 @@ class LLMModule(
                         closeConversationSafely()
                         conversation = createConfiguredConversation(eng, null)
                         activeLiveConversationSpec = null
+                        isLiveSpecActive = false
                         conversationNeedsReset = false
                         promise.resolve(true)
                     } catch (error: Throwable) {
@@ -177,6 +180,7 @@ class LLMModule(
                 closeConversationSafely()
                 conversation = createConfiguredConversation(eng, null)
                 activeLiveConversationSpec = null
+                isLiveSpecActive = false
                 conversationNeedsReset = false
             }
             agentOwnerId = null
@@ -215,8 +219,8 @@ class LLMModule(
     private val isInitializing = AtomicBoolean(false)
     @Volatile private var conversationNeedsReset: Boolean = false
     private var conversationCatalog: AgentToolBridge.Catalog? = null
-    @Volatile private var toolsUnsupportedByEngine: Boolean = false
     @Volatile private var activeLiveConversationSpec: LiveConversationSpec? = null
+    @Volatile private var isLiveSpecActive: Boolean = false
 
     // Active Downloads tracker: modelId -> cancellation flag
     private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
@@ -255,17 +259,53 @@ class LLMModule(
         }
     }
 
+    private fun parseConversationSpec(
+        configJson: String,
+        defaultDisableThinking: Boolean = false,
+        defaultTemp: Double = 0.7,
+        defaultTools: Boolean = true
+    ): LiveConversationSpec {
+        val obj = if (configJson.isBlank()) JSONObject() else JSONObject(configJson)
+        val sys = obj.optString("systemInstruction", "").trim().takeIf { it.isNotEmpty() }
+        val disableThinking = if (obj.has("enableThinking")) {
+            !obj.optBoolean("enableThinking", !defaultDisableThinking)
+        } else {
+            defaultDisableThinking
+        }
+        val temperature = if (obj.has("temperature")) {
+            val rawTemp = obj.optDouble("temperature", defaultTemp)
+            if (rawTemp.isNaN()) defaultTemp else rawTemp.coerceIn(0.0, 2.0)
+        } else {
+            defaultTemp
+        }
+        val enableTools = if (obj.has("enableTools")) obj.optBoolean("enableTools", defaultTools) else defaultTools
+        val seedArr = obj.optJSONArray("seedHistory")
+        val seed = mutableListOf<LiveTurnMessage>()
+        if (seedArr != null) {
+            for (i in 0 until seedArr.length()) {
+                val item = seedArr.optJSONObject(i) ?: continue
+                val role = item.optString("role", "user").ifBlank { "user" }
+                val text = item.optString("text", "").trim()
+                if (text.isNotEmpty()) seed.add(LiveTurnMessage(role, text))
+            }
+        }
+        return LiveConversationSpec(
+            systemInstruction = sys,
+            initialMessages = seed,
+            disableThinking = disableThinking,
+            temperature = temperature,
+            enableTools = enableTools
+        )
+    }
+
     private fun createConfiguredConversation(
         eng: Engine,
         spec: LiveConversationSpec?,
-        catalog: AgentToolBridge.Catalog? = if (agentOwnerId == null && !toolsUnsupportedByEngine) AgentToolBridge.catalog() else null
+        catalog: AgentToolBridge.Catalog? = if (agentOwnerId == null && spec?.enableTools != false) AgentToolBridge.catalog() else null
     ): Conversation {
-        val effectiveCatalog = if (toolsUnsupportedByEngine) null else catalog
+        val effectiveCatalog = if (spec?.enableTools == false) null else catalog
         val providers = effectiveCatalog?.providers().orEmpty()
         val toolInstruction = effectiveCatalog?.instructions.orEmpty()
-        if (spec == null && providers.isEmpty()) {
-            return eng.createConversation().also { conversationCatalog = catalog }
-        }
         val extraSystem = (spec?.initialMessages ?: emptyList())
             .filter { it.role.equals("system", ignoreCase = true) }
             .mapNotNull { it.text.trim().takeIf { s -> s.isNotEmpty() } }
@@ -278,7 +318,8 @@ class LLMModule(
                 else -> Message.user(cleanText)
             }
         }
-        val sampler = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
+        val temp = (spec?.temperature ?: 0.7).coerceIn(0.0, 2.0)
+        val sampler = SamplerConfig(topK = 40, topP = 0.95, temperature = temp)
         fun buildConfig(includeTools: Boolean, includeThinking: Boolean): ConversationConfig {
             val combinedSystem = listOfNotNull(
                 spec?.systemInstruction?.trim()?.takeIf { it.isNotEmpty() },
@@ -311,7 +352,6 @@ class LLMModule(
                 } catch (toolErr: Throwable) {
                     if (providers.isNotEmpty()) {
                         Log.w(TAG, "createConversation with tools failed, falling back without tools: ${toolErr.message}")
-                        toolsUnsupportedByEngine = true
                         eng.createConversation(buildConfig(includeTools = false, includeThinking = false))
                     } else {
                         throw toolErr
@@ -319,12 +359,14 @@ class LLMModule(
                 }
             } else if (providers.isNotEmpty()) {
                 Log.w(TAG, "createConversation with tools failed, falling back without tools: ${t.message}")
-                toolsUnsupportedByEngine = true
                 eng.createConversation(buildConfig(includeTools = false, includeThinking = false))
+            } else if (spec == null) {
+                Log.w(TAG, "createConversation with default ConversationConfig failed, falling back to bare conversation: ${t.message}")
+                eng.createConversation()
             } else {
                 throw t
             }
-        }.also { conversationCatalog = catalog }
+        }.also { conversationCatalog = effectiveCatalog }
     }
 
     /**
@@ -363,10 +405,12 @@ class LLMModule(
 
         if (clearSpecToDefault) {
             activeLiveConversationSpec = null
+            isLiveSpecActive = false
         }
 
         val eng = engine
-        val catalog = if (agentOwnerId == null) AgentToolBridge.catalog() else null
+        val effectiveNextSpec = if (clearSpecToDefault) null else (overrideSpec ?: activeLiveConversationSpec)
+        val catalog = if (agentOwnerId == null && effectiveNextSpec?.enableTools != false) AgentToolBridge.catalog() else null
         val shouldRecreate =
             eng != null &&
                 eng.isInitialized() &&
@@ -375,9 +419,8 @@ class LLMModule(
                     clearSpecToDefault || catalog != conversationCatalog)
 
         if (shouldRecreate && eng != null) {
-            val specToApply = if (clearSpecToDefault) null else (overrideSpec ?: activeLiveConversationSpec)
             closeConversationSafely()
-            conversation = createConfiguredConversation(eng, specToApply, catalog)
+            conversation = createConfiguredConversation(eng, effectiveNextSpec, catalog)
             if (overrideSpec != null) {
                 activeLiveConversationSpec = overrideSpec
             }
@@ -457,8 +500,8 @@ class LLMModule(
         activeIsAudio = false
         audioFallbackExhausted = false
         conversationNeedsReset = false
-        toolsUnsupportedByEngine = false
         activeLiveConversationSpec = null
+        isLiveSpecActive = false
         currentSession = null
         val after = Debug.getNativeHeapAllocatedSize()
         Log.i(TAG, "Engine released. Native heap: ${before / 1048576} MB -> ${after / 1048576} MB")
@@ -1111,12 +1154,14 @@ class LLMModule(
 
                     awaitSessionAndRecreateLocked(
                         targetSession = if (previous !== session) previous else null,
-                        clearSpecToDefault = activeLiveConversationSpec != null
+                        clearSpecToDefault = isLiveSpecActive
                     )
 
                     if (needsVisionRestore && requestedIsVision && !activeIsVision && currentModelPath != null) {
                         val file = File(currentModelPath!!)
                         if (file.exists() && file.length() > 0L) {
+                            val savedSpec = activeLiveConversationSpec
+                            val savedIsLive = isLiveSpecActive
                             releaseEngineResources()
                             initializeEngineWithFallbacksLocked(
                                 file = file,
@@ -1124,8 +1169,9 @@ class LLMModule(
                                 wantVision = true,
                                 wantAudio = requestedIsAudio,
                                 effectiveMaxTokens = activeMaxTokens,
-                                convSpec = null
+                                convSpec = savedSpec
                             )
+                            isLiveSpecActive = savedIsLive
                         }
                     }
 
@@ -1349,6 +1395,7 @@ class LLMModule(
                         targetSession = currentSession,
                         clearSpecToDefault = true
                     )
+                    isLiveSpecActive = false
                     currentSession = null
                     promise.resolve(true)
                 }
@@ -1357,6 +1404,166 @@ class LLMModule(
                 promise.reject("ERR_RESET", e.message, e)
             }
         }
+    }
+
+    override fun configureConversation(configJson: String, ownerId: String, promise: Promise) {
+        coroutineScope.launch(actorDispatcher) {
+            try {
+                lifecycleMutex.withLock {
+                    requireModelOwner(ownerId)
+                    check(!isInitializing.get()) { "A model is currently being loaded. Please wait." }
+                    val eng = engine
+                    if (eng == null || !eng.isInitialized() || !isLoaded) {
+                        promise.reject("ERR_NOT_LOADED", "No model is loaded.")
+                        return@withLock
+                    }
+                    val spec = parseConversationSpec(configJson)
+                    isLiveSpecActive = false
+                    awaitSessionAndRecreateLocked(
+                        targetSession = currentSession,
+                        overrideSpec = spec,
+                        clearSpecToDefault = false
+                    )
+                    currentSession = null
+                    activeLiveConversationSpec = spec
+                    conversationNeedsReset = false
+                    promise.resolve(true)
+                }
+            } catch (e: Throwable) {
+                Log.e(TAG, "configureConversation failed: ${e.message}", e)
+                promise.reject("ERR_CONFIGURE_CONVERSATION", e.message, e)
+            }
+        }
+    }
+
+    override fun runStatelessTurn(
+        prompt: String,
+        configJson: String,
+        requestId: String,
+        ownerId: String,
+        promise: Promise
+    ) {
+        try {
+            requireModelOwner(ownerId)
+            check(ownerId.isEmpty() || AgentForegroundService.canAct(reactApplicationContext, ownerId)) {
+                "Agent task is paused or stopped"
+            }
+        } catch (error: Exception) {
+            promise.reject("ERR_MODEL_OWNER", error.message, error)
+            return
+        }
+        if (engine == null || !isLoaded) {
+            promise.reject("ERR_NOT_LOADED", "No LiteRT-LM model is currently loaded in memory.")
+            return
+        }
+        if (isInitializing.get()) {
+            promise.reject("ERR_BUSY", "A model is currently being loaded. Please wait.")
+            return
+        }
+        if (isGenerationBusy()) {
+            promise.reject("ERR_ALREADY_GENERATING", "Model is already generating a response.")
+            return
+        }
+
+        val settled = AtomicBoolean(false)
+        val previous = currentSession
+        val session = GenerationSession(isLiveTurn = false, requestId = requestId, ownerId = ownerId)
+        currentSession = session
+
+        val job = coroutineScope.launch(actorDispatcher, start = CoroutineStart.LAZY) {
+            var ephemeralConv: Conversation? = null
+            try {
+                lifecycleMutex.withLock {
+                    requireModelOwner(ownerId)
+                    check(ownerId.isEmpty() || AgentForegroundService.canAct(reactApplicationContext, ownerId)) {
+                        "Agent task is paused or stopped"
+                    }
+                    val eng = engine
+                    if (eng == null || !eng.isInitialized() || !isLoaded) {
+                        if (settled.compareAndSet(false, true)) {
+                            promise.reject("ERR_NOT_LOADED", "No model is loaded.")
+                        }
+                        return@withLock
+                    }
+                    if (session.stop.get()) {
+                        session.pendingStart.set(false)
+                        if (settled.compareAndSet(false, true)) {
+                            promise.reject("ERR_CANCELLED", "Request cancelled")
+                        }
+                        return@withLock
+                    }
+
+                    awaitSessionAndRecreateLocked(
+                        targetSession = if (previous !== session) previous else null,
+                        clearSpecToDefault = isLiveSpecActive
+                    )
+                    isLiveSpecActive = false
+                    activeLiveConversationSpec = null
+
+                    val spec = parseConversationSpec(
+                        configJson = configJson,
+                        defaultDisableThinking = true,
+                        defaultTemp = 0.0,
+                        defaultTools = false
+                    ).copy(enableTools = false)
+
+                    closeConversationSafely()
+                    ephemeralConv = createConfiguredConversation(eng, spec, catalog = null)
+                    conversation = ephemeralConv
+                    session.pendingStart.set(false)
+
+                    val responseBuf = StringBuilder()
+                    val activeConv = ephemeralConv!!
+                    activeConv.sendMessageAsync(Message.user(Contents.of(Content.Text(prompt)))).collect { part ->
+                        if (session.stop.get()) return@collect
+                        val chunk = part.toString()
+                        if (chunk.isNotEmpty()) {
+                            responseBuf.append(chunk)
+                            if (responseBuf.length >= 1500) {
+                                cancelProcessSafely(activeConv)
+                            }
+                        }
+                    }
+
+                    if (session.stop.get()) {
+                        if (settled.compareAndSet(false, true)) {
+                            promise.reject("ERR_CANCELLED", "Request cancelled")
+                        }
+                    } else if (settled.compareAndSet(false, true)) {
+                        promise.resolve(responseBuf.toString())
+                    }
+                }
+            } catch (e: CancellationException) {
+                if (settled.compareAndSet(false, true)) {
+                    promise.reject("ERR_CANCELLED", "Request cancelled")
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "runStatelessTurn failed: ${t.message}", t)
+                if (settled.compareAndSet(false, true)) {
+                    promise.reject("ERR_STATELESS_TURN", t.message ?: "Stateless turn failed", t)
+                }
+            } finally {
+                session.pendingStart.set(false)
+                withContext(NonCancellable) {
+                    closeConversationSafely()
+                    ephemeralConv = null
+                    val eng = engine
+                    if (isLoaded && eng != null && eng.isInitialized()) {
+                        runCatching {
+                            conversation = createConfiguredConversation(eng, null, catalog = null)
+                            activeLiveConversationSpec = null
+                            isLiveSpecActive = false
+                            conversationNeedsReset = false
+                        }
+                    }
+                    if (currentSession === session) {
+                        currentSession = null
+                    }
+                }
+            }
+        }
+        session.job = job
+        job.start()
     }
 
     /**
@@ -1457,6 +1664,7 @@ class LLMModule(
                         effectiveMaxTokens = savedMaxTokens,
                         convSpec = spec
                     )
+                    isLiveSpecActive = true
                     return@withLock LivePrepareResult(
                         ready = true,
                         hasAudioBackend = activeIsAudio,
@@ -1469,6 +1677,7 @@ class LLMModule(
             closeConversationSafely()
             conversation = createConfiguredConversation(eng, spec)
             activeLiveConversationSpec = spec
+            isLiveSpecActive = true
             conversationNeedsReset = false
             LivePrepareResult(
                 ready = true,
@@ -1526,6 +1735,7 @@ class LLMModule(
                     targetSession = currentSession,
                     overrideSpec = spec
                 )
+                isLiveSpecActive = true
                 currentSession = null
                 true
             }
@@ -1716,36 +1926,34 @@ class LLMModule(
                 if (limitNoticeSent || available <= 128) {
                     if (session.text.isEmpty() && sources.isEmpty()) {
                         throw IllegalStateException(
-                            if (lowBudget) "Not enough model context for sources. Start a new conversation."
-                            else "Online tool limit reached. Please narrow the request."
+                            if (lowBudget) "ERR_LOW_CONTEXT_BUDGET"
+                            else "ERR_TOOL_LIMIT_REACHED"
                         )
                     }
                     break
                 }
                 limitNoticeSent = true
-                val limitMsg = if (lowBudget) {
-                    "Not enough context remains for more sources. Answer briefly from already retrieved evidence or advise starting a new conversation."
-                } else {
-                    "Tool limit reached. Do not call more tools; answer using only the evidence already retrieved."
-                }
+                val limitPayload = JSONObject()
+                    .put("status", "limit_reached")
+                    .put("reason", if (lowBudget) "low_budget" else "tool_limit")
                 val limitResponses = requested.map { call ->
-                    Content.ToolResponse(call.name, AgentToolBridge.responseValue(JSONObject(AgentToolBridge.unavailable(limitMsg))))
+                    Content.ToolResponse(call.name, AgentToolBridge.responseValue(limitPayload))
                 }
                 message = Message.tool(Contents.of(limitResponses))
                 continue
             }
             val responses = requested.map { call ->
                 calls++
-                val json = if (session.ownerId.isNotEmpty()) AgentToolBridge.unavailable("Tools are unavailable in an accessibility task")
+                val json = if (session.ownerId.isNotEmpty()) AgentToolBridge.unavailable("ERR_TOOLS_UNAVAILABLE_IN_AGENT")
                     else AgentToolBridge.request(reactContext, session.requestId, call.name, JSONObject(call.arguments).toString(), budget, mode) {
                         !session.stop.get() && currentSession === session
                     }
                 val result = JSONObject(json)
                 val refs = result.optJSONArray("sources")
-                if (refs != null) for (index in 0 until minOf(5, refs.length())) {
+                if (refs != null) for (index in 0 until minOf(25, refs.length())) {
                     val source = refs.optJSONObject(index) ?: continue
                     val url = source.optString("url")
-                    if (url.startsWith("https://") && url.length <= 2048 && sources.size < 5) sources[url] = source
+                    if (url.startsWith("https://") && url.length <= 2048 && sources.size < 25) sources[url] = source
                 }
                 if (!session.stop.get() && sources.isNotEmpty()) onEvidence(JSONArray(sources.values).toString())
                 // Tool responses are data in the model's dedicated tool role, never system instructions.

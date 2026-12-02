@@ -1,5 +1,8 @@
 package com.ashish.technologies.aotg.turbo_modules.agenttools
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 import java.net.InetAddress
@@ -29,12 +32,47 @@ class PublicWebClientTest {
             client.prepare("cancel-before-fetch")
             assertTrue(runCatching { client.prepare("cancel-before-fetch") }.isFailure)
             client.cancel("cancel-before-fetch")
-            val result = runCatching { client.fetch("cancel-before-fetch", "https://example.com") }
+            val result = runCatching {
+                runBlocking { client.fetch("cancel-before-fetch", "https://example.com") }
+            }
             assertTrue(result.exceptionOrNull()?.message?.contains("cancelled") == true)
+            assertEquals(0, client.activeRegisteredCount())
             assertTrue(runCatching { client.prepare("cancel-before-fetch") }.isSuccess)
         } finally {
             client.close()
         }
+    }
+
+    @Test fun handlesOver64ConcurrentBatchCancellationsWithoutRegisteredLeaks() = runBlocking {
+        val client = PublicWebClient()
+        try {
+            val jobs = (0 until 85).map { idx ->
+                val id = "batch-1:$idx"
+                client.prepare(id)
+                client.cancel(id)
+                async {
+                    runCatching { client.fetch(id, "https://example.com/item-$idx") }
+                }
+            }
+            val outcomes = jobs.awaitAll()
+            assertEquals(85, outcomes.size)
+            assertTrue(outcomes.all { it.isFailure && it.exceptionOrNull()?.message?.contains("cancelled") == true })
+            assertEquals(0, client.activeRegisteredCount())
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test fun truncatesOversizedHtmlAtTagBoundaryWithoutThrowing() {
+        val repeated = "<p>item</p>".repeat(125_000)
+        val raw = "<html><body>$repeated</body></html>"
+        val (safeHtml, wasTruncated) = PublicWebClient.truncateHtmlAtTagBoundary(raw)
+        assertTrue(wasTruncated)
+        assertTrue(safeHtml.endsWith(">"))
+        assertTrue(safeHtml.count { it == '<' } <= PublicWebClient.MAX_TAG_COUNT)
+        val parsed = org.jsoup.Jsoup.parse(safeHtml, "https://example.org/huge")
+        val extracted = PublicWebClient.extractHtmlData(parsed, "example.org")
+        assertTrue(extracted.text.contains("item"))
     }
 
     @Test fun overlappingDomTextCannotExpandWithoutBound() {
@@ -75,10 +113,57 @@ class PublicWebClientTest {
         assertFalse(text.contains("Sign In"))
         assertEquals(1, payload.links.size)
         assertEquals("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmausam.imd.gov.in%2F", payload.links[0].url)
-        assertEquals("Official forecast for India", payload.links[0].snippet)
+        assertEquals("IMD Weather", payload.links[0].title)
+        assertEquals(listOf("url", "title"), payload.links[0].javaClass.declaredFields.map { it.name })
     }
 
-    @Test fun extractsMobileBingH3AndFallbackSearchLinks() {
+    @Test fun extractsDdgHiddenPaginationFormsWithoutPreviousLinks() {
+        val ddgHtml = """
+            <html>
+              <body>
+                <form id="search_form" action="/html/" method="post">
+                  <input type="text" name="q" value="ai benchmarks 2026" />
+                </form>
+                <div class="nav-link">
+                  <form action="/html/" method="post">
+                    <input type="submit" value="Previous" />
+                    <input type="hidden" name="q" value="ai benchmarks 2026" />
+                    <input type="hidden" name="s" value="0" />
+                    <input type="hidden" name="dc" value="-25" />
+                  </form>
+                  <form action="/html/" method="post">
+                    <input type="submit" value="Next" />
+                    <input type="hidden" name="q" value="ai benchmarks 2026" />
+                    <input type="hidden" name="s" value="30" />
+                    <input type="hidden" name="nextParams" value="" />
+                    <input type="hidden" name="v" value="l" />
+                    <input type="hidden" name="o" value="json" />
+                    <input type="hidden" name="dc" value="26" />
+                    <input type="hidden" name="api" value="d.js" />
+                    <input type="hidden" name="vqd" value="4-987654321" />
+                    <input type="hidden" name="kl" value="wt-wt" />
+                  </form>
+                </div>
+                <main>
+                  <a class="result__a" href="https://example.org/benchmarks">2026 AI Benchmarks</a>
+                </main>
+              </body>
+            </html>
+        """.trimIndent()
+        val payload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(ddgHtml, "https://html.duckduckgo.com/html/"),
+            "html.duckduckgo.com"
+        )
+        assertEquals(1, payload.nextForms.size)
+        assertEquals("30", payload.nextForms[0]["s"])
+        assertEquals("26", payload.nextForms[0]["dc"])
+        assertEquals("4-987654321", payload.nextForms[0]["vqd"])
+        assertEquals("d.js", payload.nextForms[0]["api"])
+        assertEquals("ai benchmarks 2026", payload.nextForms[0]["q"])
+        assertFalse(payload.nextForms[0].containsKey(""))
+    }
+
+    @Test fun extractsMobileBingMojeekAndBraveLinksWithoutSnippets() {
         val mobileHtml = """
             <html>
               <body>
@@ -97,7 +182,33 @@ class PublicWebClientTest {
         )
         assertEquals(1, mobilePayload.links.size)
         assertEquals("https://en.wikipedia.org/wiki/Prime_Minister_of_India", mobilePayload.links[0].url)
-        assertEquals("Head of government of the Republic of India", mobilePayload.links[0].snippet)
+        assertEquals("Prime Minister of India - Wikipedia", mobilePayload.links[0].title)
+
+        val mojeekHtml = """
+            <html><body><main>
+              <ul class="results-standard">
+                <li><a class="ob" href="https://docs.example.org/guide">Official Guide</a><p class="s">Ignored snippet</p></li>
+              </ul>
+            </main></body></html>
+        """.trimIndent()
+        val mojeekPayload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(mojeekHtml, "https://www.mojeek.com/search?q=guide"),
+            "www.mojeek.com"
+        )
+        assertEquals(1, mojeekPayload.links.size)
+        assertEquals("https://docs.example.org/guide", mojeekPayload.links[0].url)
+
+        val braveHtml = """
+            <html><body><main><div id="results">
+              <div class="snippet"><a class="result-header" href="https://news.example.org/story">Brave Story</a></div>
+            </div></main></body></html>
+        """.trimIndent()
+        val bravePayload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(braveHtml, "https://search.brave.com/search?q=story"),
+            "search.brave.com"
+        )
+        assertEquals(1, bravePayload.links.size)
+        assertEquals("https://news.example.org/story", bravePayload.links[0].url)
 
         val fallbackHtml = """
             <html>

@@ -4,6 +4,7 @@ import { ToolRegistry } from '../../../agentCore/registry';
 
 jest.mock('../../../native/turbo_modules/AgentTools/NativeAgentTools', () => ({
   fetchPage: jest.fn(),
+  fetchBatch: jest.fn(),
   renderPage: jest.fn(),
   cancelFetch: jest.fn(async () => true),
   searchSources: jest.fn(async () => '[]'),
@@ -17,8 +18,23 @@ const context = () => ({ requestId: 'request', generationId: 'turn', signal: new
 let registry: ToolRegistry;
 beforeEach(() => {
   jest.clearAllMocks();
+  require('../searchDiscovery').resetSearchEngineBreakers();
   registry = new ToolRegistry(); registry.register(webPlugin);
   native.fetchPage.mockResolvedValue(JSON.stringify(page));
+  (native.fetchBatch as jest.Mock).mockImplementation(async (_batchId: string, requestsJson: string) => {
+    const items = JSON.parse(requestsJson) as Array<{ id?: string; url: string }>;
+    const settled = await Promise.allSettled(
+      items.map((item, idx) => native.fetchPage(item.id ?? `${_batchId}:${idx}`, item.url))
+    );
+    return JSON.stringify(
+      settled.map((res, idx) => {
+        if (res.status === 'fulfilled') return JSON.parse(res.value);
+        const msg = res.reason instanceof Error ? res.reason.message : String(res.reason ?? 'ERR_FETCH_FAILED');
+        const m = msg.match(/Source unavailable \((\d{3})\)/);
+        return { url: items[idx].url, error: msg, ...(m ? { httpStatus: Number(m[1]) } : {}) };
+      })
+    );
+  });
   native.renderPage.mockResolvedValue(JSON.stringify(page));
 });
 
@@ -41,15 +57,16 @@ it('keeps direct browsing available when search results are unavailable', async 
   await expect(registry.execute('web_read', { url: page.url }, context())).resolves.toMatchObject({ status: 'ok' });
 });
 
-it('returns discovery URLs without treating search snippets as verified evidence', async () => {
+it('never leaks search snippets or unscraped results when target websites lack verified text', async () => {
   native.fetchPage.mockImplementation(async (_, url) => JSON.stringify({ ...page, url, links: [
     { url: 'https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fnews', title: 'Delhi News' },
     { url: 'file:///secret', title: 'Unsafe' },
   ], text: 'Unverified snippet' }));
+  native.renderPage.mockResolvedValue(JSON.stringify({ ...page, text: 'Unverified snippet' }));
   const result = await registry.execute('web_search', { query: 'news & weather', subject: 'Delhi' }, context());
   expect(native.fetchPage.mock.calls[0][1]).toContain('html.duckduckgo.com/html/');
   expect(native.fetchPage.mock.calls[0][1]).toContain('q=Delhi%20news%20%26%20weather');
-  expect(result.content).toContain(page.url);
+  expect(result.status).toBe('no_evidence');
   expect(result.content).not.toContain('Unverified snippet');
   expect(result.sources).toBeUndefined();
 });
@@ -120,18 +137,30 @@ it('escalates blocked or JS-gated pages to Chromium renderPage and supports Bing
 
   // Base64url("https://mausam.imd.gov.in/weather")
   const bingClick = 'https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly9tYXVzYW0uaW1kLmdvdi5pbi93ZWF0aGVy';
-  native.fetchPage
-    .mockRejectedValueOnce(new Error('Source unavailable (202)'))
-    .mockResolvedValueOnce(JSON.stringify({
-      ...page,
-      url: 'https://www.bing.com/search?q=india+weather',
-      links: [{ url: bingClick, title: 'IMD Weather', snippet: 'Official India forecast' }],
-    }))
-    .mockRejectedValueOnce(new Error('Page unavailable'));
+  native.fetchPage.mockImplementation(async (_id, url) => {
+    if (url.includes('duckduckgo.com')) throw new Error('Source unavailable (202)');
+    if (url.includes('bing.com/search')) {
+      return JSON.stringify({
+        ...page,
+        url,
+        links: [{ url: bingClick, title: 'IMD Weather', snippet: 'Official India forecast' }],
+      });
+    }
+    if (url === 'https://mausam.imd.gov.in/weather') {
+      return JSON.stringify({
+        ...page,
+        url,
+        title: 'IMD Weather',
+        text: 'India Meteorological Department reports sunny weather with 29 degrees across Delhi and Mumbai today.',
+      });
+    }
+    throw new Error('Source unavailable (404)');
+  });
   const searchRes = await registry.execute('web_search', { query: 'india weather' }, context());
   expect(searchRes.status).toBe('ok');
   expect(searchRes.content).toContain('https://mausam.imd.gov.in/weather');
-  expect(searchRes.content).toContain('Official India forecast');
+  expect(searchRes.content).toContain('India Meteorological Department');
+  expect(searchRes.content).not.toContain('Official India forecast');
 });
 
 it('escalates blocked search queries to renderPage, accepts m.bing.com redirects, and ignores currently filler', async () => {
@@ -370,4 +399,62 @@ it('prioritizes distinct websites during web_search and binds the user question 
   expect(urls).toContain(siteA1);
   expect(urls).toContain(siteB);
   expect(res.content).toContain('December 18, 2026');
+});
+
+it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and emits live progress', async () => {
+  const visitedSiteUrls = new Set<string>();
+  const progressLabels: string[] = [];
+
+  (native.fetchBatch as jest.Mock).mockImplementation(async (_batchId: string, requestsJson: string) => {
+    const items = JSON.parse(requestsJson) as Array<{ id?: string; url: string }>;
+    const out = items.map(item => {
+      if (item.url.includes('html.duckduckgo.com')) {
+        return {
+          ...page,
+          url: 'https://html.duckduckgo.com/html/',
+          links: Array.from({ length: 40 }, (_, i) => ({
+            url: `https://seed${i}.example.org/ai-bench-2026`,
+            title: `2026 AI Benchmarks Seed ${i}`,
+          })),
+        };
+      }
+      if (item.url.includes('bing.com/search') || item.url.includes('lite.duckduckgo.com') || item.url.includes('mojeek.com')) {
+        return { ...page, url: item.url, links: [] };
+      }
+      visitedSiteUrls.add(item.url);
+      const isSeed0 = item.url === 'https://seed0.example.org/ai-bench-2026';
+      return {
+        ...page,
+        url: item.url,
+        title: `Benchmark Report ${visitedSiteUrls.size}`,
+        text: `Published: 2026-12-01\n\nVerified 2026 AI benchmarks report from ${item.url} showing latency and accuracy metric #${visitedSiteUrls.size}.`,
+        links: isSeed0
+          ? Array.from({ length: 70 }, (_, j) => ({
+              url: `https://outbound${j}.example.net/ai-bench-2026`,
+              title: `2026 AI Benchmarks Outbound ${j}`,
+            }))
+          : [],
+      };
+    });
+    return JSON.stringify(out);
+  });
+
+  const res = await registry.execute(
+    'web_search',
+    { query: '2026 AI benchmarks' },
+    {
+      ...context(),
+      maxResultBytes: 18000,
+      onProgress: update => {
+        if (update.statusLabel) progressLabels.push(update.statusLabel);
+      },
+    }
+  );
+
+  expect(res.status).toBe('ok');
+  expect(visitedSiteUrls.size).toBe(100);
+  const parsed = JSON.parse(res.content) as { visitedCount?: number; pages?: Array<{ url: string; text: string }> };
+  expect(parsed.visitedCount).toBe(100);
+  expect(res.sources).toHaveLength(25);
+  expect(progressLabels.some(label => /Scraped 100\/100 sites/.test(label))).toBe(true);
 });

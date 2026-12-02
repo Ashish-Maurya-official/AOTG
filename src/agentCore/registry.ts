@@ -41,7 +41,14 @@ export function utf8Length(text: string): number {
 }
 
 export function packToolResult(result: ToolResult, maxBytes: number): ToolResult {
-  const packed: ToolResult = { status: result.status, content: '', sources: result.sources?.slice(0, 5) };
+  const sources = result.sources?.slice(0, 25);
+  const packed: ToolResult = { status: result.status, content: '', sources };
+  if (packed.sources?.length) {
+    const contentReserve = result.content ? Math.min(256, Math.floor(maxBytes * 0.25)) : 0;
+    while (packed.sources.length > 1 && utf8Length(JSON.stringify(packed)) > maxBytes - contentReserve) {
+      packed.sources.pop();
+    }
+  }
   if (utf8Length(JSON.stringify(packed)) > maxBytes) return { status: 'unavailable', content: 'Insufficient context for source metadata.' };
   const points = Array.from(result.content.slice(0, 32000));
   let low = 0;

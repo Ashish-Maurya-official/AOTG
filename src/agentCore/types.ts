@@ -37,6 +37,11 @@ export interface ToolResult {
   sources?: EvidenceSource[];
 }
 
+export interface ToolProgressUpdate {
+  statusLabel?: string;
+  sources?: EvidenceSource[];
+}
+
 export interface ToolContext {
   /** Shared identity for calls in one model turn. Standalone calls are isolated. */
   turn?: object;
@@ -44,6 +49,7 @@ export interface ToolContext {
   generationId: string;
   signal: AbortSignal;
   maxResultBytes: number;
+  onProgress?: (update: ToolProgressUpdate) => void;
 }
 
 export interface AgentTool {

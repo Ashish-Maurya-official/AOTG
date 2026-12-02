@@ -3,7 +3,8 @@ import { Alert, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
-import { clearToolActivity, prepareModelTools } from '../agentCore/toolRuntime';
+import { clearToolActivity, getToolsEnabled, prepareModelTools } from '../agentCore/toolRuntime';
+import { extractLastTwoChats } from '../prompts/contextBuilders';
 import {
   AVAILABLE_MODELS,
   setLoadedModel,
@@ -73,6 +74,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
   const activeBackend = useSelector((state: RootState) => state.llm.activeBackend);
   const isGenerating = useSelector((state: RootState) => state.llm.isGenerating);
+  const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
   const agentExecutionStatus = useSelector((state: RootState) => state.agent.executionStatus);
 
   const selectedModel = useMemo(() => {
@@ -335,6 +337,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
             model.maxContextLength,
             model.supportsAudio,
             model.supportsFunctionCalling,
+            inferencePrefs.contextCap,
           );
           dispatch(
             setLoadedModel({
@@ -456,14 +459,8 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       ];
       unsubscribersRef.current = subs;
 
-      const seedHistory = messagesRef.current
-        .filter((m) => m.text.trim().length > 0)
-        .slice(-10)
-        .map((m) => ({
-          role: m.role,
-          text: m.text.replace(/\n\nSources checked:[\s\S]*$/, '').trim(),
-        }))
-        .filter((m) => m.text.length > 0);
+      const seedHistory = extractLastTwoChats(messagesRef.current).toSeedMessages();
+      const liveToolsEnabled = (await getToolsEnabled().catch(() => false)) && !!model.supportsFunctionCalling;
 
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
       const startRes = await liveAudioService.startSession({
@@ -472,6 +469,8 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         supportsAudio: !!model.supportsAudio,
         maxContextLength: model.maxContextLength,
         systemInstruction: '',
+        toolsEnabled: liveToolsEnabled,
+        prefs: { responseTone: inferencePrefs.responseTone },
         seedHistory,
         useDeviceAsrFallback: !model.supportsAudio,
         vadSensitivity: 0.55,
@@ -519,6 +518,8 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     activeSessionIdRef,
     cleanupListeners,
     dispatch,
+    inferencePrefs.contextCap,
+    inferencePrefs.responseTone,
     liveTalk.preferredRoute,
     messagesRef,
     micLevelSV,

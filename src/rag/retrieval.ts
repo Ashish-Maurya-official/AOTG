@@ -100,9 +100,18 @@ export function retrieveContext(query: string, text: string, maxChars: number, r
   // Summaries explicitly sample sections; a failed relevance match never falls back to the opening page.
   const matched = overview ? chunks.filter((_, index) => index % Math.max(1, Math.ceil(chunks.length / 6)) === 0).slice(0, 6)
     : retriever.retrieve(query, chunks, 6);
-  const selected = !overview && matched.length > 0 && chunks.length > 0 && !matched.some(c => c.index === chunks[0].index)
-    ? [...matched, chunks[0]]
-    : matched;
+  const opening = chunks[0] ? `${chunks[0].metadata}\n${chunks[0].text}` : '';
+  const matchedLen = matched.reduce(
+    (sum, chunk, idx) => sum + chunk.metadata.length + 1 + chunk.text.length + (idx > 0 ? 2 : 0),
+    0
+  );
+  const canAppendOpening =
+    !overview &&
+    matched.length > 0 &&
+    chunks.length > 0 &&
+    !matched.some(c => c.index === chunks[0].index) &&
+    matchedLen + (matchedLen > 0 ? 2 : 0) + opening.length <= maxChars;
+  const selected = canAppendOpening ? [...matched, chunks[0]] : matched;
   const sectionBudget = Math.max(0, Math.floor((maxChars - Math.max(0, selected.length - 1) * 2) / Math.max(1, selected.length)));
   const context = selected.map(chunk => {
     const evidence = `${chunk.metadata}\n${chunk.text}`;

@@ -48,6 +48,7 @@ interface AgentToolActivityProps {
 const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: AgentToolActivityProps) => {
   const { colors } = useTheme();
   const [liveActivity, setLiveActivity] = useState<ToolActivity>();
+  const [expanded, setExpanded] = useState(false);
   useEffect(() => {
     if (activityOverride) return undefined;
     return subscribeToolActivity(setLiveActivity);
@@ -64,6 +65,8 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
     [colors.border, colors.card, mode]
   );
   const labelStyle = useMemo(() => [styles.text, { color: colors.secondaryText }], [colors.secondaryText]);
+  const toggleStyle = useMemo(() => [styles.toggleText, { color: colors.primary }], [colors.primary]);
+  const toggleExpanded = useCallback(() => setExpanded(prev => !prev), []);
   const renderSource = useCallback(
     (source: EvidenceSource) => (
       <SourceLink key={source.id || source.url} source={source} onBeforeOpenUrl={onBeforeOpenUrl} />
@@ -75,6 +78,9 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
   const label = activity.state === 'running'
     ? (activity.statusLabel || ACTIVITY_LABELS.running)
     : (activity.userMessage || ACTIVITY_LABELS[activity.state]);
+  const visibleSources = expanded || activity.sources.length <= 5
+    ? activity.sources
+    : activity.sources.slice(0, 5);
 
   return (
     <View style={containerStyle} accessibilityLiveRegion="polite">
@@ -85,9 +91,18 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
         <Text style={labelStyle}>{label}</Text>
       </View>
       {activity.sources.length > 0 ? (
-        <ScrollView style={styles.sourcesList} nestedScrollEnabled>
-          {activity.sources.map(renderSource)}
-        </ScrollView>
+        <>
+          <ScrollView style={expanded ? styles.sourcesListExpanded : styles.sourcesList} nestedScrollEnabled>
+            {visibleSources.map(renderSource)}
+          </ScrollView>
+          {activity.sources.length > 5 ? (
+            <Pressable accessibilityRole="button" onPress={toggleExpanded} style={styles.toggleBtn}>
+              <Text style={toggleStyle}>
+                {expanded ? 'Show fewer sources' : `Show all ${activity.sources.length} sources`}
+              </Text>
+            </Pressable>
+          ) : null}
+        </>
       ) : null}
     </View>
   );
@@ -123,6 +138,16 @@ const styles = StyleSheet.create({
   },
   sourcesList: {
     maxHeight: 96,
+  },
+  sourcesListExpanded: {
+    maxHeight: 220,
+  },
+  toggleBtn: {
+    paddingVertical: 2,
+  },
+  toggleText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   linkPressable: {
     paddingVertical: 2,

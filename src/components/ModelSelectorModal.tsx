@@ -659,6 +659,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const isGenerating = useSelector(
         (state: RootState) => state.llm.isGenerating
     );
+    const contextCap = useSelector(
+        (state: RootState) => state.llm.inferencePrefs.contextCap
+    );
 
     // Permission Handling State
     const [showPermissionModal, setShowPermissionModal] = React.useState(false);
@@ -1207,7 +1210,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         model.supportsVision,
                         model.maxContextLength,
                         model.supportsAudio,
-                        model.supportsFunctionCalling
+                        model.supportsFunctionCalling,
+                        contextCap
                     );
                     dispatch(
                         setLoadedModel({
@@ -1235,7 +1239,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 lifecycleBusyRef.current = false;
             }
         },
-        [dispatch, onSelectModel, preferredBackend, loadedModelId, modelStatuses, confirmInterruptGeneration, stopAndUnload]
+        [dispatch, onSelectModel, preferredBackend, loadedModelId, modelStatuses, confirmInterruptGeneration, stopAndUnload, contextCap]
     );
 
     // Unload Model Handler

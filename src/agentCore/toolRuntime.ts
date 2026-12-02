@@ -4,6 +4,11 @@ import NativeAgentTools from '../native/turbo_modules/AgentTools/NativeAgentTool
 import { createToolRegistry } from '../plugins/registerPlugins';
 import type { ToolRegistry } from './registry';
 import type { EvidenceSource, ToolActivity } from './types';
+import {
+  hasWebProgressSubscriber,
+  publishWebProgress,
+  type WebSearchProgressPayload,
+} from './webProgressBus';
 
 const ENABLED_KEY = '@aotg/tools/enabled';
 export const areToolsAvailable = Platform.OS === 'android' && !!NativeAgentTools;
@@ -64,10 +69,11 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
     sources: [...turnSources.values()],
   };
   emit(activity);
+  let latestStatusLabel = activity.statusLabel;
   const timer = setTimeout(() => {
     if (!abortReasons.has(event.requestId)) abortReasons.set(event.requestId, 'timeout');
     controller.abort();
-  }, 60000);
+  }, 115000);
   let rejectAbort: () => void = () => {};
   const aborted = new Promise<never>((_, reject) => { rejectAbort = () => reject(new Error('Task cancelled')); });
   controller.signal.addEventListener('abort', rejectAbort);
@@ -76,6 +82,15 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
     const result = await Promise.race([registry.execute(event.name, JSON.parse(event.argumentsJson), {
       requestId: event.requestId, generationId: event.generationId, turn,
       signal: controller.signal, maxResultBytes: Math.max(256, Math.min(20000, event.maxResultBytes)),
+      onProgress: update => {
+        if (controller.signal.aborted) return;
+        if (update.statusLabel) latestStatusLabel = update.statusLabel;
+        emit({
+          ...activity,
+          statusLabel: latestStatusLabel,
+          sources: mergeTurnSources(update.sources),
+        });
+      },
     }), aborted]);
     if (controller.signal.aborted) return;
     const { userMessage, ...nativeResult } = result;
@@ -153,6 +168,35 @@ export function initializeTools(): Promise<ToolRegistry> {
             mode: 'mode' in event && event.mode === 'live' ? 'live' : 'chat', state: 'idle', sources: [] });
         }
       });
+      emitter.addListener('onWebSearchProgress', event => {
+        if (!event || typeof event !== 'object') return;
+        const payload = event as WebSearchProgressPayload;
+        publishWebProgress(payload);
+        const targetId = typeof payload.requestId === 'string'
+          ? payload.requestId
+          : typeof payload.batchId === 'string'
+            ? [...requests.keys()].find(id => payload.batchId === id || payload.batchId!.startsWith(`${id}:`))
+            : undefined;
+        if (!targetId || !requests.has(targetId) || hasWebProgressSubscriber(targetId)) return;
+        const label =
+          typeof payload.statusLabel === 'string' && payload.statusLabel
+            ? payload.statusLabel
+            : typeof payload.discovered === 'number' && typeof payload.scraped === 'number' && typeof payload.total === 'number'
+              ? `Discovered ${payload.discovered} links · Scraped ${payload.scraped}/${payload.total} sites · ${payload.verified ?? 0} verified`
+              : typeof payload.completed === 'number' && typeof payload.total === 'number' && !payload.batchId?.includes(':discover')
+                ? `Scraped ${payload.completed}/${payload.total} sites`
+                : undefined;
+        if (!label) return;
+        emit({
+          requestId: targetId,
+          generationId: lastActivity?.requestId === targetId ? lastActivity.generationId : (activeGenerationId ?? ''),
+          toolName: lastActivity?.requestId === targetId && lastActivity.toolName ? lastActivity.toolName : 'web_search',
+          statusLabel: label,
+          mode: lastActivity?.requestId === targetId ? lastActivity.mode : 'chat',
+          state: 'running',
+          sources: [...turnSources.values()],
+        });
+      });
     }
     return registry;
   })();
@@ -167,13 +211,7 @@ export async function prepareModelTools(supported: boolean): Promise<void> {
   const registry = await initializeTools();
   modelSupportsTools = supported;
   const definitions = enabled && supported ? registry.descriptions() : [];
-  const instructions = definitions.length ? [
-    'Tools:',
-    ...definitions.map(tool => `${tool.name}: ${tool.description}`),
-    'Rules:',
-    ...registry.getPlugins().map(plugin => plugin.instructions).filter(Boolean),
-  ].join('\n') : '';
-  await NativeAgentTools?.configure(JSON.stringify(definitions), instructions);
+  await NativeAgentTools?.configure(JSON.stringify(definitions), '');
 }
 
 export async function getToolsEnabled(): Promise<boolean> {
