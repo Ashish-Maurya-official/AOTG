@@ -422,6 +422,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const streamedTextRef = useRef('');
     const turnToolActivityRef = useRef<ToolActivity | null>(null);
     const turnAbortControllerRef = useRef<AbortController | null>(null);
+    const activeTurnSeqRef = useRef(0);
+    const isTurnInFlightRef = useRef(false);
     const conversationMetaRef = useRef<{
         route: string;
         timestampMs: number;
@@ -502,6 +504,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const {
         isGenerating,
         streamedText,
+        resetStreamedText,
         generate,
         generateWithVision,
         generateWithAudio,
@@ -783,7 +786,12 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     // New Chat: stop any in-flight answer, clear the transcript and give the
     // model a fresh context window (drops the KV cache on the same engine).
     const handleNewChat = useCallback(async () => {
+        activeTurnSeqRef.current += 1;
+        isTurnInFlightRef.current = false;
         turnAbortControllerRef.current?.abort();
+        resetStreamedText();
+        streamedTextRef.current = '';
+        setLiveSourcesModal({ visible: false, citation: null });
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
@@ -802,10 +810,15 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         if (currentStatus === 'loaded') {
             await LLMService.resetConversation();
         }
-    }, [isGenerating, stopGeneration, currentStatus, inputHeightAnim]);
+    }, [isGenerating, stopGeneration, resetStreamedText, currentStatus, inputHeightAnim]);
 
     const handleSelectSession = useCallback(async (sessionId: string) => {
+        activeTurnSeqRef.current += 1;
+        isTurnInFlightRef.current = false;
         turnAbortControllerRef.current?.abort();
+        resetStreamedText();
+        streamedTextRef.current = '';
+        setLiveSourcesModal({ visible: false, citation: null });
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
@@ -856,6 +869,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     }, [
         isGenerating,
         stopGeneration,
+        resetStreamedText,
         currentStatus,
         closeDrawer,
         inputHeightAnim,
@@ -869,7 +883,12 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
     const handleDeleteSession = useCallback(async (sessionId: string) => {
         if (activeSessionIdRef.current === sessionId) {
+            activeTurnSeqRef.current += 1;
+            isTurnInFlightRef.current = false;
             turnAbortControllerRef.current?.abort();
+            resetStreamedText();
+            streamedTextRef.current = '';
+            setLiveSourcesModal({ visible: false, citation: null });
             turnToolActivityRef.current = null;
             setChatToolActivity(undefined);
             conversationMetaRef.current = null;
@@ -885,7 +904,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 await LLMService.resetConversation();
             }
         }
-    }, [currentStatus, inputHeightAnim]);
+    }, [currentStatus, inputHeightAnim, resetStreamedText]);
 
     // --- Attachment Handlers ---
     const animateInputHeight = useCallback((toValue: number) => {
@@ -1090,6 +1109,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             toolActivity?: ToolActivity
         ) => Promise<void>;
     }) => {
+        const turnSeq = ++activeTurnSeqRef.current;
+        const isSuperseded = () => activeTurnSeqRef.current !== turnSeq;
+        isTurnInFlightRef.current = true;
+        resetStreamedText();
+        streamedTextRef.current = '';
+
+        try {
         const query = userMessage.text.trim();
         const attachment = userMessage.attachment ?? null;
 
@@ -1170,6 +1196,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     selectedModel.supportsFunctionCalling,
                     inferencePrefs.contextCap
                 );
+                if (isSuperseded()) return;
                 conversationMetaRef.current = null;
                 dispatch(
                     setLoadedModel({
@@ -1178,6 +1205,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     })
                 );
             } catch (loadErr: any) {
+                if (isSuperseded()) return;
                 console.error('[HomePage] Model load error:', loadErr);
                 dispatch(
                     setModelLoadFailed({
@@ -1194,8 +1222,12 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
         }
 
+        if (isSuperseded()) return;
+
         const turnController = new AbortController();
         turnAbortControllerRef.current = turnController;
+        resetStreamedText();
+        streamedTextRef.current = '';
         setChatToolActivity(undefined);
         setLiveSourcesModal({ visible: false, citation: null });
         turnToolActivityRef.current = null;
@@ -1204,11 +1236,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const canUseTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
         const promptPrefs: PromptPrefs = { responseTone: inferencePrefs.responseTone };
         const trackToken = (chunk: string) => {
+            if (isSuperseded()) return;
             streamedTextRef.current += chunk;
         };
 
         try {
             if (canUseTools && !isImageAttachment && !isAudioAttachment && !isDocumentAttachment) {
+                conversationMetaRef.current = null;
                 setChatToolActivity({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
@@ -1235,7 +1269,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 signal: turnController.signal,
             });
 
-            if (turnController.signal.aborted) return;
+            if (turnController.signal.aborted || isSuperseded()) return;
 
             if (decision.stage !== 'stage0') {
                 conversationMetaRef.current = null;
@@ -1306,7 +1340,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     maxResultBytes: 18000,
                     turn: {},
                     onProgress: ({ stage, statusLabel, detail, progressRatio, sources }) => {
-                        if (turnController.signal.aborted) return;
+                        if (turnController.signal.aborted || isSuperseded()) return;
                         localToolActivity = {
                             ...(localToolActivity ?? runningActivity),
                             ...(stage ? { stage } : {}),
@@ -1336,7 +1370,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 };
                 turnToolActivityRef.current = localToolActivity;
 
-                if (turnController.signal.aborted) return;
+                if (turnController.signal.aborted || isSuperseded()) return;
 
                 if (toolResult.status === 'unavailable' || toolResult.status === 'no_evidence') {
                     setChatToolActivity(localToolActivity);
@@ -1373,8 +1407,10 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     temperature: inferencePrefs.temperature,
                     enableTools: false,
                 });
+                if (turnController.signal.aborted || isSuperseded()) return;
 
                 const usage = await LLMService.getContextUsage();
+                if (turnController.signal.aborted || isSuperseded()) return;
                 const seedTokens =
                     estimateTokens(groundedSystem) +
                     seedHistory.reduce((sum, item) => sum + estimateTokens(item.text), 0);
@@ -1388,6 +1424,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 const groundedPrompt = `Verified Sources:\n${verifiedSources}\n\nUser Question: ${query || 'Summarize the verified sources.'}`;
 
                 const wasReset = await LLMService.ensureContextBudget(estimateTokens(groundedPrompt));
+                if (turnController.signal.aborted || isSuperseded()) return;
                 if (wasReset) {
                     await LLMService.configureConversation({
                         systemInstruction: groundedSystem,
@@ -1395,6 +1432,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                     });
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     await appendAssistantMessage(
                         '_Context window was full — earlier messages are no longer visible to the model._',
                         `${assistantMsgId}-ctx`
@@ -1428,11 +1466,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     temperature: inferencePrefs.temperature,
                     enableTools: false,
                 });
+                if (turnController.signal.aborted || isSuperseded()) return;
 
                 const mediaPath = attachment.uri.replace('file://', '');
                 const mediaPrompt = query || (decision.route === 'vision' ? 'Describe this image.' : 'Describe this audio.');
                 const mediaReserve = decision.route === 'vision' ? 512 : 256;
                 const wasReset = await LLMService.ensureContextBudget(estimateTokens(mediaPrompt) + mediaReserve);
+                if (turnController.signal.aborted || isSuperseded()) return;
                 if (wasReset) {
                     await LLMService.configureConversation({
                         systemInstruction: mmSystem,
@@ -1440,6 +1480,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                     });
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     await appendAssistantMessage(
                         '_Context window was full — earlier messages are no longer visible to the model._',
                         `${assistantMsgId}-ctx`
@@ -1465,7 +1506,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     sources: [],
                 });
                 const unsubscribe = documentService.onProgress((ev) => {
-                    if (turnController.signal.aborted) return;
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     const ratio = typeof ev?.progress === 'number' && Number.isFinite(ev.progress)
                         ? Math.max(0.05, Math.min(0.9, ev.progress > 1 ? ev.progress / 100 : ev.progress))
                         : undefined;
@@ -1487,6 +1528,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     const filePath = attachment.uri.replace('file://', '');
                     const docResult = await documentService.processDocument(filePath);
                     unsubscribe();
+
+                    if (turnController.signal.aborted || isSuperseded()) return;
 
                     setChatToolActivity({
                         requestId: assistantMsgId,
@@ -1521,8 +1564,10 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                     });
+                    if (turnController.signal.aborted || isSuperseded()) return;
 
                     const usage = await LLMService.getContextUsage();
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     const seedTokens =
                         estimateTokens(docSystem) +
                         seedHistory.reduce((sum, item) => sum + estimateTokens(item.text), 0);
@@ -1542,6 +1587,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         : `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${query || 'Summarize the document.'}`;
 
                     const wasReset = await LLMService.ensureContextBudget(estimateTokens(finalPrompt));
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     if (wasReset) {
                         const canKeepHistory =
                             seedTokens + estimateTokens(finalPrompt) <= effectiveMax - RESPONSE_RESERVE_TOKENS;
@@ -1552,6 +1598,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                             temperature: inferencePrefs.temperature,
                             enableTools: false,
                         });
+                        if (turnController.signal.aborted || isSuperseded()) return;
                         await appendAssistantMessage(
                             '_Context window was full — earlier messages are no longer visible to the model._',
                             `${assistantMsgId}-ctx`
@@ -1604,6 +1651,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         enableTools: false,
                         excludeMessageId: userMessage.id,
                     });
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     conversationMetaRef.current = {
                         route: 'direct',
                         timestampMs: now.getTime(),
@@ -1617,6 +1665,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
 
                 const wasReset = await LLMService.ensureContextBudget(estimateTokens(query));
+                if (turnController.signal.aborted || isSuperseded()) return;
                 if (wasReset) {
                     await LLMService.rehydrateConversation(priorMessages, directSystem, {
                         enableThinking: useThinking,
@@ -1624,6 +1673,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         enableTools: false,
                         excludeMessageId: userMessage.id,
                     });
+                    if (turnController.signal.aborted || isSuperseded()) return;
                     conversationMetaRef.current = {
                         route: 'direct',
                         timestampMs: now.getTime(),
@@ -1643,11 +1693,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 response = await generate(query, trackToken);
             }
 
+            if (isSuperseded()) return;
             const toolActivity = resolvePersistedToolActivity(
                 localToolActivity ?? turnToolActivityRef.current
             );
             await appendAssistantMessage(response, undefined, toolActivity);
         } catch (err: any) {
+            if (isSuperseded()) return;
             if (turnController.signal.aborted && !streamedTextRef.current) {
                 return;
             }
@@ -1664,9 +1716,18 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             if (turnAbortControllerRef.current === turnController) {
                 turnAbortControllerRef.current = null;
             }
-            setChatToolActivity(undefined);
-            setLiveSourcesModal({ visible: false, citation: null });
-            dispatch(setIsGenerating(false));
+            if (!isSuperseded()) {
+                resetStreamedText();
+                streamedTextRef.current = '';
+                setChatToolActivity(undefined);
+                setLiveSourcesModal({ visible: false, citation: null });
+                dispatch(setIsGenerating(false));
+            }
+        }
+        } finally {
+            if (activeTurnSeqRef.current === turnSeq) {
+                isTurnInFlightRef.current = false;
+            }
         }
     }, [
         selectedModel,
@@ -1681,6 +1742,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         inferencePrefs.documentChunkSize,
         toolsEnabled,
         useThinking,
+        resetStreamedText,
         generate,
         generateWithVision,
         generateWithAudio,
@@ -1692,15 +1754,18 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const attachment = pendingAttachment;
 
         // Need at least text or an attachment
-        if ((!query && !attachment) || isGenerating) return;
+        if ((!query && !attachment) || isGenerating || isTurnInFlightRef.current) return;
+        isTurnInFlightRef.current = true;
 
-        // Clear input state immediately
+        // Clear input and previous streaming state immediately
         setInputText('');
         setIsMultiline(false);
         setPendingAttachment(null);
         animateInputHeight(INPUT_HEIGHT_NORMAL);
+        resetStreamedText();
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
+        setLiveSourcesModal({ visible: false, citation: null });
         clearToolActivity('chat');
 
         // If editing a previous message, truncate from that point
@@ -1728,87 +1793,93 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
         setMessages((prev) => [...prev, userMessage]);
 
-        // Persist user message into active or newly created session
-        let currentSession: ChatSession;
-        const currentActiveId = activeSessionIdRef.current;
-        if (!currentActiveId) {
-            currentSession = createSession(userMessage, selectedModel.name, currentBackendName);
-            setActiveSessionId(currentSession.id);
-            activeSessionIdRef.current = currentSession.id;
-            await saveActiveSessionId(currentSession.id);
-            await saveSession(currentSession);
-        } else {
-            const all = await loadSessions();
-            const existing = all.find((s) => s.id === currentActiveId);
-            if (existing) {
-                let updatedMsgs: ChatMessage[];
-                if (editId) {
-                    const idx = existing.messages.findIndex((m) => m.id === editId);
-                    const base = idx >= 0 ? existing.messages.slice(0, idx) : existing.messages;
-                    updatedMsgs = [...base, userMessage];
-                } else {
-                    updatedMsgs = [...existing.messages, userMessage];
-                }
-                existing.messages = updatedMsgs;
-                existing.updatedAt = Date.now();
-                if (existing.title === 'New Chat' || !existing.title) {
-                    if (userMessage.text && userMessage.text.trim().length > 0) {
-                        const trimmed = userMessage.text.trim();
-                        existing.title = trimmed.length > 32 ? `${trimmed.substring(0, 32)}...` : trimmed;
-                    } else if (userMessage.attachment?.name) {
-                        existing.title = userMessage.attachment.name;
-                    }
-                }
-                currentSession = existing;
-                await saveSession(existing);
-            } else {
+        try {
+            // Persist user message into active or newly created session
+            let currentSession: ChatSession;
+            const currentActiveId = activeSessionIdRef.current;
+            if (!currentActiveId) {
                 currentSession = createSession(userMessage, selectedModel.name, currentBackendName);
                 setActiveSessionId(currentSession.id);
                 activeSessionIdRef.current = currentSession.id;
                 await saveActiveSessionId(currentSession.id);
                 await saveSession(currentSession);
+            } else {
+                const all = await loadSessions();
+                const existing = all.find((s) => s.id === currentActiveId);
+                if (existing) {
+                    let updatedMsgs: ChatMessage[];
+                    if (editId) {
+                        const idx = existing.messages.findIndex((m) => m.id === editId);
+                        const base = idx >= 0 ? existing.messages.slice(0, idx) : existing.messages;
+                        updatedMsgs = [...base, userMessage];
+                    } else {
+                        updatedMsgs = [...existing.messages, userMessage];
+                    }
+                    existing.messages = updatedMsgs;
+                    existing.updatedAt = Date.now();
+                    if (existing.title === 'New Chat' || !existing.title) {
+                        if (userMessage.text && userMessage.text.trim().length > 0) {
+                            const trimmed = userMessage.text.trim();
+                            existing.title = trimmed.length > 32 ? `${trimmed.substring(0, 32)}...` : trimmed;
+                        } else if (userMessage.attachment?.name) {
+                            existing.title = userMessage.attachment.name;
+                        }
+                    }
+                    currentSession = existing;
+                    await saveSession(existing);
+                } else {
+                    currentSession = createSession(userMessage, selectedModel.name, currentBackendName);
+                    setActiveSessionId(currentSession.id);
+                    activeSessionIdRef.current = currentSession.id;
+                    await saveActiveSessionId(currentSession.id);
+                    await saveSession(currentSession);
+                }
             }
-        }
 
-        const priorMessages = currentSession.messages.slice(0, -1);
-        const appendAssistantMessage = async (
-            msgText: string,
-            customId?: string,
-            toolActivity?: ToolActivity
-        ) => {
-            if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
-                return;
-            }
-            const msg: ChatMessage = {
-                id: customId || assistantMsgId,
-                role: 'assistant',
-                text: msgText,
-                modelName: selectedModel.name,
-                backend: currentBackendName,
-                ...(toolActivity ? { toolActivity } : {}),
+            const priorMessages = currentSession.messages.slice(0, -1);
+            const appendAssistantMessage = async (
+                msgText: string,
+                customId?: string,
+                toolActivity?: ToolActivity
+            ) => {
+                if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
+                    return;
+                }
+                const msg: ChatMessage = {
+                    id: customId || assistantMsgId,
+                    role: 'assistant',
+                    text: msgText,
+                    modelName: selectedModel.name,
+                    backend: currentBackendName,
+                    ...(toolActivity ? { toolActivity } : {}),
+                };
+                if (activeSessionIdRef.current === currentSession?.id) {
+                    setMessages((prev) => [...prev, msg]);
+                }
+                if (currentSession) {
+                    currentSession.messages = [...currentSession.messages, msg];
+                    currentSession.updatedAt = Date.now();
+                    await saveSession(currentSession);
+                }
             };
-            if (activeSessionIdRef.current === currentSession?.id) {
-                setMessages((prev) => [...prev, msg]);
-            }
-            if (currentSession) {
-                currentSession.messages = [...currentSession.messages, msg];
-                currentSession.updatedAt = Date.now();
-                await saveSession(currentSession);
-            }
-        };
 
-        await executeRoutedTurn({
-            userMessage,
-            priorMessages,
-            sessionId: currentSession.id,
-            assistantMsgId,
-            appendAssistantMessage,
-        });
+            await executeRoutedTurn({
+                userMessage,
+                priorMessages,
+                sessionId: currentSession.id,
+                assistantMsgId,
+                appendAssistantMessage,
+            });
+        } catch (err) {
+            isTurnInFlightRef.current = false;
+            throw err;
+        }
     }, [
         inputText,
         pendingAttachment,
         isGenerating,
         animateInputHeight,
+        resetStreamedText,
         selectedModel.name,
         currentBackendName,
         executeRoutedTurn,
@@ -1831,7 +1902,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     }, []);
 
     const handleRegenerateMessage = useCallback(async (msgId: string) => {
-        if (isGenerating) return;
+        if (isGenerating || isTurnInFlightRef.current) return;
 
         // Find the user message that triggered this assistant response
         const msgIndex = messages.findIndex((m) => m.id === msgId);
@@ -1847,63 +1918,71 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         }
         if (userMsgIndex < 0) return;
         const userMsg = messages[userMsgIndex];
+        isTurnInFlightRef.current = true;
 
         // Remove this assistant message and everything after it
         const remainingMessages = messages.slice(0, msgIndex);
         const priorMessages = remainingMessages.slice(0, userMsgIndex);
         setMessages(remainingMessages);
         conversationMetaRef.current = null;
+        resetStreamedText();
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
+        setLiveSourcesModal({ visible: false, citation: null });
         clearToolActivity('chat');
 
-        const regenerateSessionId = activeSessionIdRef.current;
-        const newAssistantId = Date.now().toString();
-        let persistedSession: ChatSession | undefined;
-        if (regenerateSessionId) {
-            const all = await loadSessions();
-            persistedSession = all.find((s) => s.id === regenerateSessionId);
-            if (persistedSession) {
-                persistedSession.messages = [...remainingMessages];
-                persistedSession.updatedAt = Date.now();
-                await saveSession(persistedSession);
+        try {
+            const regenerateSessionId = activeSessionIdRef.current;
+            const newAssistantId = Date.now().toString();
+            let persistedSession: ChatSession | undefined;
+            if (regenerateSessionId) {
+                const all = await loadSessions();
+                persistedSession = all.find((s) => s.id === regenerateSessionId);
+                if (persistedSession) {
+                    persistedSession.messages = [...remainingMessages];
+                    persistedSession.updatedAt = Date.now();
+                    await saveSession(persistedSession);
+                }
             }
-        }
 
-        const appendAssistantMessage = async (
-            msgText: string,
-            customId?: string,
-            toolActivity?: ToolActivity
-        ) => {
-            if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
-                return;
-            }
-            const msg: ChatMessage = {
-                id: customId || newAssistantId,
-                role: 'assistant',
-                text: msgText,
-                modelName: selectedModel.name,
-                backend: currentBackendName,
-                ...(toolActivity ? { toolActivity } : {}),
+            const appendAssistantMessage = async (
+                msgText: string,
+                customId?: string,
+                toolActivity?: ToolActivity
+            ) => {
+                if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
+                    return;
+                }
+                const msg: ChatMessage = {
+                    id: customId || newAssistantId,
+                    role: 'assistant',
+                    text: msgText,
+                    modelName: selectedModel.name,
+                    backend: currentBackendName,
+                    ...(toolActivity ? { toolActivity } : {}),
+                };
+                if (activeSessionIdRef.current === regenerateSessionId) {
+                    setMessages((prev) => [...prev, msg]);
+                }
+                if (persistedSession) {
+                    persistedSession.messages = [...persistedSession.messages, msg];
+                    persistedSession.updatedAt = Date.now();
+                    await saveSession(persistedSession);
+                }
             };
-            if (activeSessionIdRef.current === regenerateSessionId) {
-                setMessages((prev) => [...prev, msg]);
-            }
-            if (persistedSession) {
-                persistedSession.messages = [...persistedSession.messages, msg];
-                persistedSession.updatedAt = Date.now();
-                await saveSession(persistedSession);
-            }
-        };
 
-        await executeRoutedTurn({
-            userMessage: userMsg,
-            priorMessages,
-            sessionId: regenerateSessionId,
-            assistantMsgId: newAssistantId,
-            appendAssistantMessage,
-        });
-    }, [isGenerating, messages, selectedModel.name, currentBackendName, executeRoutedTurn]);
+            await executeRoutedTurn({
+                userMessage: userMsg,
+                priorMessages,
+                sessionId: regenerateSessionId,
+                assistantMsgId: newAssistantId,
+                appendAssistantMessage,
+            });
+        } catch (err) {
+            isTurnInFlightRef.current = false;
+            throw err;
+        }
+    }, [isGenerating, messages, resetStreamedText, selectedModel.name, currentBackendName, executeRoutedTurn]);
 
     const handleEditMessage = useCallback((msgId: string, text: string) => {
         // Store the message ID — truncation happens on Send

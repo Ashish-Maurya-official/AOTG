@@ -11,6 +11,7 @@ export interface UseLLMReturn {
   activeBackend: string | null;
   streamedText: string;
   error: string | null;
+  resetStreamedText: () => void;
   loadModel: (modelPath: string, backend?: BackendType, supportedBackends?: BackendType[], isVision?: boolean, maxContextLength?: number, isAudio?: boolean, supportsFunctionCalling?: boolean, contextCap?: number) => Promise<InitializeResult>;
   generate: (prompt: string, onToken?: (token: string) => void) => Promise<string>;
   generateWithVision: (prompt: string, imagePath: string, onToken?: (token: string) => void) => Promise<string>;
@@ -33,14 +34,36 @@ export const useLLM = (): UseLLMReturn => {
   const [error, setError] = useState<string | null>(null);
 
   const cleanupRef = useRef<(() => void) | null>(null);
+  const activeCallSeqRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  const resetStreamedText = useCallback(() => {
+    activeCallSeqRef.current += 1;
+    if (cleanupRef.current) {
+      cleanupRef.current();
+      cleanupRef.current = null;
+    }
+    setStreamedText('');
+    setError(null);
+  }, []);
 
   // Sync loaded state on mount
   useEffect(() => {
-    LLMService.isModelLoaded().then(setIsLoaded).catch(() => setIsLoaded(false));
+    isMountedRef.current = true;
+    LLMService.isModelLoaded()
+      .then((loaded) => {
+        if (isMountedRef.current) setIsLoaded(loaded);
+      })
+      .catch(() => {
+        if (isMountedRef.current) setIsLoaded(false);
+      });
 
     return () => {
+      isMountedRef.current = false;
+      activeCallSeqRef.current += 1;
       if (cleanupRef.current) {
         cleanupRef.current();
+        cleanupRef.current = null;
       }
     };
   }, []);
@@ -56,17 +79,23 @@ export const useLLM = (): UseLLMReturn => {
       supportsFunctionCalling: boolean = false,
       contextCap?: number,
     ): Promise<InitializeResult> => {
+      const callSeq = ++activeCallSeqRef.current;
       setError(null);
+      setStreamedText('');
       try {
         const result = await LLMService.initialize(modelPath, backend, supportedBackends, isVision, maxContextLength, isAudio, supportsFunctionCalling, contextCap);
-        setIsLoaded(result.success);
-        setActiveBackend(result.actualBackend);
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setIsLoaded(result.success);
+          setActiveBackend(result.actualBackend);
+        }
         return result;
       } catch (err: any) {
         const msg = err?.message || 'Failed to initialize LLM model';
-        setError(msg);
-        setIsLoaded(false);
-        setActiveBackend(null);
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setError(msg);
+          setIsLoaded(false);
+          setActiveBackend(null);
+        }
         throw err;
       }
     },
@@ -75,42 +104,64 @@ export const useLLM = (): UseLLMReturn => {
 
   const generate = useCallback(
     async (prompt: string, onToken?: (token: string) => void): Promise<string> => {
+      const callSeq = ++activeCallSeqRef.current;
+      if (cleanupRef.current) {
+        cleanupRef.current();
+        cleanupRef.current = null;
+      }
       setError(null);
       setIsGenerating(true);
       setStreamedText('');
 
       return new Promise(async (resolve, reject) => {
+        let localSettled = false;
+        let localUnsub: (() => void) | null = null;
         try {
-          cleanupRef.current = await LLMService.startGeneration(
+          const unsub = await LLMService.startGeneration(
             prompt,
             (event: TokenEvent) => {
+              if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
               setStreamedText(event.text);
               if (onToken) {
                 onToken(event.token);
               }
             },
             (completeEvent) => {
-              setIsGenerating(false);
-              setStreamedText(completeEvent.fullText);
-              if (cleanupRef.current) {
-                cleanupRef.current();
-                cleanupRef.current = null;
+              localSettled = true;
+              if (localUnsub) {
+                if (cleanupRef.current === localUnsub) cleanupRef.current = null;
+                localUnsub();
+              }
+              if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+                setIsGenerating(false);
+                setStreamedText(completeEvent.fullText);
               }
               resolve(completeEvent.fullText);
             },
             (errorEvent) => {
-              setIsGenerating(false);
-              setError(errorEvent.error);
-              if (cleanupRef.current) {
-                cleanupRef.current();
-                cleanupRef.current = null;
+              localSettled = true;
+              if (localUnsub) {
+                if (cleanupRef.current === localUnsub) cleanupRef.current = null;
+                localUnsub();
+              }
+              if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+                setIsGenerating(false);
+                setError(errorEvent.error);
               }
               reject(new Error(errorEvent.error));
             }
           );
+          localUnsub = unsub;
+          if (localSettled || !isMountedRef.current || activeCallSeqRef.current !== callSeq) {
+            unsub();
+          } else {
+            cleanupRef.current = unsub;
+          }
       } catch (err: any) {
-        setIsGenerating(false);
-        setError(err?.message || 'Failed to start generation');
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setIsGenerating(false);
+          setError(err?.message || 'Failed to start generation');
+        }
         reject(err);
       }
       });
@@ -124,27 +175,35 @@ export const useLLM = (): UseLLMReturn => {
       imagePath: string,
       onToken?: (token: string) => void
     ): Promise<string> => {
+      const callSeq = ++activeCallSeqRef.current;
       setError(null);
       setIsGenerating(true);
       setStreamedText('');
+      let accumulated = '';
 
       try {
         const result = await LLMService.generateWithVision(
           prompt,
           imagePath,
           (chunk: string) => {
-            setStreamedText((prev) => prev + chunk);
+            if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
+            accumulated += chunk;
+            setStreamedText(accumulated);
             if (onToken) {
               onToken(chunk);
             }
           }
         );
-        setIsGenerating(false);
-        setStreamedText(result);
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setIsGenerating(false);
+          setStreamedText(result);
+        }
         return result;
       } catch (err: any) {
-        setIsGenerating(false);
-        setError(err?.message || 'Failed to generate with vision');
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setIsGenerating(false);
+          setError(err?.message || 'Failed to generate with vision');
+        }
         throw err;
       }
     },
@@ -157,27 +216,35 @@ export const useLLM = (): UseLLMReturn => {
       audioPath: string,
       onToken?: (token: string) => void
     ): Promise<string> => {
+      const callSeq = ++activeCallSeqRef.current;
       setError(null);
       setIsGenerating(true);
       setStreamedText('');
+      let accumulated = '';
 
       try {
         const result = await LLMService.generateWithAudio(
           prompt,
           audioPath,
           (chunk: string) => {
-            setStreamedText((prev) => prev + chunk);
+            if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
+            accumulated += chunk;
+            setStreamedText(accumulated);
             if (onToken) {
               onToken(chunk);
             }
           }
         );
-        setIsGenerating(false);
-        setStreamedText(result);
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setIsGenerating(false);
+          setStreamedText(result);
+        }
         return result;
       } catch (err: any) {
-        setIsGenerating(false);
-        setError(err?.message || 'Failed to generate with audio');
+        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          setIsGenerating(false);
+          setError(err?.message || 'Failed to generate with audio');
+        }
         throw err;
       }
     },
@@ -185,19 +252,21 @@ export const useLLM = (): UseLLMReturn => {
   );
 
   const stopGeneration = useCallback(async () => {
+    const callSeq = ++activeCallSeqRef.current;
     const stopped = await LLMService.stopGeneration();
     // NOTE: we intentionally do NOT remove the token/complete listeners here.
     // The native side emits a final onGenerationComplete (with the partial
     // text) when stopped, which resolves the pending generate() promise and
     // runs its own cleanup. Removing listeners now would drop that event and
     // leave the awaiting caller hanging forever.
-    if (stopped) {
+    if (stopped && isMountedRef.current && activeCallSeqRef.current === callSeq) {
       setIsGenerating(false);
     }
     return stopped;
   }, [setIsGenerating]);
 
   const unloadModel = useCallback(async () => {
+    const callSeq = ++activeCallSeqRef.current;
     // Stop any active generation first before unloading
     if (isGenerating) {
       try {
@@ -209,11 +278,13 @@ export const useLLM = (): UseLLMReturn => {
         cleanupRef.current();
         cleanupRef.current = null;
       }
-      setIsGenerating(false);
+      if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+        setIsGenerating(false);
+      }
     }
 
     const success = await LLMService.unloadModel();
-    if (success) {
+    if (success && isMountedRef.current && activeCallSeqRef.current === callSeq) {
       setIsLoaded(false);
       setIsGenerating(false);
       setActiveBackend(null);
@@ -228,6 +299,7 @@ export const useLLM = (): UseLLMReturn => {
     activeBackend,
     streamedText,
     error,
+    resetStreamedText,
     loadModel,
     generate,
     generateWithVision,
