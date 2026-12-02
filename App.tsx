@@ -13,6 +13,7 @@ import HomePage from './src/screens/HomePage/HomePage';
 import AgentPage from './src/screens/AgentPage/AgentPage';
 import SettingsPage from './src/screens/SettingsPage/SettingsPage';
 import {agentRuntime} from './src/agents/agentRuntime';
+import {restoreBackground} from './src/agentCore/background';
 
 type Screen = 'home' | 'agent' | 'settings';
 
@@ -22,6 +23,7 @@ function App() {
 
   useEffect(() => {
     if (Platform.OS === 'android') {
+      restoreBackground().catch(() => {});
       agentRuntime.restore().catch(error => console.error('[AgentRuntime] Restore failed:', error));
     }
   }, []);

@@ -1,7 +1,10 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, NativeEventEmitter, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, NativeEventEmitter, Platform, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { backgroundEnabled, setBackgroundEnabled } from '../../agentCore/background';
 import { useTheme } from '../../theme/ThemeProvider';
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
+
+import { getSearchOrigin, setSearchOrigin } from './providerSettings';
 
 interface SavedSourceItem {
   url: string;
@@ -57,6 +60,10 @@ const SavedSourceRow = memo(({
 const WebSettings = memo(() => {
   const { colors } = useTheme();
   const [sourceUrl, setSourceUrl] = useState('');
+  const [provider, editProvider] = useState('');
+  const [deepEnabled, setDeepEnabled] = useState(false);
+  const [savingDeep, setSavingDeep] = useState(false);
+  const [providerStatus, setProviderStatus] = useState('');
   const [sourceStatus, setSourceStatus] = useState('');
   const [savedSources, setSavedSources] = useState<SavedSourceItem[]>([]);
   const textStyle = useMemo(() => [styles.text, { color: colors.secondaryText }], [colors.secondaryText]);
@@ -111,6 +118,27 @@ const WebSettings = memo(() => {
     };
   }, [refreshSavedState]);
 
+  useEffect(() => {
+    let active = true;
+    backgroundEnabled().then(value => { if (active) setDeepEnabled(value); }).catch(() => {});
+    getSearchOrigin().then(value => { if (active) editProvider(value); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const toggleDeep = useCallback(async (value: boolean) => {
+    setSavingDeep(true);
+    try {
+      await setBackgroundEnabled(value);
+      setDeepEnabled(value);
+    } catch { Alert.alert('Could not update deep research', 'Please try again.'); }
+    finally { setSavingDeep(false); }
+  }, []);
+  const saveProvider = useCallback(async () => {
+    try {
+      const value = await setSearchOrigin(provider);
+      setProviderStatus(value ? 'Search provider saved' : 'Using default search providers');
+    } catch { setProviderStatus('Could not save the provider. Enter a public HTTPS origin.'); }
+  }, [provider]);
+
   const queueSource = useCallback(async () => {
     try {
       if (!NativeAgentTools) return;
@@ -157,6 +185,16 @@ const WebSettings = memo(() => {
   return (
     <View style={styles.container}>
       <Text style={textStyle}>Web search reads public search-result pages without an API. Websites may block automated requests. You can also give the assistant a direct HTTPS page to read.</Text>
+      <View style={styles.sourceRow}>
+        <Text style={titleStyle}>Deep research</Text>
+        <Switch accessibilityLabel="Enable deep research" value={deepEnabled} disabled={savingDeep} onValueChange={toggleDeep} />
+      </View>
+      <Text style={textStyle}>With online tools enabled, ask “Deep research on…” to check up to 100 sites in the background. Results appear in your chat. Turning this off cancels pending research.</Text>
+      <Text style={textStyle}>Optional SearXNG website. Use an instance that permits automated HTML searches. Your search terms will be sent there.</Text>
+      <TextInput accessibilityLabel="SearXNG website" placeholder="https://search.example.org" autoCapitalize="none"
+        autoCorrect={false} keyboardType="url" maxLength={255} style={inputStyle} value={provider} onChangeText={editProvider} />
+      <Pressable accessibilityRole="button" onPress={saveProvider} style={buttonStyle}><Text style={styles.buttonText}>Save search provider</Text></Pressable>
+      {providerStatus ? <Text accessibilityLiveRegion="polite" style={textStyle}>{providerStatus}</Text> : null}
       <Text style={textStyle}>Save a public page for later questions. Android fetches it when connected. Your phone keeps up to 32 sources.</Text>
       <TextInput
         accessibilityLabel="Website to save"

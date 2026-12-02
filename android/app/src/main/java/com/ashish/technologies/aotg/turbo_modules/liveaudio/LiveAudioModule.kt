@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.NativeLiveAudioSpec
 import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMModule
+import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -230,7 +231,6 @@ class LiveAudioModule(
     @Volatile private var activeOutputRoute: String = "speaker"
     @Volatile private var activeLanguagePref: String = "auto"
     @Volatile private var spokenInstructions: Map<String, String> = emptyMap()
-    @Volatile private var pendingDirectiveRefresh: Boolean = false
     @Volatile private var effectiveSystemInstruction: String = ""
     @Volatile private var useOsAsrFallback: Boolean = false
 
@@ -357,7 +357,6 @@ class LiveAudioModule(
                     )
                     activeLanguagePref = requestedLang
                     spokenInstructions = listOf("auto", "en", "hi").associateWith { requireNotNull(instructions.getString(it)) }
-                    pendingDirectiveRefresh = false
                     asrEngine.preferredLanguage = requestedLang
                     androidTtsEngine.setPreferredLanguage(requestedLang)
 
@@ -823,28 +822,8 @@ class LiveAudioModule(
         androidTtsEngine.setPreferredLanguage(normalized)
         effectiveSystemInstruction = spokenInstructions[normalized].orEmpty()
 
-        if (!isSessionActive.get()) {
-            pendingDirectiveRefresh = false
-            promise.resolve(normalized)
-            return
-        }
-
-        if (currentStateRef.get() == "LISTENING" && !vadSpeechActive.get()) {
-            pendingDirectiveRefresh = false
-            moduleScope.launch {
-                try {
-                    LLMModule.activeInstance?.stopAndRebuildLiveConversation(
-                        systemInstruction = effectiveSystemInstruction,
-                        committedHistory = committedShadowHistory.toList(),
-                        disableThinking = true
-                    )
-                } catch (_: Throwable) {}
-                promise.resolve(normalized)
-            }
-        } else {
-            pendingDirectiveRefresh = true
-            promise.resolve(normalized)
-        }
+        // The next confirmed turn applies the latest spoken instruction.
+        promise.resolve(normalized)
     }
 
     override fun addListener(eventName: String) {
@@ -1061,25 +1040,6 @@ class LiveAudioModule(
 
         if (turnEpoch != activeTurnEpoch.get() || !isSessionActive.get()) return
 
-        // Enforce 75% KV-cache sliding window budget or apply pending language change before new turn
-        val usedTokens = llm.getLiveContextTokenCount()
-        val maxTokens = maxOf(512, llm.getActiveMaxTokens())
-        val compactHistory = usedTokens > (maxTokens * 0.75).toInt() && committedShadowHistory.size > 4
-        if (compactHistory) {
-            val compacted = committedShadowHistory.takeLast(4)
-            committedShadowHistory.clear()
-            committedShadowHistory.addAll(compacted)
-        }
-        if (compactHistory || pendingDirectiveRefresh) {
-            pendingDirectiveRefresh = false
-            llm.stopAndRebuildLiveConversation(
-                systemInstruction = effectiveSystemInstruction,
-                committedHistory = committedShadowHistory.toList(),
-                disableThinking = true
-            )
-        }
-
-        if (turnEpoch != activeTurnEpoch.get() || !isSessionActive.get()) return
 
         activeTurnId = ""
         currentTurnUserText = ""
@@ -1104,6 +1064,22 @@ class LiveAudioModule(
         } else {
             userDisplayText = "Voice message"
         }
+
+        val explicitCall = if (useOsAsrFallback) AgentToolBridge.routeTranscript(reactContext, userDisplayText) else null
+        if (turnEpoch != activeTurnEpoch.get() || !isSessionActive.get()) return
+        val history = committedShadowHistory.takeLast(4)
+        if (history.size < committedShadowHistory.size) {
+            committedShadowHistory.clear()
+            committedShadowHistory.addAll(history)
+        }
+        llm.stopAndRebuildLiveConversation(
+            systemInstruction = effectiveSystemInstruction,
+            committedHistory = history.map { it.copy(text = it.text.take(750)) },
+            disableThinking = true,
+            explicitCall = explicitCall,
+            question = userDisplayText
+        )
+        if (turnEpoch != activeTurnEpoch.get() || !isSessionActive.get()) return
 
         val turnId = UUID.randomUUID().toString()
         activeTurnId = turnId
@@ -1157,7 +1133,7 @@ class LiveAudioModule(
         }
 
         activeLlmJob = if (useOsAsrFallback) {
-            llm.sendLiveTextAsync(userDisplayText, listener)
+            llm.sendLiveTextAsync(userDisplayText, listener, explicitCall, turnId)
         } else {
             llm.sendAudioBytesAsync(wavBytes, "", listener)
         }
@@ -1234,10 +1210,8 @@ class LiveAudioModule(
     ) {
         if (turnId.isNotEmpty() && committedTurnIds.add(turnId)) {
             val spokenPrefix = buildInterruptedPrefix(fullSanitized, committedCharOffset)
-            if (userText.isNotBlank()) {
+            if (userText.isNotBlank() && spokenPrefix.isNotBlank()) {
                 committedShadowHistory.add(LLMModule.LiveTurnMessage("user", userText))
-            }
-            if (spokenPrefix.isNotBlank()) {
                 committedShadowHistory.add(LLMModule.LiveTurnMessage("assistant", spokenPrefix))
             }
             sendEvent(EVENT_TURN_COMMITTED, Arguments.createMap().apply {

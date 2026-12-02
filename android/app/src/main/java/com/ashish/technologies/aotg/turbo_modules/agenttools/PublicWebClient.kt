@@ -9,6 +9,10 @@ import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -23,14 +27,12 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
 /** Public HTTPS transport. DNS is checked by the same resolver used to connect. */
-internal class PublicWebClient {
+internal class PublicWebClient(private val researchQuota: ((String, Int) -> Int)? = null) {
     companion object {
         const val MAX_BYTES = 2 * 1024 * 1024
         const val MAX_TEXT_CHARS = 64000
         const val MAX_TAG_COUNT = 40000
-        const val MAX_RENDER_HTML_CHARS = 1_500_000
-        private const val BROWSER_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private const val USER_AGENT = "AOTG/1.0"
         private val CONTAINER_TAGS = setOf(
             "h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "pre", "blockquote",
             "dt", "dd", "figcaption", "caption", "summary", "tr", "table",
@@ -82,12 +84,7 @@ internal class PublicWebClient {
             return url
         }
 
-        internal fun verifyPublicHost(host: String): Boolean = runCatching {
-            val addresses = InetAddress.getAllByName(host)
-            addresses.isNotEmpty() && addresses.all(::isPublicAddress)
-        }.getOrDefault(false)
-
-        internal data class ExtractedLink(val url: String, val title: String, val snippet: String = "")
+        internal data class ExtractedLink(val url: String, val title: String)
         internal data class ExtractedPage(
             val title: String,
             val text: String,
@@ -304,8 +301,20 @@ internal class PublicWebClient {
             }
         }
 
-        internal fun extractHtmlData(document: Document, urlHost: String): ExtractedPage {
-            val metadataLines = extractStructuredMetadata(document)
+        internal fun extractLinks(root: Element, selector: String): List<ExtractedLink> {
+            val seen = HashSet<String>()
+            return root.select(selector).asSequence().filter {
+                it.closest(".result--ad,.result--ad-domain,.ad,.b_ad,[aria-label=Advertisement]") == null
+            }.mapNotNull { element ->
+                val title = element.text().ifBlank { element.attr("aria-label") }.ifBlank { element.attr("title") }.trim()
+                if (title.isEmpty() || title.lowercase() in SKIP_CHROME_LINK_TEXT) return@mapNotNull null
+                val url = runCatching { validateUrl(element.absUrl("href")).toString() }.getOrNull() ?: return@mapNotNull null
+                if (seen.add(url)) ExtractedLink(url, title.take(160)) else null
+            }.take(120).toList()
+        }
+
+        internal fun extractHtmlData(document: Document, urlHost: String, includeMetadata: Boolean = true): ExtractedPage {
+            val metadataLines = if (includeMetadata) extractStructuredMetadata(document) else emptyList()
             // Keep content inside form wrappers if present, removing site chrome, headers/menus, and hidden elements.
             document.select("script,style,noscript,iframe,svg,canvas,template,input,button,textarea,select,option,[hidden],[aria-hidden=true],[role=navigation],[role=menubar],[role=menu],[role=banner],menu,nav,footer,header:not(article header):not(main header)").remove()
             val bodyNode = document.body()
@@ -336,59 +345,11 @@ internal class PublicWebClient {
                 metadataLines + blocks
             }
             val text = boundedJoin(combinedBlocks.asSequence(), "\n\n")
-            val links = ArrayList<ExtractedLink>()
-            val seenUrls = HashSet<String>()
-            val primarySelector = when {
-                urlHost == "html.duckduckgo.com" -> "a.result__a[href]"
-                urlHost == "lite.duckduckgo.com" -> "a.result-link[href]"
-                urlHost == "bing.com" || urlHost.endsWith(".bing.com") ->
-                    if (document.location().substringBefore('?').contains("/search")) {
-                        "li.b_algo h2 a[href], li.b_algo h3 a[href], .b_algo h2 a[href], .b_algo h3 a[href], .b_algo a[href]"
-                    } else {
-                        "a[href]"
-                    }
-                else -> "a[href]"
-            }
-            fun collectLinksFrom(container: Element, selector: String) {
-                for (element in container.select(selector)) {
-                    if (links.size >= 120) break
-                    if (selector != "a[href]" && element.closest(".result--ad,.result--ad-domain,.ad,.b_ad") != null) continue
-                    val anchorText = element.text().trim()
-                        .ifEmpty { element.attr("aria-label").trim() }
-                        .ifEmpty { element.attr("title").trim() }
-                        .replace(Regex("\\s+"), " ")
-                    val rawHref = element.absUrl("href").ifBlank { continue }
-                    val target = runCatching { validateUrl(rawHref).toString() }.getOrNull() ?: continue
-                    val normalizedLabel = anchorText.lowercase()
-                    if (anchorText.isEmpty() || normalizedLabel in SKIP_CHROME_LINK_TEXT) continue
-                    if (!seenUrls.add(target)) continue
-                    val nearestCard = element.closest("li,article,section,tr,.result,.web-result,.b_algo,[data-idx]")
-                    val rowSnippet = element.closest("tr")?.nextElementSibling()?.selectFirst(".result-snippet")?.text()
-                    val compactCardText = nearestCard?.text().orEmpty().takeIf { it.length in 10..400 }?.removePrefix(anchorText)?.trim()
-                    val cardSnippet = rowSnippet
-                        ?: nearestCard?.selectFirst(".result__snippet,.b_caption p,.snippet,p,dd")?.text()
-                        ?: compactCardText
-                        ?: ""
-                    val cleanSnippet = cardSnippet.trim().replace(Regex("\\s+"), " ")
-                    val snippet = if (cleanSnippet.isNotEmpty() && cleanSnippet != anchorText) cleanSnippet.take(200) else ""
-                    links.add(ExtractedLink(target, anchorText.take(160), snippet))
-                }
-            }
-            collectLinksFrom(root, primarySelector)
-            if (links.size < 120 && bodyNode !== root) {
-                collectLinksFrom(bodyNode, primarySelector)
-            }
-            if (primarySelector != "a[href]" && links.isEmpty()) {
-                collectLinksFrom(root, "a[href]")
-                if (links.size < 120 && bodyNode !== root) {
-                    collectLinksFrom(bodyNode, "a[href]")
-                }
-            }
             return ExtractedPage(
                 title = document.title().trim().ifEmpty { urlHost }.take(200),
                 text = text.take(MAX_TEXT_CHARS),
                 truncated = text.length > MAX_TEXT_CHARS,
-                links = links
+                links = if (includeMetadata) extractLinks(root, "a[href]") else emptyList()
             )
         }
     }
@@ -433,6 +394,7 @@ internal class PublicWebClient {
     private val registered = ConcurrentHashMap.newKeySet<String>()
     private val cancelled = ConcurrentHashMap.newKeySet<String>()
     private val slots = Semaphore(6)
+    private val access = CrawlerAccess(USER_AGENT)
 
     fun cancel(id: String) {
         val prefix = "$id:"
@@ -451,41 +413,70 @@ internal class PublicWebClient {
         require(id.length <= 120 && registered.size < 64 && registered.add(id)) { "Duplicate or excessive request" }
     }
 
-    fun fetch(id: String, raw: String, forRendering: Boolean = false, script: Boolean = false): String {
+    data class Discovery(val selector: String, val nextSelector: String, val postQuery: Boolean)
+
+    fun fetch(id: String, raw: String, discovery: Discovery? = null, htmlOnly: Boolean = false): String {
         val acquired = slots.tryAcquire()
         try {
             require(acquired) { "Too many concurrent requests" }
             var url = validateUrl(raw)
-            // Submit the public no-JavaScript search form on the discovery request.
-            var searchForm = if ((id.endsWith(":ddg") || id.endsWith(":lite")) &&
-                ((url.host == "html.duckduckgo.com" && url.encodedPath == "/html/") ||
-                 (url.host == "lite.duckduckgo.com" && url.encodedPath == "/lite/"))) {
-                url.queryParameter("q")?.let { FormBody.Builder().add("q", it).build() }
+            val initialSite = url.topPrivateDomain() ?: url.host
+            var searchForm = if (discovery?.postQuery == true) {
+                url.queryParameter("q")?.let {
+                    FormBody.Builder().apply {
+                        url.queryParameterNames.forEach { name -> add(name, url.queryParameter(name).orEmpty()) }
+                    }.build()
+                }
             } else null
-            if (searchForm != null) url = url.newBuilder().removeAllQueryParameters("q").build()
+            if (searchForm != null) url = url.newBuilder().query(null).build()
             var referer: String? = null
-            val requestClient = client.newBuilder().cookieJar(EphemeralCookieJar()).build()
+            val builder = client.newBuilder().cookieJar(EphemeralCookieJar())
+            if (id.startsWith("research:")) {
+                val token = id.substringAfter(':').substringBefore(':')
+                val reserve = requireNotNull(researchQuota)
+                builder.addNetworkInterceptor { chain ->
+                    reserve(token, 0)
+                    val response = chain.proceed(chain.request())
+                    val body = response.body ?: return@addNetworkInterceptor response
+                    val limited = object : ForwardingSource(body.source()) {
+                        var credit = 0
+                        override fun read(sink: Buffer, byteCount: Long): Long {
+                            if (byteCount == 0L) return 0L
+                            if (credit == 0) credit = reserve(token, 32768)
+                            val count = super.read(sink, minOf(byteCount, credit.toLong()))
+                            if (count > 0) credit -= count.toInt()
+                            return count
+                        }
+                    }
+                    response.newBuilder().body(limited.buffer().asResponseBody(body.contentType(), body.contentLength())).build()
+                }
+            }
+            val requestClient = builder.build()
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(25)
             repeat(6) { redirect ->
                 check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
+                fun execute(request: Request): okhttp3.Response {
+                    val call = requestClient.newCall(request)
+                    active[id] = call
+                    if (cancelled.contains(id)) call.cancel()
+                    call.timeout().timeout(maxOf(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
+                    return call.execute()
+                }
+                if (htmlOnly) access.check(url, ::execute)
                 val requestBuilder = Request.Builder().url(url)
-                    .header("User-Agent", BROWSER_USER_AGENT)
-                    .header("Accept", if (script) "*/*" else "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,application/rss+xml,application/atom+xml,*/*;q=0.7")
+                    .header("User-Agent", USER_AGENT)
+                    .header("Accept", if (htmlOnly) "text/html,application/xhtml+xml" else "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,application/rss+xml,application/atom+xml,*/*;q=0.7")
                     .header("Accept-Language", "en-US,en;q=0.9")
                     .header("Upgrade-Insecure-Requests", "1")
-                    .header("Sec-Fetch-Dest", if (script) "script" else "document")
-                    .header("Sec-Fetch-Mode", if (script) "no-cors" else "navigate")
                     .header("Cache-Control", "no-cache")
                 if (referer != null) requestBuilder.header("Referer", referer!!)
                 searchForm?.let { requestBuilder.post(it) }
-                val call = requestClient.newCall(requestBuilder.build())
-                active[id] = call
-                if (cancelled.contains(id)) call.cancel()
-                call.timeout().timeout(maxOf(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS)
-                call.execute().use { response ->
+                execute(requestBuilder.build()).use { response ->
+                    if (htmlOnly) access.observe(url, response)
                     if (response.code in listOf(301, 302, 303, 307, 308)) {
                         require(redirect < 5) { "Too many redirects" }
                         val target = validateUrl(url.resolve(response.header("Location") ?: error("Invalid redirect"))?.toString() ?: error("Invalid redirect"))
+                        require(!htmlOnly || (target.topPrivateDomain() ?: target.host) == initialSite) { "Unrelated redirect destination" }
                         if (response.code != 307 && response.code != 308) searchForm = null
                         require(searchForm == null || target.host == url.host) { "Unexpected search form redirect" }
                         referer = if (target.host == url.host) url.toString() else null
@@ -495,7 +486,7 @@ internal class PublicWebClient {
                     require(response.isSuccessful) { "Source unavailable (${response.code})" }
                     val body = response.body ?: error("Empty response")
                     val mime = body.contentType()?.let { "${it.type}/${it.subtype}" }?.lowercase() ?: ""
-                    if (script) require(mime in setOf("text/javascript", "application/javascript", "application/x-javascript", "text/ecmascript")) { "Unsupported script type" }
+                    if (htmlOnly) require(mime == "text/html" || mime == "application/xhtml+xml") { "Publisher HTML unavailable" }
                     else require(mime in setOf("text/html", "application/xhtml+xml", "application/json", "text/plain", "application/rss+xml", "application/atom+xml", "text/xml", "application/xml")) { "Unsupported content type ($mime)" }
                     require(body.contentLength() <= MAX_BYTES) { "Response too large" }
                     val bytes = ByteArrayOutputStream()
@@ -510,19 +501,10 @@ internal class PublicWebClient {
                         }
                     }
                     val html = bytes.toString(body.contentType()?.charset(Charsets.UTF_8)?.name() ?: "UTF-8")
-                    if (script) {
-                        require(url.host == validateUrl(raw).host && html.length <= 256000)
-                        return html
-                    }
                     val result = JSONObject().put("url", url.toString()).put("mimeType", mime)
                         .put("httpStatus", response.code)
                         .put("canStore", !response.cacheControl.noStore && !response.cacheControl.isPrivate)
                         .put("fetchedAt", java.time.Instant.now().toString())
-                    if (forRendering) {
-                        require(mime == "text/html" || mime == "application/xhtml+xml") { "Rendering requires HTML content" }
-                        require(html.length <= MAX_RENDER_HTML_CHARS && html.count { it == '<' } <= MAX_TAG_COUNT) { "Page markup is too complex" }
-                        return result.put("html", html).toString()
-                    }
                     if (mime == "application/json" || mime == "text/plain") {
                         return result.put("title", url.host).put("text", html.take(MAX_TEXT_CHARS)).put("links", JSONArray())
                             .put("truncated", html.length > MAX_TEXT_CHARS).toString()
@@ -558,12 +540,33 @@ internal class PublicWebClient {
                         return result.put("title", feedTitle).put("text", feedText.take(MAX_TEXT_CHARS))
                             .put("links", feedLinks).put("truncated", feedText.length > MAX_TEXT_CHARS).toString()
                     }
-                    val extracted = extractHtmlData(document, url.host)
+                    if (discovery != null) {
+                        val links = JSONArray()
+                        extractLinks(document, discovery.selector).forEach { link ->
+                            links.put(JSONObject().put("url", link.url).put("title", link.title))
+                        }
+                        val control = discovery.nextSelector.takeIf { it.isNotBlank() }?.let(document::selectFirst)
+                        val form = control?.closest("form")
+                        val next = if (form != null && control?.tagName() != "a") {
+                            val target = url.resolve(form.attr("action"))
+                            val fields = form.select("input[type=hidden][name]")
+                            if (target != null && target.host == url.host && fields.size <= 24 && fields.any { it.attr("name") == "q" }) {
+                                result.put("nextPost", form.attr("method").equals("post", ignoreCase = true))
+                                target.newBuilder().query(null).apply {
+                                    fields.forEach { addQueryParameter(it.attr("name"), it.attr("value")) }
+                                }.build().toString().takeIf { it.length <= 2048 }
+                            } else null
+                        } else control?.absUrl("href")
+                        val challenged = response.code == 202 || document.selectFirst(
+                            "form#challenge-form,form#anomaly-form,#b_captcha,.anomaly-modal,#challenge-running"
+                        ) != null
+                        return result.put("links", links).put("next", next).put("challenged", challenged).toString()
+                    }
+                    val extracted = extractHtmlData(document, url.host, includeMetadata = !htmlOnly)
                     check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
                     val jsonLinks = JSONArray()
                     extracted.links.forEach { link ->
                         val item = JSONObject().put("url", link.url).put("title", link.title)
-                        if (link.snippet.isNotEmpty()) item.put("snippet", link.snippet)
                         jsonLinks.put(item)
                     }
                     return result

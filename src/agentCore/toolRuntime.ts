@@ -3,7 +3,8 @@ import { NativeEventEmitter, Platform } from 'react-native';
 import NativeAgentTools from '../native/turbo_modules/AgentTools/NativeAgentTools';
 import { createToolRegistry } from '../plugins/registerPlugins';
 import type { ToolRegistry } from './registry';
-import type { EvidenceSource, ToolActivity } from './types';
+import type { BackgroundRequest, EvidenceSource, InitialToolCall, ToolActivity } from './types';
+import { backgroundEnabled, cancelBackground } from './background';
 
 const ENABLED_KEY = '@aotg/tools/enabled';
 export const areToolsAvailable = Platform.OS === 'android' && !!NativeAgentTools;
@@ -16,8 +17,17 @@ let initialization: Promise<ToolRegistry> | undefined;
 let lastActivity: ToolActivity | undefined;
 let activeGenerationId: string | undefined;
 let turn = {};
+let userText = '';
 let enabled = false;
 let modelSupportsTools = false;
+
+type LiveScheduler = (request: BackgroundRequest, turnId: string, transcript: string, signal: AbortSignal) => Promise<string>;
+let liveScheduler: LiveScheduler | undefined;
+
+export function bindLiveScheduler(schedule: LiveScheduler) {
+  liveScheduler = schedule;
+  return () => { if (liveScheduler === schedule) liveScheduler = undefined; };
+}
 
 interface ToolRequest {
   requestId: string;
@@ -74,13 +84,15 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
   try {
     if (!enabled || !modelSupportsTools) throw new Error('Online tools are disabled');
     const result = await Promise.race([registry.execute(event.name, JSON.parse(event.argumentsJson), {
-      requestId: event.requestId, generationId: event.generationId, turn,
+      requestId: event.requestId, generationId: event.generationId, turn, mode: activity.mode, userText,
+      scheduleBackground: activity.mode === 'live' && liveScheduler
+        ? request => liveScheduler!(request, event.generationId, userText, controller.signal) : undefined,
       signal: controller.signal, maxResultBytes: Math.max(256, Math.min(20000, event.maxResultBytes)),
     }), aborted]);
     if (controller.signal.aborted) return;
     const { userMessage, ...nativeResult } = result;
     const accepted = await NativeAgentTools?.resolveTool(event.requestId, JSON.stringify(nativeResult));
-    if (accepted) {
+    if (accepted && !controller.signal.aborted && activeGenerationId === event.generationId) {
       const nextState: ToolActivity['state'] =
         result.status === 'ok'
           ? 'complete'
@@ -127,6 +139,12 @@ export function initializeTools(): Promise<ToolRegistry> {
     if (areToolsAvailable && NativeAgentTools) {
       const emitter = new NativeEventEmitter(NativeAgentTools);
       // Process-lifetime listeners: tool execution survives screen unmounts.
+      emitter.addListener('onAgentRouteRequest', event => {
+        if (!event || !('requestId' in event) || !('text' in event)) return;
+        const { requestId, text } = event;
+        if (typeof requestId !== 'string' || typeof text !== 'string') return;
+        routeExplicitRequest(text).then(call => NativeAgentTools?.resolveRoute(requestId, call ? JSON.stringify(call) : '')).catch(() => {});
+      });
       emitter.addListener('onAgentToolRequest', event => { if (isToolRequest(event)) handleRequest(registry, event).catch(() => {}); });
       emitter.addListener('onAgentToolCancelled', event => {
         if (event && typeof event === 'object' && 'requestId' in event && typeof event.requestId === 'string') {
@@ -146,6 +164,7 @@ export function initializeTools(): Promise<ToolRegistry> {
               controller.abort();
             });
             turn = {};
+            userText = 'userText' in event && typeof event.userText === 'string' ? event.userText : '';
             turnSources.clear();
           }
           activeGenerationId = event.generationId;
@@ -159,6 +178,15 @@ export function initializeTools(): Promise<ToolRegistry> {
   return initialization;
 }
 
+export async function routeExplicitRequest(text: string): Promise<InitialToolCall | undefined> {
+  const registry = await initializeTools();
+  if (!enabled || !modelSupportsTools) return;
+  for (const plugin of registry.getPlugins()) {
+    const call = plugin.routeExplicitRequest?.(text);
+    if (call && plugin.tools.some(tool => tool.name === call.name)) return call;
+  }
+}
+
 export function getModelSupportsTools(): boolean {
   return modelSupportsTools;
 }
@@ -166,12 +194,15 @@ export function getModelSupportsTools(): boolean {
 export async function prepareModelTools(supported: boolean): Promise<void> {
   const registry = await initializeTools();
   modelSupportsTools = supported;
-  const definitions = enabled && supported ? registry.descriptions() : [];
+  const background = registry.getPlugins().flatMap(p => p.background ? [p.background] : []);
+  const deep = enabled && supported && !!NativeAgentTools?.scheduleResearch && background.length > 0 &&
+    await backgroundEnabled().catch(() => false);
+  const definitions = enabled && supported ? registry.descriptions().filter(tool =>
+    deep || !background.some(p => p.tool === tool.name)) : [];
   const instructions = definitions.length ? [
-    'Tools:',
-    ...definitions.map(tool => `${tool.name}: ${tool.description}`),
-    'Rules:',
+    'Tools: ' + definitions.map(tool => tool.name).join(', '),
     ...registry.getPlugins().map(plugin => plugin.instructions).filter(Boolean),
+    ...(deep ? background.map(p => p.instruction) : []),
   ].join('\n') : '';
   await NativeAgentTools?.configure(JSON.stringify(definitions), instructions);
 }
@@ -191,6 +222,7 @@ export async function setToolsEnabled(value: boolean): Promise<void> {
       controller.abort();
     });
   }
+  if (!value && NativeAgentTools?.cancelResearch) await cancelBackground();
   await prepareModelTools(modelSupportsTools);
   enabledListeners.forEach(listener => listener(enabled));
 }

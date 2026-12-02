@@ -5,6 +5,8 @@ import { setIsGenerating as setReduxIsGenerating } from '../store/slices/llmSlic
 import LLMService, { BackendType, TokenEvent } from '../services/llmService';
 import { InitializeResult } from '../native/turbo_modules/LLM/NativeLLM';
 
+import type { ChatTurn } from '../agentCore/chatTurn';
+
 export interface UseLLMReturn {
   isLoaded: boolean;
   isGenerating: boolean;
@@ -12,9 +14,9 @@ export interface UseLLMReturn {
   streamedText: string;
   error: string | null;
   loadModel: (modelPath: string, backend?: BackendType, supportedBackends?: BackendType[], isVision?: boolean, maxContextLength?: number, isAudio?: boolean, supportsFunctionCalling?: boolean) => Promise<InitializeResult>;
-  generate: (prompt: string, onToken?: (token: string) => void) => Promise<string>;
-  generateWithVision: (prompt: string, imagePath: string, onToken?: (token: string) => void) => Promise<string>;
-  generateWithAudio: (prompt: string, audioPath: string, onToken?: (token: string) => void) => Promise<string>;
+  generate: (prompt: string, onToken?: (token: string) => void, turn?: ChatTurn) => Promise<string>;
+  generateWithVision: (prompt: string, imagePath: string, onToken?: (token: string) => void, turn?: ChatTurn) => Promise<string>;
+  generateWithAudio: (prompt: string, audioPath: string, onToken?: (token: string) => void, turn?: ChatTurn) => Promise<string>;
   stopGeneration: () => Promise<boolean>;
   unloadModel: () => Promise<boolean>;
 }
@@ -73,7 +75,7 @@ export const useLLM = (): UseLLMReturn => {
   );
 
   const generate = useCallback(
-    async (prompt: string, onToken?: (token: string) => void): Promise<string> => {
+    async (prompt: string, onToken?: (token: string) => void, turn?: ChatTurn): Promise<string> => {
       setError(null);
       setIsGenerating(true);
       setStreamedText('');
@@ -105,7 +107,7 @@ export const useLLM = (): UseLLMReturn => {
                 cleanupRef.current = null;
               }
               reject(new Error(errorEvent.error));
-            }
+            }, '', turn
           );
       } catch (err: any) {
         setIsGenerating(false);
@@ -121,7 +123,8 @@ export const useLLM = (): UseLLMReturn => {
     async (
       prompt: string,
       imagePath: string,
-      onToken?: (token: string) => void
+      onToken?: (token: string) => void,
+      turn?: ChatTurn
     ): Promise<string> => {
       setError(null);
       setIsGenerating(true);
@@ -136,7 +139,7 @@ export const useLLM = (): UseLLMReturn => {
             if (onToken) {
               onToken(chunk);
             }
-          }
+          }, '', turn
         );
         setIsGenerating(false);
         setStreamedText(result);
@@ -154,7 +157,8 @@ export const useLLM = (): UseLLMReturn => {
     async (
       prompt: string,
       audioPath: string,
-      onToken?: (token: string) => void
+      onToken?: (token: string) => void,
+      turn?: ChatTurn
     ): Promise<string> => {
       setError(null);
       setIsGenerating(true);
@@ -169,7 +173,7 @@ export const useLLM = (): UseLLMReturn => {
             if (onToken) {
               onToken(chunk);
             }
-          }
+          }, '', turn
         );
         setIsGenerating(false);
         setStreamedText(result);

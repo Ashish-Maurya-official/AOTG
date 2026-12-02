@@ -3,7 +3,8 @@ import { Alert, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
-import { clearToolActivity, prepareModelTools } from '../agentCore/toolRuntime';
+import { bindLiveScheduler, clearToolActivity, prepareModelTools } from '../agentCore/toolRuntime';
+import { backgroundMessage, pendingText, scheduleBackground } from '../agentCore/background';
 import {
   AVAILABLE_MODELS,
   setLoadedModel,
@@ -42,6 +43,7 @@ import {
 import LLMService from '../services/llmService';
 import liveAudioService from '../services/liveAudioService';
 import { ChatMessage } from '../services/chatStorageService';
+import { recentExchanges, turnInstruction } from '../agentCore/chatTurn';
 
 export interface UseLiveAudioOptions {
   activeSessionIdRef: React.MutableRefObject<string | null>;
@@ -98,11 +100,31 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   const sessionAttemptIdRef = useRef(0);
   const speechActiveRef = useRef(false);
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const liveTurnRef = useRef('');
+  const scheduledTurns = useRef(new Set<string>());
   const unsubscribersRef = useRef<Array<() => void>>([]);
   const selectedModelRef = useRef(selectedModel);
   selectedModelRef.current = selectedModel;
   const activeBackendRef = useRef(activeBackend || 'GPU');
   activeBackendRef.current = activeBackend || 'GPU';
+
+  useEffect(() => bindLiveScheduler(async (request, turnId, transcript, signal) => {
+    const operation = persistQueueRef.current.then(async () => {
+      if (signal.aborted || !sessionRunningRef.current || liveTurnRef.current !== turnId) return 'Research cancelled.';
+      if (scheduledTurns.current.has(turnId)) return 'This request was already handled.';
+      const job = backgroundMessage(request, selectedModelRef.current.id);
+      const persisted = await liveAudioService.persistLiveTurnToStorage({
+        sessionId: activeSessionIdRef.current, currentMessages: messagesRef.current,
+        userText: transcript, assistantText: pendingText, background: job,
+        modelName: selectedModelRef.current.name, backend: activeBackendRef.current,
+      });
+      scheduledTurns.current.add(turnId);
+      onSessionTurnsPersisted(persisted.sessionId, persisted.addedMessages);
+      return scheduleBackground(job.id, signal);
+    });
+    persistQueueRef.current = operation.then(() => {}, () => {});
+    return operation;
+  }), [activeSessionIdRef, messagesRef, onSessionTurnsPersisted]);
   const ttsEnginePrefRef = useRef<LiveTtsEnginePref>(liveTalk.ttsEnginePref);
   ttsEnginePrefRef.current = liveTalk.ttsEnginePref;
   const selectedVoiceIdRef = useRef<string>(liveTalk.selectedVoiceId);
@@ -393,6 +415,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
           dispatch(setSessionState(ev.state as LiveTalkState));
         }),
         liveAudioService.onTranscriptDelta((ev) => {
+          if (ev.role === 'user') liveTurnRef.current = ev.turnId;
           dispatch(
             applyTranscriptDelta({
               turnId: ev.turnId,
@@ -413,6 +436,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
           );
           persistQueueRef.current = persistQueueRef.current
             .then(async () => {
+              if (scheduledTurns.current.delete(ev.turnId)) return;
               const persisted = await liveAudioService.persistLiveTurnToStorage({
                 sessionId: activeSessionIdRef.current,
                 currentMessages: messagesRef.current,
@@ -456,14 +480,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       ];
       unsubscribersRef.current = subs;
 
-      const seedHistory = messagesRef.current
-        .filter((m) => m.text.trim().length > 0)
-        .slice(-10)
-        .map((m) => ({
-          role: m.role,
-          text: m.text.replace(/\n\nSources checked:[\s\S]*$/, '').trim(),
-        }))
-        .filter((m) => m.text.length > 0);
+      const seedHistory = recentExchanges(messagesRef.current);
 
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
       const startRes = await liveAudioService.startSession({
@@ -471,7 +488,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         backend: preferredBackend,
         supportsAudio: !!model.supportsAudio,
         maxContextLength: model.maxContextLength,
-        systemInstruction: '',
+        systemInstruction: turnInstruction,
         seedHistory,
         useDeviceAsrFallback: !model.supportsAudio,
         vadSensitivity: 0.55,

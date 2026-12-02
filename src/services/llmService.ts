@@ -5,6 +5,7 @@ import NativeLLM, {
   ContextUsage,
 } from '../native/turbo_modules/LLM/NativeLLM';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
+import type { ChatTurn } from '../agentCore/chatTurn';
 
 export type { ContextUsage };
 
@@ -286,6 +287,7 @@ class LLMServiceImpl {
     onComplete?: (event: GenerationCompleteEvent) => void,
     onError?: (event: GenerationErrorEvent) => void,
     ownerId: string = '',
+    turn?: ChatTurn,
   ): Promise<() => void> {
     if (!this.eventEmitter) throw new Error('Local inference is unavailable');
     const requestId = `${Date.now()}-${++this.requestSequence}`;
@@ -339,7 +341,8 @@ class LLMServiceImpl {
     }
 
     try {
-      await NativeLLM.startGeneration(prompt, requestId, ownerId);
+      if (turn && !ownerId) await NativeLLM.startChatTurn(prompt, '', '', requestId, JSON.stringify(turn));
+      else await NativeLLM.startGeneration(prompt, requestId, ownerId);
     } catch (err) {
       subscriptions.forEach((sub) => sub.remove());
       throw err;
@@ -416,6 +419,7 @@ class LLMServiceImpl {
     imagePath: string,
     onStream?: (chunk: string) => void,
     ownerId: string = '',
+    turn?: ChatTurn,
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
     const requestId = `${Date.now()}-${++this.requestSequence}`;
@@ -459,7 +463,8 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithImage(prompt, imagePath, requestId, ownerId);
+        if (turn && !ownerId) await NativeLLM.startChatTurn(prompt, 'image', imagePath, requestId, JSON.stringify(turn));
+        else await NativeLLM.startGenerationWithImage(prompt, imagePath, requestId, ownerId);
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -483,6 +488,7 @@ class LLMServiceImpl {
     audioPath: string,
     onStream?: (chunk: string) => void,
     ownerId: string = '',
+    turn?: ChatTurn,
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
     const requestId = `${Date.now()}-${++this.requestSequence}`;
@@ -526,7 +532,8 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithAudio(prompt, audioPath, requestId, ownerId);
+        if (turn && !ownerId) await NativeLLM.startChatTurn(prompt, 'audio', audioPath, requestId, JSON.stringify(turn));
+        else await NativeLLM.startGenerationWithAudio(prompt, audioPath, requestId, ownerId);
       } catch (err) {
         if (!settled) {
           settled = true;

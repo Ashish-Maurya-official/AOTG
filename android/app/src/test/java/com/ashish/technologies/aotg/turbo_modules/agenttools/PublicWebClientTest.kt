@@ -46,7 +46,7 @@ class PublicWebClientTest {
         assertEquals("Name | Price", PublicWebClient.boundedJoin(sequenceOf("Name", "Price"), " | "))
     }
 
-    @Test fun extractsStructuredMetadataWeatherDivMetricsAndSearchSnippets() {
+    @Test fun extractsStructuredMetadataWeatherDivMetricsAndPublisherLinks() {
         val html = """
             <html>
               <head>
@@ -75,10 +75,9 @@ class PublicWebClientTest {
         assertFalse(text.contains("Sign In"))
         assertEquals(1, payload.links.size)
         assertEquals("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fmausam.imd.gov.in%2F", payload.links[0].url)
-        assertEquals("Official forecast for India", payload.links[0].snippet)
     }
 
-    @Test fun extractsMobileBingH3AndFallbackSearchLinks() {
+    @Test fun discoverySelectsOnlyRecognizedOrganicAnchors() {
         val mobileHtml = """
             <html>
               <body>
@@ -91,13 +90,10 @@ class PublicWebClientTest {
               </body>
             </html>
         """.trimIndent()
-        val mobilePayload = PublicWebClient.extractHtmlData(
-            org.jsoup.Jsoup.parse(mobileHtml, "https://m.bing.com/search?q=prime+minister+india"),
-            "m.bing.com",
-        )
-        assertEquals(1, mobilePayload.links.size)
-        assertEquals("https://en.wikipedia.org/wiki/Prime_Minister_of_India", mobilePayload.links[0].url)
-        assertEquals("Head of government of the Republic of India", mobilePayload.links[0].snippet)
+        val selector = ".b_algo h2 a[href], .b_algo h3 a[href]"
+        val mobile = PublicWebClient.extractLinks(org.jsoup.Jsoup.parse(mobileHtml, "https://m.bing.com/search"), selector)
+        assertEquals(1, mobile.size)
+        assertEquals("https://en.wikipedia.org/wiki/Prime_Minister_of_India", mobile.single().url)
 
         val fallbackHtml = """
             <html>
@@ -110,12 +106,7 @@ class PublicWebClientTest {
               </body>
             </html>
         """.trimIndent()
-        val fallbackPayload = PublicWebClient.extractHtmlData(
-            org.jsoup.Jsoup.parse(fallbackHtml, "https://www.bing.com/search?q=prime+minister+india"),
-            "www.bing.com",
-        )
-        assertEquals(1, fallbackPayload.links.size)
-        assertEquals("https://www.pmindia.gov.in/en/", fallbackPayload.links[0].url)
+        assertTrue(PublicWebClient.extractLinks(org.jsoup.Jsoup.parse(fallbackHtml, "https://www.bing.com/search"), selector).isEmpty())
     }
 
     @Test fun keepsLargerMainWhenSingleArticleIsSmallWidget() {

@@ -8,6 +8,7 @@ import com.ashish.technologies.aotg.NativeLLMSpec
 import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAudioModule
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
+import com.ashish.technologies.aotg.turbo_modules.agenttools.ResearchJob
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -23,6 +24,7 @@ import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.ai.edge.litertlm.ToolCall
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -98,7 +100,9 @@ class LLMModule(
     private data class LiveConversationSpec(
         val systemInstruction: String?,
         val initialMessages: List<LiveTurnMessage>,
-        val disableThinking: Boolean
+        val disableThinking: Boolean,
+        val explicitCall: ToolCall? = null,
+        val question: String = ""
     )
 
     private val executor: ExecutorService = Executors.newCachedThreadPool()
@@ -121,7 +125,9 @@ class LLMModule(
     private class GenerationSession(
         val isLiveTurn: Boolean = false,
         val requestId: String = UUID.randomUUID().toString(),
-        val ownerId: String = ""
+        val ownerId: String = "",
+        val userText: String = "",
+        val explicitCall: ToolCall? = null
     ) {
         val stop = AtomicBoolean(false)
         val pendingStart = AtomicBoolean(true)
@@ -215,6 +221,7 @@ class LLMModule(
     private val isInitializing = AtomicBoolean(false)
     @Volatile private var conversationNeedsReset: Boolean = false
     private var conversationCatalog: AgentToolBridge.Catalog? = null
+    private var seededCall: ToolCall? = null
     @Volatile private var toolsUnsupportedByEngine: Boolean = false
     @Volatile private var activeLiveConversationSpec: LiveConversationSpec? = null
 
@@ -264,6 +271,7 @@ class LLMModule(
         val providers = effectiveCatalog?.providers().orEmpty()
         val toolInstruction = effectiveCatalog?.instructions.orEmpty()
         if (spec == null && providers.isEmpty()) {
+            seededCall = null
             return eng.createConversation().also { conversationCatalog = catalog }
         }
         val extraSystem = (spec?.initialMessages ?: emptyList())
@@ -280,8 +288,9 @@ class LLMModule(
         }
         val sampler = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7)
         fun buildConfig(includeTools: Boolean, includeThinking: Boolean): ConversationConfig {
+            seededCall = if (includeTools) spec?.explicitCall else null
             val combinedSystem = listOfNotNull(
-                spec?.systemInstruction?.trim()?.takeIf { it.isNotEmpty() },
+                spec?.systemInstruction?.trim()?.takeIf { it.isNotEmpty() }?.replace("{{deviceTime}}", java.time.ZonedDateTime.now().toString()),
                 if (includeTools) toolInstruction.takeIf { it.isNotEmpty() } else null,
                 *extraSystem.toTypedArray()
             ).joinToString("\n\n").trim()
@@ -290,7 +299,9 @@ class LLMModule(
                 ?.let { Contents.of(Content.Text(it)) }
             return ConversationConfig(
                 systemInstruction = sysContents,
-                initialMessages = seedMessages,
+                initialMessages = if (includeTools && spec?.explicitCall != null)
+                    seedMessages + Message.user(spec.question) + Message.model(Contents.of(emptyList<Content>()), listOf(spec.explicitCall))
+                else seedMessages,
                 tools = if (includeTools) providers else emptyList(),
                 automaticToolCalling = false,
                 samplerConfig = sampler,
@@ -1068,12 +1079,16 @@ class LLMModule(
         requestId: String,
         ownerId: String,
         needsVisionRestore: Boolean = false,
+        researchText: Boolean = false,
+        turnSpec: LiveConversationSpec? = null,
+        userText: String = "",
         buildContents: () -> Contents,
         promise: Promise
     ) {
         try {
             requireModelOwner(ownerId)
-            check(ownerId.isEmpty() || AgentForegroundService.canAct(reactApplicationContext, ownerId)) { "Agent task is paused or stopped" }
+            check(ownerId.isEmpty() || (researchText && ResearchJob.ownsModelTurn(ownerId)) ||
+                AgentForegroundService.canAct(reactApplicationContext, ownerId)) { "Agent task is paused or stopped" }
         } catch (error: Exception) {
             promise.reject("ERR_MODEL_OWNER", error.message, error)
             return
@@ -1094,7 +1109,7 @@ class LLMModule(
         }
 
         val previous = currentSession
-        val session = GenerationSession(isLiveTurn = false, requestId = requestId, ownerId = ownerId)
+        val session = GenerationSession(isLiveTurn = false, requestId = requestId, ownerId = ownerId, userText = userText, explicitCall = turnSpec?.explicitCall)
         currentSession = session
         promise.resolve(true)
 
@@ -1103,7 +1118,8 @@ class LLMModule(
                 var conv: Conversation? = null
                 lifecycleMutex.withLock {
                     requireModelOwner(ownerId)
-                    check(ownerId.isEmpty() || AgentForegroundService.canAct(reactApplicationContext, ownerId)) { "Agent task is paused or stopped" }
+                    check(ownerId.isEmpty() || (researchText && ResearchJob.ownsModelTurn(ownerId)) ||
+                        AgentForegroundService.canAct(reactApplicationContext, ownerId)) { "Agent task is paused or stopped" }
                     if (session.stop.get()) {
                         session.pendingStart.set(false)
                         return@withLock
@@ -1111,7 +1127,8 @@ class LLMModule(
 
                     awaitSessionAndRecreateLocked(
                         targetSession = if (previous !== session) previous else null,
-                        clearSpecToDefault = activeLiveConversationSpec != null
+                        overrideSpec = turnSpec,
+                        clearSpecToDefault = turnSpec == null && activeLiveConversationSpec != null
                     )
 
                     if (needsVisionRestore && requestedIsVision && !activeIsVision && currentModelPath != null) {
@@ -1124,7 +1141,7 @@ class LLMModule(
                                 wantVision = true,
                                 wantAudio = requestedIsAudio,
                                 effectiveMaxTokens = activeMaxTokens,
-                                convSpec = null
+                                convSpec = turnSpec
                             )
                         }
                     }
@@ -1193,8 +1210,34 @@ class LLMModule(
     /**
      * Real LiteRT-LM Output Generation using streaming conversation
      */
+    override fun startChatTurn(prompt: String, mediaType: String, mediaPath: String, requestId: String, turnJson: String, promise: Promise) {
+        try {
+            val turn = JSONObject(turnJson)
+            val history = turn.getJSONArray("history")
+            require(history.length() <= 4 && mediaType in setOf("", "image", "audio"))
+            val messages = (0 until history.length()).map { index ->
+                val item = history.getJSONObject(index)
+                val role = item.getString("role")
+                require(role == "user" || role == "assistant")
+                LiveTurnMessage(role, item.getString("text"))
+            }
+            val call = if (mediaType.isEmpty()) AgentToolBridge.parseRoute(turn.optJSONObject("initialCall")) else null
+            val spec = LiveConversationSpec(turn.getString("instruction"), messages, turn.getBoolean("disableThinking"), call, prompt)
+            startGenerationInternal(requestId, "", needsVisionRestore = mediaType == "image", turnSpec = spec,
+                userText = turn.getString("userText"), buildContents = {
+                    val text = Content.Text(prompt)
+                    val file = File(mediaPath)
+                    if (mediaType.isEmpty() || !file.isFile || file.length() == 0L) Contents.of(text)
+                    else if (mediaType == "image") Contents.of(Content.ImageFile(mediaPath), text)
+                    else Contents.of(Content.AudioFile(mediaPath), text)
+                }, promise = promise)
+        } catch (error: Exception) {
+            promise.reject("ERR_CHAT_TURN", "Invalid chat turn", error)
+        }
+    }
+
     override fun startGeneration(prompt: String, requestId: String, ownerId: String, promise: Promise) {
-        startGenerationInternal(requestId, ownerId, buildContents = { Contents.of(Content.Text(prompt)) }, promise = promise)
+        startGenerationInternal(requestId, ownerId, researchText = true, buildContents = { Contents.of(Content.Text(prompt)) }, promise = promise)
     }
 
     /**
@@ -1502,7 +1545,9 @@ class LLMModule(
     internal suspend fun stopAndRebuildLiveConversation(
         systemInstruction: String?,
         committedHistory: List<LiveTurnMessage>,
-        disableThinking: Boolean = true
+        disableThinking: Boolean = true,
+        explicitCall: ToolCall? = null,
+        question: String = ""
     ): Boolean {
         if (hasAgentOwner()) return false
         currentSession?.let { active ->
@@ -1520,7 +1565,9 @@ class LLMModule(
                 val spec = LiveConversationSpec(
                     systemInstruction = systemInstruction,
                     initialMessages = committedHistory,
-                    disableThinking = disableThinking
+                    disableThinking = disableThinking,
+                    explicitCall = explicitCall,
+                    question = question
                 )
                 awaitSessionAndRecreateLocked(
                     targetSession = currentSession,
@@ -1578,17 +1625,22 @@ class LLMModule(
      */
     internal fun sendLiveTextAsync(
         prompt: String,
-        listener: LiveGenerationListener
+        listener: LiveGenerationListener,
+        explicitCall: ToolCall? = null,
+        turnId: String = UUID.randomUUID().toString()
     ): Job {
-        return startLiveTurnInternal(Contents.of(Content.Text(prompt)), listener)
+        return startLiveTurnInternal(Contents.of(Content.Text(prompt)), listener, prompt, explicitCall, turnId)
     }
 
     private fun startLiveTurnInternal(
         contents: Contents,
-        listener: LiveGenerationListener
+        listener: LiveGenerationListener,
+        userText: String = "",
+        explicitCall: ToolCall? = null,
+        turnId: String = UUID.randomUUID().toString()
     ): Job {
         val previous = currentSession
-        val session = GenerationSession(isLiveTurn = true)
+        val session = GenerationSession(isLiveTurn = true, requestId = turnId, userText = userText, explicitCall = explicitCall)
         currentSession = session
 
         val job = coroutineScope.launch(actorDispatcher, start = CoroutineStart.LAZY) {
@@ -1686,11 +1738,14 @@ class LLMModule(
         val sources = linkedMapOf<String, JSONObject>()
         val started = System.nanoTime()
         val mode = if (session.isLiveTurn) "live" else "chat"
-        if (session.ownerId.isEmpty()) AgentToolBridge.beginTurn(reactContext, session.requestId, mode)
+        if (session.ownerId.isEmpty()) AgentToolBridge.beginTurn(reactContext, session.requestId, mode, session.userText)
         while (!session.stop.get()) {
-            val requested = mutableListOf<com.google.ai.edge.litertlm.ToolCall>()
+            val requested = mutableListOf<ToolCall>()
             var emittedInIteration = false
-            conv.sendMessageAsync(message).collect { part ->
+            val forced = session.explicitCall
+            if (iteration == 0 && forced != null && forced == seededCall) {
+                requested.add(forced)
+            } else conv.sendMessageAsync(message).collect { part ->
                 if (!session.stop.get()) {
                     requested.addAll(part.toolCalls)
                     val text = part.toString()
@@ -1734,6 +1789,7 @@ class LLMModule(
                 message = Message.tool(Contents.of(limitResponses))
                 continue
             }
+            val terminal = mutableListOf<String>()
             val responses = requested.map { call ->
                 calls++
                 val json = if (session.ownerId.isNotEmpty()) AgentToolBridge.unavailable("Tools are unavailable in an accessibility task")
@@ -1741,6 +1797,7 @@ class LLMModule(
                         !session.stop.get() && currentSession === session
                     }
                 val result = JSONObject(json)
+                result.optString("finalText").takeIf { it.isNotBlank() }?.let { terminal.add(it) }
                 val refs = result.optJSONArray("sources")
                 if (refs != null) for (index in 0 until minOf(5, refs.length())) {
                     val source = refs.optJSONObject(index) ?: continue
@@ -1752,6 +1809,12 @@ class LLMModule(
                 Content.ToolResponse(call.name, AgentToolBridge.responseValue(result))
             }
             if (session.stop.get()) break
+            if (terminal.size == requested.size && sources.isEmpty()) {
+                conversationNeedsReset = true
+                if (lastChar != null && !lastChar!!.isWhitespace()) onChunk("\n\n")
+                onChunk(terminal.distinct().joinToString(" "))
+                break
+            }
             message = Message.tool(Contents.of(responses))
         }
         if (session.stop.get() || sources.isEmpty()) return ""

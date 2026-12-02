@@ -33,6 +33,7 @@ export interface Spec extends TurboModule {
   getModelsDirectory(): Promise<string>;
 
   initialize(modelPath: string, backend: string, isVision: boolean, isAudio: boolean, maxContextLength: number): Promise<InitializeResult>;
+  startChatTurn(prompt: string, mediaType: string, mediaPath: string, requestId: string, turnJson: string): Promise<boolean>;
   /** Text-only generation */
   startGeneration(prompt: string, requestId: string, ownerId: string): Promise<boolean>;
   /** Multimodal generation with optional image — imagePath is an absolute file path on device */

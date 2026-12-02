@@ -94,9 +94,18 @@ export class ToolRegistry {
     if (context.signal.aborted) throw new Error('Task cancelled');
     const tool = this.tools.get(name);
     if (!tool) return { status: 'unavailable', content: 'This capability is not installed.' };
+    const legacy = tool.legacyBooleanArgs;
+    if (legacy && input && typeof input === 'object' && !Array.isArray(input)) {
+      input = Object.fromEntries(Object.entries(input).filter(([key, value]) => !(legacy.includes(key) && typeof value === 'boolean')));
+    }
     const args = validate(input, tool.parameters) as Record<string, JsonValue>;
     const result = await tool.execute(args, context);
     if (context.signal.aborted) throw new Error('Task cancelled');
-    return packToolResult(result, context.maxResultBytes);
+    const packed = packToolResult(result, context.maxResultBytes);
+    if (result.finalText && !packed.sources?.length) {
+      const wire = { status: packed.status, content: '', finalText: result.finalText };
+      if (utf8Length(JSON.stringify(wire)) <= context.maxResultBytes) return { ...wire, userMessage: result.userMessage };
+    }
+    return packed;
   }
 }

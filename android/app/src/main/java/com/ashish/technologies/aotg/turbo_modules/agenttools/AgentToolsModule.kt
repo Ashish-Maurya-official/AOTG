@@ -6,16 +6,14 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import kotlinx.coroutines.*
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 
 class AgentToolsModule(context: ReactApplicationContext) : NativeAgentToolsSpec(context) {
     companion object { const val NAME = "AgentTools" }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val web = PublicWebClient()
-    private val rendering = ConcurrentHashMap<String, Job>()
+    private val web = PublicWebClient { token, bytes -> ResearchJob.reserve(context, token, bytes) }
 
     init {
+        ResearchJob.cancelRequests = web::cancel
         SaveSourceJob.onStatusChanged = { nextStatus ->
             if (reactApplicationContext.hasActiveReactInstance()) {
                 reactApplicationContext.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
@@ -42,45 +40,32 @@ class AgentToolsModule(context: ReactApplicationContext) : NativeAgentToolsSpec(
         catch (error: Exception) { promise.reject("ERR_TOOL_RESULT", "Invalid tool result", error) }
     }
 
-    override fun fetchPage(requestId: String, url: String, promise: Promise) {
+    override fun resolveRoute(requestId: String, routeJson: String, promise: Promise) {
+        promise.resolve(AgentToolBridge.resolveRoute(requestId, routeJson))
+    }
+
+    private fun read(requestId: String, promise: Promise, fetch: () -> String) {
         try { web.prepare(requestId) }
         catch (error: Exception) { promise.reject("ERR_WEB_BUSY", "Web reader is busy"); return }
         scope.launch {
-            try { promise.resolve(web.fetch(requestId, url)) }
+            try { promise.resolve(fetch()) }
             catch (error: Exception) { promise.reject("ERR_WEB_UNAVAILABLE", safeWebMessage(error, "The public page could not be retrieved")) }
         }
     }
 
+    override fun fetchPage(requestId: String, url: String, promise: Promise) =
+        read(requestId, promise) { web.fetch(requestId, url, htmlOnly = true) }
+
+    override fun discoverLinks(requestId: String, url: String, selector: String, nextSelector: String, postQuery: Boolean, promise: Promise) =
+        read(requestId, promise) { web.fetch(requestId, url, discovery = PublicWebClient.Discovery(selector, nextSelector, postQuery), htmlOnly = true) }
+
     override fun cancelFetch(requestId: String, promise: Promise) {
-        rendering[requestId]?.cancel()
         web.cancel(requestId)
         promise.resolve(true)
     }
 
-    override fun renderPage(requestId: String, url: String, promise: Promise) {
-        val activity = reactApplicationContext.currentActivity
-        if (activity == null) { promise.reject("ERR_FOREGROUND", "Open the app to render this source"); return }
-        val settled = AtomicBoolean(false)
-        val task = scope.launch(start = CoroutineStart.LAZY) {
-            try {
-                val rendered = RenderedPage.read(reactApplicationContext, activity, url, web, requestId)
-                if (settled.compareAndSet(false, true)) promise.resolve(rendered)
-            } catch (error: CancellationException) {
-                if (settled.compareAndSet(false, true)) promise.reject("ERR_CANCELLED", "Page rendering was cancelled")
-                throw error
-            } catch (error: Throwable) {
-                if (settled.compareAndSet(false, true)) promise.reject("ERR_RENDER", safeWebMessage(error, "Could not render this public page"))
-            }
-        }
-        rendering[requestId] = task
-        task.invokeOnCompletion { error ->
-            rendering.remove(requestId, task)
-            if (error != null && settled.compareAndSet(false, true)) {
-                promise.reject("ERR_RENDER", safeWebMessage(error, "Could not render this public page"))
-            }
-        }
-        task.start()
-    }
+    // Older installed bundles can still call this method.
+    override fun renderPage(requestId: String, url: String, promise: Promise) = fetchPage(requestId, url, promise)
 
     private fun storage(promise: Promise, action: () -> Any) {
         scope.launch {
@@ -95,12 +80,34 @@ class AgentToolsModule(context: ReactApplicationContext) : NativeAgentToolsSpec(
     override fun sourceStatus(promise: Promise) = storage(promise) { SaveSourceJob.status(reactApplicationContext) }
     override fun clearSources(promise: Promise) = storage(promise) { SaveSourceJob.clear(reactApplicationContext); true }
 
+    override fun scheduleResearch(id: String, initial: String, expires: Double, promise: Promise) =
+        storage(promise) { ResearchJob.schedule(reactApplicationContext, id, initial, expires.toLong()) }
+    override fun currentResearch(promise: Promise) =
+        storage(promise) { ResearchJob.current(reactApplicationContext) }
+    override fun researchCheckpoint(id: String, lease: String, value: String, promise: Promise) =
+        storage(promise) { ResearchJob.checkpoint(reactApplicationContext, id, lease, value) }
+    override fun finishResearch(id: String, lease: String, retry: Boolean, promise: Promise) =
+        storage(promise) { ResearchJob.finish(reactApplicationContext, id, lease, retry) }
+    override fun cancelResearch(id: String, promise: Promise) =
+        storage(promise) { ResearchJob.cancel(reactApplicationContext, id) }
+
+    override fun publisherDomains(urlsJson: String, promise: Promise) = storage(promise) {
+        val urls = org.json.JSONArray(urlsJson)
+        require(urls.length() <= 40)
+        val domains = org.json.JSONArray()
+        for (index in 0 until urls.length()) {
+            val url = runCatching { PublicWebClient.validateUrl(urls.getString(index)) }.getOrNull()
+            domains.put(url?.topPrivateDomain() ?: url?.host.orEmpty())
+        }
+        domains.toString()
+    }
+
     override fun addListener(eventName: String) = Unit
     override fun removeListeners(count: Double) = Unit
     override fun invalidate() {
+        ResearchJob.cancelRequests = null
         SaveSourceJob.onStatusChanged = null
         AgentToolBridge.configure("[]")
-        rendering.values.forEach { it.cancel() }
         web.close()
         scope.cancel()
         super.invalidate()

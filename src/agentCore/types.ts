@@ -33,11 +33,15 @@ export interface EvidenceSource {
 export interface ToolResult {
   status: 'ok' | 'partial' | 'unavailable' | 'no_evidence';
   content: string;
+  finalText?: string;
   userMessage?: string;
   sources?: EvidenceSource[];
 }
 
 export interface ToolContext {
+  userText?: string;
+  scheduleBackground?: (request: BackgroundRequest) => Promise<string>;
+  mode?: 'chat' | 'live';
   /** Shared identity for calls in one model turn. Standalone calls are isolated. */
   turn?: object;
   requestId: string;
@@ -47,6 +51,7 @@ export interface ToolContext {
 }
 
 export interface AgentTool {
+  legacyBooleanArgs?: readonly string[];
   name: string;
   description: string;
   statusLabel?: string;
@@ -54,7 +59,31 @@ export interface AgentTool {
   execute(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult>;
 }
 
+export interface InitialToolCall { name: string; args: Record<string, string> }
+
+export interface BackgroundRequest { plugin: string; query: string; limit: number }
+export interface BackgroundTask extends BackgroundRequest {
+  id: string;
+  sessionId: string;
+  messageId: string;
+  modelId?: string;
+  createdAt: number;
+}
+export interface BackgroundContext {
+  task: BackgroundTask;
+  lease: string;
+  signal: AbortSignal;
+  checkpoint(progress: unknown, canPause?: boolean): Promise<boolean>;
+}
+
 export interface AgentPlugin {
+  background?: {
+    tool: string;
+    instruction: string;
+    match(text: string): BackgroundRequest | undefined;
+    run(progress: unknown, context: BackgroundContext): Promise<string>;
+  };
+  routeExplicitRequest?: (text: string) => InitialToolCall | undefined;
   id: string;
   tools: AgentTool[];
   instructions?: string;

@@ -42,7 +42,7 @@ describe('shared chat and voice tool execution', () => {
   afterEach(() => { jest.useRealTimers(); });
 
   it('configures tools only for a supported model and an enabled preference', async () => {
-    expect(native.configure).toHaveBeenLastCalledWith('[{"name":"test_read","description":"Read source"}]', 'Tools:\ntest_read: Read source\nRules:');
+    expect(native.configure).toHaveBeenLastCalledWith('[{"name":"test_read","description":"Read source"}]', 'Tools: test_read');
     await runtime.prepareModelTools(false);
     expect(native.configure).toHaveBeenLastCalledWith('[]', '');
     await runtime.setToolsEnabled(false);

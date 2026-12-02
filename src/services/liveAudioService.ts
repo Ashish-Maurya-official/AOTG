@@ -123,6 +123,7 @@ const DEFAULT_TTS_PREFERENCES: LiveTtsPreferences = {
 };
 
 export interface PersistLiveTurnParams {
+  background?: ChatMessage['background'];
   sessionId: string | null;
   currentMessages: ChatMessage[];
   userText: string;
@@ -422,6 +423,7 @@ class LiveAudioServiceImpl {
           id: `${now + 1}_live_a`,
           role: 'assistant',
           text: assistantText.trim(),
+          ...(params.background ? { background: params.background } : {}),
           modelName,
           backend,
         });

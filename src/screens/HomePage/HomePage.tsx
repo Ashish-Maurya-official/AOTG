@@ -50,6 +50,7 @@ import AgentToolActivity from '../../components/AgentToolActivity';
 import {
     areToolsAvailable,
     clearToolActivity,
+    routeExplicitRequest,
     setToolsEnabled,
     subscribeToolActivity,
     subscribeToolsEnabled,
@@ -59,6 +60,8 @@ import PermissionModal from '../../components/PermissionModal';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
 import LLMService, { estimateTokens } from '../../services/llmService';
+import { buildChatTurn } from '../../agentCore/chatTurn';
+import { backgroundMessage, cancelBackground, matchBackground, pendingText, scheduleBackground } from '../../agentCore/background';
 import documentService from '../../services/documentService';
 import {
     loadExternalModelPaths,
@@ -76,6 +79,7 @@ import {
     loadActiveSessionId,
     saveActiveSessionId,
     createSession,
+    onBackgroundMessage,
 } from '../../services/chatStorageService';
 import { findMatchingCatalogModel } from '../../utils/modelMatching';
 import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
@@ -176,6 +180,9 @@ const ChatMessageItem = memo(({
     showThinking,
 }: ChatMessageItemProps) => {
     const isCopied = copiedMessageId === msg.id;
+    const cancelResearch = useCallback(() => {
+        if (msg.background) cancelBackground(msg.background.id).catch(() => Alert.alert('Could not cancel research'));
+    }, [msg.background]);
     const displayModelName = msg.modelName || modelName;
     const displayBackendName = msg.backend || backendName || 'GPU';
 
@@ -198,6 +205,11 @@ const ChatMessageItem = memo(({
                 )}
                 {msg.role === 'assistant' ? (
                     <>
+                        {msg.background?.state === 'pending' && (
+                            <Pressable accessibilityRole="button" onPress={cancelResearch} hitSlop={8}>
+                                <Text style={styles.actionLabel}>Cancel research</Text>
+                            </Pressable>
+                        )}
                         {msg.toolActivity ? (
                             <AgentToolActivity mode="chat" activityOverride={msg.toolActivity} />
                         ) : null}
@@ -720,6 +732,11 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const messagesRef = useRef<ChatMessage[]>(messages);
     messagesRef.current = messages;
 
+    useEffect(() => onBackgroundMessage((sessionId, message) => {
+        if (activeSessionIdRef.current !== sessionId) return;
+        setMessages(prev => prev.map(m => m.background?.id === message.background?.id ? message : m));
+    }), []);
+
     const handleLiveTurnsPersisted = useCallback((sessionId: string, addedMessages: ChatMessage[]) => {
         if (!activeSessionIdRef.current && sessionId) {
             activeSessionIdRef.current = sessionId;
@@ -979,7 +996,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const appendAssistantMessage = async (
             msgText: string,
             customId?: string,
-            toolActivity?: ToolActivity
+            toolActivity?: ToolActivity,
+            background?: ChatMessage['background']
         ) => {
             if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
                 return;
@@ -991,6 +1009,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 modelName: selectedModel.name,
                 backend: currentBackendName,
                 ...(toolActivity ? { toolActivity } : {}),
+                ...(background ? { background } : {}),
             };
             if (activeSessionIdRef.current === currentSession?.id) {
                 setMessages((prev) => [...prev, msg]);
@@ -1097,22 +1116,17 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         }
 
         try {
-            // Keep the conversation inside the model's context window.
-            const promptText = query || (attachment ? `[Image: ${attachment.name}]` : '');
-            const wasReset = await LLMService.ensureContextBudget(estimateTokens(promptText));
-            if (wasReset) {
-                await appendAssistantMessage(
-                    '_Context window was full — earlier messages are no longer visible to the model._',
-                    `${assistantMsgId}-ctx`
-                );
+            const request = !attachment && await matchBackground(query);
+            if (request) {
+                const job = backgroundMessage(request, selectedModel.id);
+                await appendAssistantMessage(pendingText, assistantMsgId, undefined, job);
+                await scheduleBackground(job.id);
+                return;
             }
-
+            const turn = buildChatTurn(query, currentSession.messages.slice(0, -1),
+                selectedModel.maxContextLength ?? 4096, !!selectedModel.supportsThinking && !useThinking);
+            if (!attachment) turn.initialCall = await routeExplicitRequest(query);
             let response: string;
-
-            let queryForModel = query;
-            if (selectedModel.supportsThinking && !useThinking) {
-                queryForModel = `[System Instruction: Provide a direct response without any internal reasoning or <think> tags]\n\n${query}`;
-            }
 
             const trackToken = (chunk: string) => {
                 streamedTextRef.current += chunk;
@@ -1121,11 +1135,11 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             if (isImageAttachment && modelSupportsVision && attachment) {
                 // Vision path: send image + text together
                 const imagePath = attachment.uri.replace('file://', '');
-                response = await generateWithVision(queryForModel || 'Describe this image.', imagePath, trackToken);
+                response = await generateWithVision(query || 'Describe this image.', imagePath, trackToken, turn);
             } else if (isAudioAttachment && modelSupportsAudio && attachment) {
                 // Audio path: send audio + text together
                 const audioPath = attachment.uri.replace('file://', '');
-                response = await generateWithAudio(queryForModel || 'Describe this audio.', audioPath, trackToken);
+                response = await generateWithAudio(query || 'Describe this audio.', audioPath, trackToken, turn);
             } else if (attachment && !isImageAttachment && !isAudioAttachment) {
                 // Document processing path
                 setIsProcessingDocument(true);
@@ -1144,17 +1158,18 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         );
                     }
 
-                    const maxTokens = 2000; // Leave room for response
+                    const used = estimateTokens(query + turn.history.map(message => message.text).join(' '));
+                    const maxTokens = Math.max(0, Math.min(2000, (selectedModel.maxContextLength ?? 4096) - 1024 - used));
                     const relevantContext = documentService.getRelevantContext(query, docResult.text, maxTokens);
 
-                    let finalPrompt = queryForModel;
+                    let finalPrompt = query;
                     if (relevantContext) {
-                        finalPrompt = `[Document Context from ${attachment.name}]\n${relevantContext}\n\nUser Question: ${queryForModel || 'Summarize the document.'}`;
+                        finalPrompt = `[Document Context from ${attachment.name}]\n${relevantContext}\n\nUser Question: ${query || 'Summarize the document.'}`;
                     } else {
-                        finalPrompt = `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${queryForModel || 'Summarize the document.'}`;
+                        finalPrompt = `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${query || 'Summarize the document.'}`;
                     }
 
-                    response = await generate(finalPrompt, trackToken);
+                    response = await generate(finalPrompt, trackToken, turn);
                 } catch (docErr: any) {
                     unsubscribe();
                     throw new Error(`Failed to process document: ${docErr.message}`);
@@ -1163,7 +1178,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
             } else {
                 // Text-only path (existing flow)
-                response = await generate(queryForModel, trackToken);
+                response = await generate(query, trackToken, turn);
             }
 
             const toolActivity = resolvePersistedToolActivity(response, turnToolActivityRef.current);
@@ -1239,10 +1254,6 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const remainingMessages = messages.slice(0, msgIndex);
         setMessages(remainingMessages);
 
-        // Reset conversation on native engine so KV cache rewinds
-        if (currentStatus === 'loaded') {
-            await LLMService.resetConversation();
-        }
 
         const regenerateSessionId = activeSessionIdRef.current;
         // Re-generate using the original user query
@@ -1253,7 +1264,26 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             streamedTextRef.current += chunk;
         };
         try {
-            const response = await generate(userMsg.text, trackToken);
+            if (regenerateSessionId && messages.slice(msgIndex).some(m => m.background?.state === 'pending')) {
+                const session = (await loadSessions()).find(s => s.id === regenerateSessionId);
+                if (session) await saveSession({ ...session, messages: remainingMessages });
+            }
+            const request = !userMsg.attachment && await matchBackground(userMsg.text);
+            if (request && regenerateSessionId) {
+                const session = (await loadSessions()).find(s => s.id === regenerateSessionId);
+                if (!session) return;
+                const job = backgroundMessage(request, selectedModel.id);
+                const message: ChatMessage = { id: newAssistantId, role: 'assistant', text: pendingText,
+                    modelName: selectedModel.name, backend: currentBackendName, background: job };
+                if (activeSessionIdRef.current === regenerateSessionId) setMessages(prev => [...prev, message]);
+                await saveSession({ ...session, messages: [...remainingMessages, message], updatedAt: Date.now() });
+                await scheduleBackground(job.id);
+                return;
+            }
+            const turn = buildChatTurn(userMsg.text, messages.slice(0, messages.indexOf(userMsg)),
+                selectedModel.maxContextLength ?? 4096, !!selectedModel.supportsThinking && !useThinking);
+            if (!userMsg.attachment) turn.initialCall = await routeExplicitRequest(userMsg.text);
+            const response = await generate(userMsg.text, trackToken, turn);
             const toolActivity = resolvePersistedToolActivity(response, turnToolActivityRef.current);
             if (!response.trim() && !toolActivity) {
                 return;
@@ -1305,7 +1335,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
             }
         }
-    }, [isGenerating, messages, currentStatus, generate, selectedModel.name, currentBackendName]);
+    }, [isGenerating, messages, generate, selectedModel, useThinking, currentBackendName]);
 
     const handleEditMessage = useCallback((msgId: string, text: string) => {
         // Store the message ID — truncation happens on Send

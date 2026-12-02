@@ -5,6 +5,7 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import com.google.ai.edge.litertlm.OpenApiTool
 import com.google.ai.edge.litertlm.ToolProvider
+import com.google.ai.edge.litertlm.ToolCall
 import com.google.ai.edge.litertlm.tool
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
@@ -38,15 +39,43 @@ internal object AgentToolBridge {
         }
     }
 
+    private val pendingRoutes = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    fun parseRoute(route: JSONObject?): ToolCall? {
+        if (route == null) return null
+        val name = route.getString("name")
+        if (configured.definitions.none { JSONObject(it).optString("name") == name }) return null
+        val args = route.getJSONObject("args")
+        return ToolCall(name, args.keys().asSequence().associateWith { args.getString(it) })
+    }
+
+    suspend fun routeTranscript(context: ReactApplicationContext, text: String): ToolCall? {
+        if (!isEnabled() || !context.hasActiveReactInstance() || text.length > 2048) return null
+        val id = UUID.randomUUID().toString()
+        val response = CompletableDeferred<String>()
+        pendingRoutes[id] = response
+        try {
+            context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                .emit("onAgentRouteRequest", Arguments.createMap().apply { putString("requestId", id); putString("text", text) })
+            val json = withTimeoutOrNull(300) { response.await() } ?: return null
+            return if (json.isBlank()) null else parseRoute(JSONObject(json))
+        } finally {
+            pendingRoutes.remove(id)
+        }
+    }
+
+    fun resolveRoute(id: String, json: String) = json.length <= 4096 && pendingRoutes[id]?.complete(json) == true
+
     fun catalog() = configured
 
     fun isEnabled() = configured.definitions.isNotEmpty()
 
-    fun beginTurn(context: ReactApplicationContext, generationId: String, mode: String) {
+    fun beginTurn(context: ReactApplicationContext, generationId: String, mode: String, userText: String) {
         if (context.hasActiveReactInstance()) context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
             .emit("onAgentToolTurnStarted", Arguments.createMap().apply {
                 putString("generationId", generationId)
                 putString("mode", mode)
+                putString("userText", userText.take(16000))
             })
     }
 
