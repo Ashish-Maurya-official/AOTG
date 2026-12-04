@@ -875,6 +875,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     // Load tapped while an Unload is still in flight) can never race the native
     // engine lifecycle.
     const lifecycleBusyRef = React.useRef(false);
+    const isExportingRef = React.useRef(false);
     const [unloadingModelId, setUnloadingModelId] = React.useState<string | null>(null);
 
     const allModels = useMemo(
@@ -1088,27 +1089,64 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     // Export Model Handler — copies model to user's chosen location for backup/sharing
     const handleExportModel = useCallback(
         async (model: ModelInfo) => {
-            const modelState = modelStatuses[model.id];
-            const sourcePath = modelState?.localPath;
-            if (!sourcePath) {
-                Alert.alert('Export Failed', 'No local model file found to export.');
-                return;
-            }
-
+            if (isExportingRef.current) return;
+            isExportingRef.current = true;
             try {
-                const sourceUri = sourcePath.startsWith('file://') ? sourcePath : `file://${sourcePath}`;
-                await saveDocuments({
+                const modelState = modelStatuses[model.id];
+                let sourcePath = modelState?.localPath || modelState?.externalPath;
+                if (!sourcePath) {
+                    const check = await LLMService.checkModelStatus(model.fileName);
+                    if (check.isDownloaded && check.localPath) {
+                        sourcePath = check.localPath;
+                    } else if (model.url) {
+                        const urlBasename = model.url.split('/').pop()?.split('?')[0];
+                        if (urlBasename && urlBasename !== model.fileName) {
+                            const urlCheck = await LLMService.checkModelStatus(urlBasename);
+                            if (urlCheck.isDownloaded && urlCheck.localPath) {
+                                sourcePath = urlCheck.localPath;
+                            }
+                        }
+                    }
+                }
+
+                if (
+                    !sourcePath ||
+                    (!sourcePath.startsWith('content://') && !(await LLMService.checkFileExists(sourcePath)))
+                ) {
+                    Alert.alert('Export Failed', 'No local model file found to export.');
+                    return;
+                }
+
+                const sourceUri =
+                    sourcePath.startsWith('file://') || sourcePath.startsWith('content://')
+                        ? sourcePath
+                        : `file://${sourcePath.split('/').map(encodeURIComponent).join('/')}`;
+
+                const [saved] = await saveDocuments({
                     sourceUris: [sourceUri],
                     fileName: model.fileName,
+                    mimeType: 'application/octet-stream',
                 });
+
+                if (saved?.error && !saved.error.startsWith('Could not read file metadata')) {
+                    throw new Error(saved.error);
+                }
 
                 Alert.alert(
                     'Model Exported',
                     `${model.name} has been saved to your chosen location.`
                 );
             } catch (err: any) {
-                if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) return;
-                Alert.alert('Export Failed', 'Could not export the model file.');
+                if (
+                    isErrorWithCode(err) &&
+                    (err.code === errorCodes.OPERATION_CANCELED || err.code === errorCodes.IN_PROGRESS)
+                ) {
+                    return;
+                }
+                console.error('[ModelSelector] Export error:', err);
+                Alert.alert('Export Failed', err?.message || 'Could not export the model file.');
+            } finally {
+                isExportingRef.current = false;
             }
         },
         [modelStatuses]

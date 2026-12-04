@@ -2633,11 +2633,13 @@ const llmSlice = createSlice({
       } else {
         state.customModels.push(model);
       }
-      state.modelStatuses[model.id] = {
-        status: 'downloaded',
-        progress: 100,
-        error: null,
-      };
+      if (!state.modelStatuses[model.id]) {
+        state.modelStatuses[model.id] = {
+          status: 'downloaded',
+          progress: 100,
+          error: null,
+        };
+      }
     },
     updateCustomModel: (state, action: PayloadAction<ModelInfo>) => {
       const updated = action.payload;
