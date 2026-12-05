@@ -24,6 +24,7 @@ class MainApplication : Application(), ReactApplication {
           add(AccessibilityPackage())
           add(DocumentProcessorPackage())
           add(com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsPackage())
+          add(com.ashish.technologies.aotg.turbo_modules.camerapicker.CameraPickerPackage())
           add(MemoryPackage())
         },
     )

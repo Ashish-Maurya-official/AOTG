@@ -11,6 +11,12 @@
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		761780ED2CA45674006654EE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761780EC2CA45674006654EE /* AppDelegate.swift */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
+		CA0000010000000000000101 /* AOTGDependencyProvider.mm in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000203 /* AOTGDependencyProvider.mm */; };
+		CA0000010000000000000102 /* CameraPickerPermissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000204 /* CameraPickerPermissions.swift */; };
+		CA0000010000000000000103 /* GalleryStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000205 /* GalleryStripView.swift */; };
+		CA0000010000000000000104 /* CameraPickerHostView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000206 /* CameraPickerHostView.swift */; };
+		CA0000010000000000000105 /* AOTGCameraPickerComponentView.mm in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000208 /* AOTGCameraPickerComponentView.mm */; };
+		CA0000010000000000000106 /* AOTGCameraPickerTurboModule.mm in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000210 /* AOTGCameraPickerTurboModule.mm */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -23,6 +29,16 @@
 		5DCACB8F33CDC322A6C60F78 /* libPods-AOTG.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-AOTG.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		761780EC2CA45674006654EE /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = AOTG/AppDelegate.swift; sourceTree = "<group>"; };
 		81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = LaunchScreen.storyboard; path = AOTG/LaunchScreen.storyboard; sourceTree = "<group>"; };
+		CA0000010000000000000201 /* AOTG-Bridging-Header.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "AOTG-Bridging-Header.h"; path = "AOTG/AOTG-Bridging-Header.h"; sourceTree = "<group>"; };
+		CA0000010000000000000202 /* AOTGDependencyProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = AOTGDependencyProvider.h; path = AOTG/AOTGDependencyProvider.h; sourceTree = "<group>"; };
+		CA0000010000000000000203 /* AOTGDependencyProvider.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; name = AOTGDependencyProvider.mm; path = AOTG/AOTGDependencyProvider.mm; sourceTree = "<group>"; };
+		CA0000010000000000000204 /* CameraPickerPermissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPickerPermissions.swift; sourceTree = "<group>"; };
+		CA0000010000000000000205 /* GalleryStripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStripView.swift; sourceTree = "<group>"; };
+		CA0000010000000000000206 /* CameraPickerHostView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraPickerHostView.swift; sourceTree = "<group>"; };
+		CA0000010000000000000207 /* AOTGCameraPickerComponentView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = AOTGCameraPickerComponentView.h; sourceTree = "<group>"; };
+		CA0000010000000000000208 /* AOTGCameraPickerComponentView.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = AOTGCameraPickerComponentView.mm; sourceTree = "<group>"; };
+		CA0000010000000000000209 /* AOTGCameraPickerTurboModule.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = AOTGCameraPickerTurboModule.h; sourceTree = "<group>"; };
+		CA0000010000000000000210 /* AOTGCameraPickerTurboModule.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; path = AOTGCameraPickerTurboModule.mm; sourceTree = "<group>"; };
 		ED297162215061F000B7C4FE /* JavaScriptCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = JavaScriptCore.framework; path = System/Library/Frameworks/JavaScriptCore.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
@@ -43,11 +59,29 @@
 			children = (
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
 				761780EC2CA45674006654EE /* AppDelegate.swift */,
+				CA0000010000000000000201 /* AOTG-Bridging-Header.h */,
+				CA0000010000000000000202 /* AOTGDependencyProvider.h */,
+				CA0000010000000000000203 /* AOTGDependencyProvider.mm */,
+				CA0000010000000000000301 /* CameraPicker */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
 				13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */,
 			);
 			name = AOTG;
+			sourceTree = "<group>";
+		};
+		CA0000010000000000000301 /* CameraPicker */ = {
+			isa = PBXGroup;
+			children = (
+				CA0000010000000000000204 /* CameraPickerPermissions.swift */,
+				CA0000010000000000000205 /* GalleryStripView.swift */,
+				CA0000010000000000000206 /* CameraPickerHostView.swift */,
+				CA0000010000000000000207 /* AOTGCameraPickerComponentView.h */,
+				CA0000010000000000000208 /* AOTGCameraPickerComponentView.mm */,
+				CA0000010000000000000209 /* AOTGCameraPickerTurboModule.h */,
+				CA0000010000000000000210 /* AOTGCameraPickerTurboModule.mm */,
+			);
+			path = AOTG/CameraPicker;
 			sourceTree = "<group>";
 		};
 		2D16E6871FA4F8E400B85C8A /* Frameworks */ = {
@@ -245,6 +279,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				761780ED2CA45674006654EE /* AppDelegate.swift in Sources */,
+				CA0000010000000000000101 /* AOTGDependencyProvider.mm in Sources */,
+				CA0000010000000000000102 /* CameraPickerPermissions.swift in Sources */,
+				CA0000010000000000000103 /* GalleryStripView.swift in Sources */,
+				CA0000010000000000000104 /* CameraPickerHostView.swift in Sources */,
+				CA0000010000000000000105 /* AOTGCameraPickerComponentView.mm in Sources */,
+				CA0000010000000000000106 /* AOTGCameraPickerTurboModule.mm in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -274,6 +314,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)";
 				PRODUCT_NAME = AOTG;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OBJC_BRIDGING_HEADER = "AOTG/AOTG-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -303,6 +344,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = "org.reactjs.native.example.$(PRODUCT_NAME:rfc1034identifier)";
 				PRODUCT_NAME = AOTG;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OBJC_BRIDGING_HEADER = "AOTG/AOTG-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VERSIONING_SYSTEM = "apple-generic";

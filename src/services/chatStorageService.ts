@@ -10,6 +10,8 @@ export interface Attachment {
     name: string;
     type: string;
     size?: number;
+    mediaType?: 'image' | 'video' | 'videoNote';
+    duration?: number;
 }
 
 export interface ChatMessage {

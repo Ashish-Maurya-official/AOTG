@@ -54,10 +54,22 @@
   },
   "codegenConfig": {
     "name": "NativeModulesSpec",
-    "type": "modules",
+    "type": "all",
     "jsSrcsDir": "src/native/turbo_modules",
     "android": {
       "javaPackageName": "com.ashish.technologies.aotg"
+    },
+    "ios": {
+      "components": {
+        "CameraPickerView": {
+          "className": "AOTGCameraPickerComponentView"
+        }
+      },
+      "modules": {
+        "CameraPicker": {
+          "className": "AOTGCameraPickerTurboModule"
+        }
+      }
     }
   }
 }

@@ -34,10 +34,14 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>AOTG uses the camera to capture photos and videos for your conversations.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string></string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>AOTG uses the microphone for live voice conversations.</string>
+	<string>AOTG uses the microphone for live voice conversations and video recording.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>AOTG accesses your photo library so you can attach recent photos and videos.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>AOTG uses on-device speech recognition for live voice conversations.</string>
 	<key>UILaunchStoryboardName</key>

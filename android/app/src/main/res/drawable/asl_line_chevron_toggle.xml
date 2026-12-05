@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- State when activated (shows chevron) -->
+    <item
+        android:id="@+id/activated"
+        android:drawable="@drawable/ic_chevron_up"
+        android:state_activated="true" />
+
+    <!-- State when not activated (shows line) -->
+    <item
+        android:id="@+id/not_activated"
+        android:drawable="@drawable/ic_line_horizontal" />
+
+    <!-- Transition from not_activated (line) to activated (chevron) -->
+    <transition
+        android:drawable="@drawable/avd_line_to_chevron"
+        android:fromId="@id/not_activated"
+        android:toId="@id/activated" />
+
+    <!-- Transition from activated (chevron) to not_activated (line) -->
+    <transition
+        android:drawable="@drawable/avd_chevron_to_line"
+        android:fromId="@id/activated"
+        android:toId="@id/not_activated" />
+
+</animated-selector>

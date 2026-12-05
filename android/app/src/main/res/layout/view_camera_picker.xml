@@ -1,0 +1,290 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@android:color/black">
+
+    <!-- Camera Preview Container - 16:9 aspect ratio by default -->
+    <androidx.cardview.widget.CardView
+        android:id="@+id/previewContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_centerInParent="true"
+        android:backgroundTint="@android:color/black"
+        app:cardBackgroundColor="@android:color/black"
+        app:cardCornerRadius="0dp"
+        app:cardElevation="0dp">
+
+        <androidx.camera.view.PreviewView
+            android:id="@+id/previewView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+    </androidx.cardview.widget.CardView>
+
+    <!-- Top Controls - floating on preview -->
+    <RelativeLayout
+        android:id="@+id/topBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginTop="65dp"
+        android:padding="16dp">
+
+        <ImageButton
+            android:id="@+id/btnClose"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_alignParentStart="true"
+            android:layout_centerVertical="true"
+            android:background="@drawable/bg_circle_dark"
+            android:contentDescription="Close camera"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_close_white_24dp" />
+
+        <!-- Timer Pill -->
+        <TextView
+            android:id="@+id/txtTimer"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_centerHorizontal="true"
+            android:layout_centerVertical="true"
+            android:background="@drawable/bg_timer_pill"
+            android:paddingStart="12dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp"
+            android:text="00:00"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:visibility="invisible" />
+
+        <ImageButton
+            android:id="@+id/btnFlash"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_alignParentEnd="true"
+            android:layout_centerVertical="true"
+            android:background="@drawable/bg_circle_dark"
+            android:contentDescription="Toggle flash"
+            android:padding="8dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_flash_off_white_24dp" />
+    </RelativeLayout>
+
+    <!-- Bottom Container -->
+    <LinearLayout
+        android:id="@+id/bottomContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true"
+        android:orientation="vertical"
+        android:paddingBottom="16dp">
+
+        <!-- Drag Indicator (swipe up/down to toggle gallery) -->
+        <FrameLayout
+            android:id="@+id/dragIndicatorContainer"
+            android:layout_width="match_parent"
+            android:layout_height="30dp"
+            android:layout_gravity="center_horizontal">
+
+            <ImageView
+                android:id="@+id/dragIndicator"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="center"
+                android:alpha="0.6"
+                android:contentDescription="Toggle recent media"
+                android:src="@drawable/asl_line_chevron_toggle" />
+        </FrameLayout>
+
+        <!-- Gallery Strip Clip Container - clips the slide animation -->
+        <FrameLayout
+            android:id="@+id/galleryClipContainer"
+            android:layout_width="match_parent"
+            android:layout_height="80dp"
+            android:clipChildren="true"
+            android:clipToPadding="true">
+
+            <!-- Recents Strip -->
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/recentsRecyclerView"
+                android:layout_width="match_parent"
+                android:layout_height="70dp"
+                android:layout_gravity="bottom"
+                android:layout_marginBottom="10dp"
+                android:clipToPadding="false"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:visibility="visible" />
+        </FrameLayout>
+
+        <!-- Controls Row -->
+        <RelativeLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="2dp"
+            android:paddingStart="24dp"
+            android:paddingEnd="24dp">
+
+            <!-- Gallery Button -->
+            <FrameLayout
+                android:id="@+id/btnGalleryContainer"
+                android:layout_width="54dp"
+                android:layout_height="54dp"
+                android:layout_alignParentStart="true"
+                android:layout_centerVertical="true"
+                android:background="@drawable/bg_circle_dark">
+
+                <ImageView
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_gallery_frame"
+                    android:contentDescription="Open gallery"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/gallery_image_white"
+                    android:visibility="visible" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:foreground="@drawable/bg_gallery_frame" />
+            </FrameLayout>
+
+            <!-- Capture Button Container -->
+            <FrameLayout
+                android:id="@+id/btnCaptureContainer"
+                android:layout_width="72dp"
+                android:layout_height="72dp"
+                android:layout_centerInParent="true">
+
+                <!-- Outer Ring (clickable) -->
+                <View
+                    android:id="@+id/btnCapture"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@drawable/bg_capture_ring"
+                    android:contentDescription="Capture" />
+
+                <!-- Inner Dot (animatable) -->
+                <View
+                    android:id="@+id/captureInnerDot"
+                    android:layout_width="53dp"
+                    android:layout_height="53dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_capture_dot" />
+
+                <!-- Recording indicator (for video mode) -->
+                <View
+                    android:id="@+id/recordingIndicator"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_record_indicator"
+                    android:visibility="gone" />
+            </FrameLayout>
+
+            <!-- Switch Camera - with dark circular background -->
+            <FrameLayout
+                android:id="@+id/btnSwitchContainer"
+                android:layout_width="50dp"
+                android:layout_height="50dp"
+                android:layout_alignParentEnd="true"
+                android:layout_centerVertical="true"
+                android:background="@drawable/bg_circle_dark">
+
+                <ImageButton
+                    android:id="@+id/btnSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Switch to front camera"
+                    android:padding="9dp"
+                    android:rotation="-45"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_cameraswitch_white_24dp" />
+            </FrameLayout>
+        </RelativeLayout>
+
+        <!-- Mode Selector Carousel -->
+        <HorizontalScrollView
+            android:id="@+id/modeCarousel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="20dp"
+            android:fillViewport="true"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:id="@+id/modeContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="0dp"
+                android:paddingEnd="0dp">
+
+                <!-- Left spacer for centering -->
+                <View
+                    android:id="@+id/modeSpacerLeft"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp" />
+
+                <TextView
+                    android:id="@+id/txtVideo"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:alpha="0.5"
+                    android:paddingStart="20dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="20dp"
+                    android:paddingBottom="8dp"
+                    android:text="Video"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txtPhoto"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_mode_pill"
+                    android:paddingStart="20dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="20dp"
+                    android:paddingBottom="8dp"
+                    android:text="Photo"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txtVideoNote"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:alpha="0.5"
+                    android:paddingStart="20dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="20dp"
+                    android:paddingBottom="8dp"
+                    android:text="Video note"
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <!-- Right spacer for centering -->
+                <View
+                    android:id="@+id/modeSpacerRight"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp" />
+
+            </LinearLayout>
+        </HorizontalScrollView>
+
+    </LinearLayout>
+
+</RelativeLayout>

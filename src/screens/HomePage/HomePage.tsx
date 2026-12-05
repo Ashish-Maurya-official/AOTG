@@ -56,6 +56,8 @@ import {
 } from '../../store/slices/llmSlice';
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
+import CameraPickerModal from '../../components/CameraPickerModal';
+import type { CameraMediaResult } from '../../services/cameraPickerService';
 import AgentToolActivity from '../../components/AgentToolActivity';
 import GroupedSourcesBar from '../../components/GroupedSourcesBar';
 import { TaskStageIcon } from '../../components/TaskIcons';
@@ -110,6 +112,7 @@ import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import Zoom from 'react-native-zoom-reanimated';
 import Reanimated, { ZoomIn, ZoomOut, FadeIn, FadeOut } from 'react-native-reanimated';
 import SendIcon from '../../static/images/SVG/SendIcon';
+import CameraIcon from '../../static/images/SVG/CameraIcon';
 import ImageIcon from '../../static/images/SVG/ImageIcon';
 import DocumentIcon from '../../static/images/SVG/DocumentIcon';
 import CopyIcon from '../../static/images/SVG/CopyIcon';
@@ -194,6 +197,23 @@ const INPUT_HEIGHT_WITH_PREVIEW = 130;
 const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 const SUPPORTED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/jpg'];
 const SUPPORTED_AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/mp3', 'audio/ogg', 'audio/aac', 'audio/flac', 'audio/x-wav', 'audio/mp4'];
+const SUPPORTED_VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/x-m4v'];
+
+function isVideoAttachmentData(attachment: Attachment): boolean {
+    return (
+        SUPPORTED_VIDEO_TYPES.includes(attachment.type.toLowerCase()) ||
+        attachment.mediaType === 'video' ||
+        attachment.mediaType === 'videoNote'
+    );
+}
+
+function formatMediaDuration(durationMs?: number): string {
+    if (!durationMs || durationMs <= 0) return '';
+    const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
 
 // --- Memoized Chat Message Item ---
 // Extracted so completed messages don't re-render during streaming.
@@ -318,7 +338,14 @@ const ChatMessageItem = memo(({
                                         <Text style={[styles.chatFileName, { color: colors.text }]} numberOfLines={1}>
                                             {msg.attachment.name}
                                         </Text>
-                                        {msg.attachment.size != null && (
+                                        {isVideoAttachmentData(msg.attachment) ? (
+                                            <Text style={[styles.chatFileSize, { color: colors.secondaryText }]}>
+                                                {msg.attachment.mediaType === 'videoNote' ? 'Video note' : 'Video'}
+                                                {msg.attachment.duration && msg.attachment.duration > 0
+                                                    ? ` · ${formatMediaDuration(msg.attachment.duration)}`
+                                                    : ''}
+                                            </Text>
+                                        ) : msg.attachment.size != null && (
                                             <Text style={[styles.chatFileSize, { color: colors.secondaryText }]}>
                                                 {(msg.attachment.size / 1024).toFixed(0)} KB
                                             </Text>
@@ -415,6 +442,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const [messages, setMessages] = useState<ChatMessage[]>([]);
     const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
     const [isPlusMenuVisible, setIsPlusMenuVisible] = useState(false);
+    const [isCameraModalVisible, setIsCameraModalVisible] = useState(false);
     const [useThinking, setUseThinking] = useState(false);
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
     const activeSessionIdRef = useRef<string | null>(null);
@@ -1185,6 +1213,38 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         }
     }, [animateInputHeight]);
 
+    const cameraModeOptions = useMemo(() => ({ camera: true, video: true, videoNote: true }), []);
+
+    const handleOpenCamera = useCallback(() => {
+        Keyboard.dismiss();
+        setIsPlusMenuVisible(false);
+        setIsCameraModalVisible(true);
+    }, []);
+
+    const handleCloseCamera = useCallback(() => {
+        setIsCameraModalVisible(false);
+    }, []);
+
+    const handleCameraMediaSelected = useCallback(
+        (media: CameraMediaResult) => {
+            setIsCameraModalVisible(false);
+            setPendingAttachment({
+                uri: media.path,
+                name: media.name,
+                type: media.type,
+                mediaType: media.mediaType,
+                duration: media.duration,
+            });
+            animateInputHeight(INPUT_HEIGHT_WITH_PREVIEW);
+        },
+        [animateInputHeight]
+    );
+
+    const handleCameraOpenGallery = useCallback(() => {
+        setIsCameraModalVisible(false);
+        handlePickFile(true);
+    }, [handlePickFile]);
+
     const handleRemoveAttachment = useCallback(() => {
         setPendingAttachment(null);
         animateInputHeight(INPUT_HEIGHT_NORMAL);
@@ -1247,7 +1307,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
         const isImageAttachment = !!attachment && SUPPORTED_IMAGE_TYPES.includes(attachment.type.toLowerCase());
         const isAudioAttachment = !!attachment && SUPPORTED_AUDIO_TYPES.includes(attachment.type.toLowerCase());
-        const isDocumentAttachment = !!attachment && !isImageAttachment && !isAudioAttachment;
+        const isVideoAttachment = !!attachment && isVideoAttachmentData(attachment);
+        const isDocumentAttachment = !!attachment && !isImageAttachment && !isAudioAttachment && !isVideoAttachment;
         const modelSupportsVision = !!selectedModel.supportsVision;
         const modelSupportsAudio = !!selectedModel.supportsAudio;
 
@@ -1261,6 +1322,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         if (isAudioAttachment && !modelSupportsAudio) {
             await appendAssistantMessage(
                 `"${selectedModel.name}" doesn't support audio input. Please select an audio-capable model (e.g. Gemma 4) to process audio files, or send a text-only message.`
+            );
+            return;
+        }
+
+        if (isVideoAttachment) {
+            await appendAssistantMessage(
+                'Video attachments are saved in your chat, but on-device video understanding is not yet supported by the selected model. Please capture a photo in Photo mode or send a text message.'
             );
             return;
         }
@@ -2120,6 +2188,18 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         () => [styles.plusMenuDivider, { backgroundColor: colors.border }],
         [colors.border]
     );
+    const plusMenuItemIdleStyle = useMemo(
+        () => [styles.plusMenuItem, { backgroundColor: isDark ? colors.background : '#FFF', transform: [{ scale: 1 }] }],
+        [colors.background, isDark]
+    );
+    const plusMenuItemPressedStyle = useMemo(
+        () => [styles.plusMenuItem, { backgroundColor: colors.border, transform: [{ scale: 0.96 }] }],
+        [colors.border]
+    );
+    const getPlusMenuItemStyle = useCallback(
+        ({ pressed }: { pressed: boolean }) => (pressed ? plusMenuItemPressedStyle : plusMenuItemIdleStyle),
+        [plusMenuItemIdleStyle, plusMenuItemPressedStyle]
+    );
 
     const handlePressLiveCitation = useCallback((citationNumber: number) => {
         setLiveSourcesModal({ visible: true, citation: citationNumber });
@@ -2364,6 +2444,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                         <FileIcon color={colors.primary} />
                                         <Text style={[styles.previewFileName, { color: colors.text }]} numberOfLines={1}>
                                             {pendingAttachment.name}
+                                            {pendingAttachment.duration && pendingAttachment.duration > 0
+                                                ? ` (${formatMediaDuration(pendingAttachment.duration)})`
+                                                : ''}
                                         </Text>
                                     </View>
                                 )}
@@ -2552,6 +2635,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                 )}
                                 <Reanimated.View entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(150)}>
                                     <Pressable
+                                        style={getPlusMenuItemStyle}
+                                        onPress={handleOpenCamera}>
+                                        <CameraIcon size={24} color={colors.text} />
+                                        <Text style={[styles.plusMenuItemText, { color: colors.text }]}>
+                                            Camera
+                                        </Text>
+                                    </Pressable>
+                                </Reanimated.View>
+
+                                <Reanimated.View entering={FadeIn.delay(50).duration(200)} exiting={FadeOut.duration(150)}>
+                                    <View style={plusMenuDividerStyle} />
+                                </Reanimated.View>
+
+                                <Reanimated.View entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(150)}>
+                                    <Pressable
                                         style={({ pressed }) => [
                                             styles.plusMenuItem,
                                             {
@@ -2634,6 +2732,15 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     icon={<MicIcon color={colors.primary} size={34} />}
                     onGrant={micPermissionModal.onGrant}
                     onCancel={micPermissionModal.onCancel}
+                />
+
+                {/* Custom Camera Picker Modal (Fabric + TurboModule) */}
+                <CameraPickerModal
+                    visible={isCameraModalVisible}
+                    options={cameraModeOptions}
+                    onClose={handleCloseCamera}
+                    onSelectMedia={handleCameraMediaSelected}
+                    onOpenGallery={handleCameraOpenGallery}
                 />
             </KeyboardAvoidingView>
 
