@@ -148,6 +148,7 @@ const ModelItem = memo(
         isCustomModel,
         isGenerating = false,
         exportProgress = null,
+        isOtherLoading = false,
         colors,
     }: {
         model: ModelInfo;
@@ -167,6 +168,7 @@ const ModelItem = memo(
         isCustomModel: boolean;
         isGenerating?: boolean;
         exportProgress?: number | null;
+        isOtherLoading?: boolean;
         colors: any;
     }) => {
         const { status, progress, speedMBs, bytesDownloaded, totalBytes, error } =
@@ -437,8 +439,9 @@ const ModelItem = memo(
                             <View style={styles.buttonGroup}>
                                 <Pressable
                                     onPress={onDelete}
+                                    disabled={isOtherLoading}
                                     hitSlop={8}
-                                    style={styles.deleteIconButton}>
+                                    style={[styles.deleteIconButton, isOtherLoading && styles.disabledButton]}>
                                     <DeleteIcon color="#FF453A" size={20} />
                                 </Pressable>
                                 {isCustomModel && onConfigure && (
@@ -462,7 +465,8 @@ const ModelItem = memo(
                                 </Pressable>
                                 <Pressable
                                     onPress={onLoad}
-                                    style={styles.loadButton}>
+                                    disabled={isOtherLoading}
+                                    style={[styles.loadButton, isOtherLoading && styles.disabledButton]}>
                                     <PlayIcon color={colors.text} size={20} />
                                     <Text style={[styles.loadButtonText, { color: colors.text }]}>
                                         Load Model
@@ -501,26 +505,27 @@ const ModelItem = memo(
                                 <View style={styles.buttonGroup}>
                                     <Pressable
                                         onPress={onDelete}
-                                        disabled={isUnloading}
+                                        disabled={isUnloading || isOtherLoading}
                                         hitSlop={8}
-                                        style={[styles.deleteIconButton, isUnloading && styles.disabledButton]}>
+                                        style={[styles.deleteIconButton, (isUnloading || isOtherLoading) && styles.disabledButton]}>
                                         <DeleteIcon color="#FF453A" size={20} />
                                     </Pressable>
                                     {isCustomModel && onConfigure && (
                                         <Pressable
                                             onPress={onConfigure}
-                                            disabled={isUnloading}
+                                            disabled={isUnloading || isOtherLoading}
                                             hitSlop={8}
-                                            style={[styles.deleteIconButton, isUnloading && styles.disabledButton]}>
+                                            style={[styles.deleteIconButton, (isUnloading || isOtherLoading) && styles.disabledButton]}>
                                             <EditIcon color={colors.text} size={18} />
                                         </Pressable>
                                     )}
                                     <Pressable
                                         onPress={onUnload}
-                                        disabled={isUnloading}
+                                        disabled={isUnloading || isOtherLoading}
                                         style={[
                                             styles.unloadButton,
                                             { backgroundColor: colors.card, borderColor: colors.border },
+                                            isOtherLoading && styles.disabledButton,
                                         ]}>
                                         {isUnloading ? (
                                             <View style={styles.unloadingRow}>
@@ -538,7 +543,8 @@ const ModelItem = memo(
                                     {needsReload && !isUnloading && (
                                         <Pressable
                                             onPress={onLoad}
-                                            style={styles.loadButton}>
+                                            disabled={isOtherLoading}
+                                            style={[styles.loadButton, isOtherLoading && styles.disabledButton]}>
                                             <ReloadIcon color={colors.text} size={20} />
                                             <Text style={[styles.loadButtonText, { color: colors.text }]}>
                                                 Reload on {preferredBackend}
@@ -675,6 +681,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const loadedModelId = useSelector(
         (state: RootState) => state.llm.loadedModelId
     );
+    const loadingModelId = useSelector(
+        (state: RootState) => state.llm.loadingModelId
+    );
     const customModels = useSelector(
         (state: RootState) => state.llm.customModels
     );
@@ -736,11 +745,30 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         pendingAction.current = null;
     }, []);
 
-    // Sync disk state for all models on mount & when modal opens (only after slide-up settles)
+    const modelStatusesRef = React.useRef(modelStatuses);
+    modelStatusesRef.current = modelStatuses;
+
+    // Sync disk state for all models when modal opens (only after slide-up settles)
     useEffect(() => {
         if (!visible || !isOpenSettled) return;
 
         let isCancelled = false;
+
+        const syncDownloadedIfNeeded = (modelId: string, localPath: string, isExternal?: boolean) => {
+            const cur = modelStatusesRef.current[modelId];
+            if (cur?.status === 'loading' || cur?.status === 'downloading') {
+                if (isExternal && localPath && cur.externalPath !== localPath) {
+                    dispatch(setExternalPath({ modelId, externalPath: localPath }));
+                }
+                return;
+            }
+            if (!cur || (cur.status !== 'downloaded' && cur.status !== 'loaded') || cur.localPath !== localPath) {
+                dispatch(syncModelStatus({ modelId, isDownloaded: true, localPath }));
+            }
+            if (isExternal && cur?.externalPath !== localPath) {
+                dispatch(setExternalPath({ modelId, externalPath: localPath }));
+            }
+        };
 
         (async () => {
                 // 1. Restore custom models from persistence & reconcile any matching catalog models
@@ -765,8 +793,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         if (resolvedPath) {
                             const exists = await LLMService.checkFileExists(resolvedPath);
                             if (exists && !isCancelled) {
-                                dispatch(syncModelStatus({ modelId: matchedCatalog.id, isDownloaded: true, localPath: resolvedPath }));
-                                dispatch(setExternalPath({ modelId: matchedCatalog.id, externalPath: resolvedPath }));
+                                syncDownloadedIfNeeded(matchedCatalog.id, resolvedPath, true);
                                 await saveExternalModelPath(matchedCatalog.id, resolvedPath);
                                 externalPaths[matchedCatalog.id] = resolvedPath;
                             }
@@ -792,11 +819,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         const exists = await LLMService.checkFileExists(externalPath);
                         if (isCancelled) return;
                         if (exists) {
-                            const cur = modelStatuses[model.id];
-                            if (!cur || cur.status !== 'downloaded' || cur.localPath !== externalPath) {
-                                dispatch(syncModelStatus({ modelId: model.id, isDownloaded: true, localPath: externalPath }));
-                                dispatch(setExternalPath({ modelId: model.id, externalPath }));
-                            }
+                            syncDownloadedIfNeeded(model.id, externalPath, true);
                         } else {
                             // File was deleted externally — clear stale path
                             await removeExternalModelPath(model.id);
@@ -814,10 +837,13 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                 }
                             }
                             if (!isCancelled) {
-                                const cur = modelStatuses[model.id];
-                                const targetStatus = check.isDownloaded ? 'downloaded' : 'not_downloaded';
-                                if (!cur || cur.status !== targetStatus || cur.localPath !== check.localPath) {
-                                    dispatch(syncModelStatus({ modelId: model.id, isDownloaded: check.isDownloaded, localPath: check.localPath }));
+                                if (check.isDownloaded) {
+                                    syncDownloadedIfNeeded(model.id, check.localPath);
+                                } else {
+                                    const cur = modelStatusesRef.current[model.id];
+                                    if (!cur || (cur.status !== 'downloading' && cur.status !== 'loading' && (cur.status !== 'not_downloaded' || cur.localPath !== check.localPath))) {
+                                        dispatch(syncModelStatus({ modelId: model.id, isDownloaded: false, localPath: check.localPath }));
+                                    }
                                 }
                             }
                         }
@@ -834,10 +860,13 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                             }
                         }
                         if (!isCancelled) {
-                            const cur = modelStatuses[model.id];
-                            const targetStatus = check.isDownloaded ? 'downloaded' : 'not_downloaded';
-                            if (!cur || cur.status !== targetStatus || cur.localPath !== check.localPath) {
-                                dispatch(syncModelStatus({ modelId: model.id, isDownloaded: check.isDownloaded, localPath: check.localPath }));
+                            if (check.isDownloaded) {
+                                syncDownloadedIfNeeded(model.id, check.localPath);
+                            } else {
+                                const cur = modelStatusesRef.current[model.id];
+                                if (!cur || (cur.status !== 'downloading' && cur.status !== 'loading' && (cur.status !== 'not_downloaded' || cur.localPath !== check.localPath))) {
+                                    dispatch(syncModelStatus({ modelId: model.id, isDownloaded: false, localPath: check.localPath }));
+                                }
                             }
                         }
                     }
@@ -853,21 +882,20 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         const exists = await LLMService.checkFileExists(externalPath);
                         if (isCancelled) return;
                         if (exists) {
-                            const cur = modelStatuses[cm.id];
-                            if (!cur || cur.status !== 'downloaded' || cur.localPath !== externalPath) {
-                                dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: externalPath }));
-                                dispatch(setExternalPath({ modelId: cm.id, externalPath }));
-                            }
+                            syncDownloadedIfNeeded(cm.id, externalPath, true);
                         } else {
                             await removeExternalModelPath(cm.id);
                             if (isCancelled) return;
                             const check = await LLMService.checkModelStatus(cm.fileName);
                             if (!isCancelled) {
                                 if (check.isDownloaded) {
-                                    dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: check.localPath }));
+                                    syncDownloadedIfNeeded(cm.id, check.localPath);
                                 } else {
-                                    await removeCustomModelStorage(cm.id);
-                                    dispatch(removeCustomModel(cm.id));
+                                    const cur = modelStatusesRef.current[cm.id];
+                                    if (cur?.status !== 'loading' && cur?.status !== 'downloading') {
+                                        await removeCustomModelStorage(cm.id);
+                                        dispatch(removeCustomModel(cm.id));
+                                    }
                                 }
                             }
                         }
@@ -875,13 +903,13 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         const check = await LLMService.checkModelStatus(cm.fileName);
                         if (!isCancelled) {
                             if (check.isDownloaded) {
-                                const cur = modelStatuses[cm.id];
-                                if (!cur || cur.status !== 'downloaded' || cur.localPath !== check.localPath) {
-                                    dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: check.localPath }));
-                                }
+                                syncDownloadedIfNeeded(cm.id, check.localPath);
                             } else {
-                                await removeCustomModelStorage(cm.id);
-                                dispatch(removeCustomModel(cm.id));
+                                const cur = modelStatusesRef.current[cm.id];
+                                if (cur?.status !== 'loading' && cur?.status !== 'downloading') {
+                                    await removeCustomModelStorage(cm.id);
+                                    dispatch(removeCustomModel(cm.id));
+                                }
                             }
                         }
                     }
@@ -891,7 +919,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         return () => {
             isCancelled = true;
         };
-    }, [visible, isOpenSettled, dispatch, modelStatuses]);
+    }, [visible, isOpenSettled, dispatch]);
 
     // Re-entrancy guard shared by load / unload / delete so a double-tap (or a
     // Load tapped while an Unload is still in flight) can never race the native
@@ -1204,7 +1232,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     // Delete Model Handler
     const handleDelete = useCallback(
         (model: ModelInfo) => {
-            if (lifecycleBusyRef.current) return;
+            if (lifecycleBusyRef.current || loadingModelId) return;
             const isLoadedModel = loadedModelId === model.id;
             const isCustom = customModelIds.has(model.id);
             Alert.alert(
@@ -1218,7 +1246,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         text: 'Delete',
                         style: 'destructive',
                         onPress: async () => {
-                            if (lifecycleBusyRef.current) return;
+                            if (lifecycleBusyRef.current || loadingModelId) return;
                             lifecycleBusyRef.current = true;
                             try {
                                 if (isLoadedModel) {
@@ -1255,14 +1283,14 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 ]
             );
         },
-        [dispatch, loadedModelId, customModelIds, confirmInterruptGeneration, stopAndUnload, modelStatuses]
+        [dispatch, loadedModelId, loadingModelId, customModelIds, confirmInterruptGeneration, stopAndUnload, modelStatuses]
     );
 
     // Real Model Loading Handler with Fallback Notification
     // Auto-unloads any previously loaded model before loading the new one
     const handleLoad = useCallback(
         async (model: ModelInfo) => {
-            if (lifecycleBusyRef.current) return;
+            if (lifecycleBusyRef.current || loadingModelId) return;
             const currentStatus = modelStatuses[model.id]?.status;
             if (currentStatus === 'loading') return;
 
@@ -1318,13 +1346,13 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 lifecycleBusyRef.current = false;
             }
         },
-        [dispatch, onSelectModel, preferredBackend, loadedModelId, modelStatuses, confirmInterruptGeneration, stopAndUnload, contextCap]
+        [dispatch, onSelectModel, preferredBackend, loadedModelId, loadingModelId, modelStatuses, confirmInterruptGeneration, stopAndUnload, contextCap]
     );
 
     // Unload Model Handler
     const handleUnload = useCallback(
         async () => {
-            if (lifecycleBusyRef.current || !loadedModelId) return;
+            if (lifecycleBusyRef.current || loadingModelId || !loadedModelId) return;
             const modelName = loadedModel?.name || 'Model';
             const backend = activeBackend || 'unknown backend';
 
@@ -1351,7 +1379,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 lifecycleBusyRef.current = false;
             }
         },
-        [loadedModelId, loadedModel, activeBackend, confirmInterruptGeneration, stopAndUnload]
+        [loadedModelId, loadingModelId, loadedModel, activeBackend, confirmInterruptGeneration, stopAndUnload]
     );
 
     const [configuringModel, setConfiguringModel] = React.useState<ModelInfo | null>(null);
@@ -1438,6 +1466,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     isCustomModel={customModelIds.has(item.id)}
                     isGenerating={isGenerating}
                     exportProgress={exportState?.modelId === item.id ? exportState.progress : null}
+                    isOtherLoading={!!loadingModelId && loadingModelId !== item.id}
                     colors={colors}
                 />
             );
@@ -1446,6 +1475,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             modelStatuses,
             selectedModelId,
             loadedModelId,
+            loadingModelId,
             activeBackend,
             handleDownload,
             handleCancelDownload,

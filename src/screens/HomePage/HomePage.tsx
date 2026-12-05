@@ -384,6 +384,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const modelStatuses = useSelector(
         (state: RootState) => state.llm.modelStatuses
     );
+    const loadingModelId = useSelector(
+        (state: RootState) => state.llm.loadingModelId
+    );
     const preferredBackend = useSelector(
         (state: RootState) => state.llm.preferredBackend
     );
@@ -1168,9 +1171,12 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         }
 
         if (currentStatus !== 'loaded') {
-            if (currentStatus === 'loading' || isAutoLoadingRef.current) {
+            if (currentStatus === 'loading' || !!loadingModelId || isAutoLoadingRef.current) {
+                const activeLoadingModel = loadingModelId
+                    ? allModels.find((m) => m.id === loadingModelId)?.name || selectedModel.name
+                    : selectedModel.name;
                 await appendAssistantMessage(
-                    `"${selectedModel.name}" is still loading. Please wait a moment and send your message again.`
+                    `"${activeLoadingModel}" is still loading. Please wait a moment and send your message again.`
                 );
                 return;
             }
@@ -1731,7 +1737,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         }
     }, [
         selectedModel,
+        allModels,
         currentStatus,
+        loadingModelId,
         dispatch,
         modelStatuses,
         loadModel,

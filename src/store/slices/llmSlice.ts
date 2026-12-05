@@ -2418,6 +2418,7 @@ export const AVAILABLE_MODELS: ModelInfo[] = [
 interface LLMState {
   selectedModelId: string;
   loadedModelId: string | null;
+  loadingModelId: string | null;
   preferredBackend: BackendType;
   activeBackend: string | null;
   modelStatuses: Record<string, ModelState>;
@@ -2444,6 +2445,7 @@ const initialModelStatuses: Record<string, ModelState> = AVAILABLE_MODELS.reduce
 const initialState: LLMState = {
   selectedModelId: 'gemma-4-e2b-it-litert-lm',
   loadedModelId: null,
+  loadingModelId: null,
   preferredBackend: 'AUTO',
   activeBackend: null,
   modelStatuses: initialModelStatuses,
@@ -2530,20 +2532,33 @@ const llmSlice = createSlice({
       }>
     ) => {
       const { modelId, isDownloaded, localPath } = action.payload;
-      if (state.modelStatuses[modelId]) {
+      const entry = state.modelStatuses[modelId];
+      if (entry) {
+        const isActivelyLoading = state.loadingModelId === modelId || entry.status === 'loading';
         if (isDownloaded) {
-          state.modelStatuses[modelId].status =
-            state.loadedModelId === modelId ? 'loaded' : 'downloaded';
-          state.modelStatuses[modelId].progress = 100;
-          state.modelStatuses[modelId].localPath = localPath;
-        } else if (state.modelStatuses[modelId].status !== 'downloading') {
-          state.modelStatuses[modelId].status = 'not_downloaded';
-          state.modelStatuses[modelId].progress = 0;
+          entry.status =
+            state.loadedModelId === modelId
+              ? 'loaded'
+              : isActivelyLoading
+                ? 'loading'
+                : entry.status === 'downloading'
+                  ? 'downloading'
+                  : 'downloaded';
+          if (entry.status !== 'downloading') {
+            entry.progress = 100;
+          }
+          if (localPath || (!isActivelyLoading && entry.status !== 'downloading' && state.loadedModelId !== modelId)) {
+            entry.localPath = localPath;
+          }
+        } else if (entry.status !== 'downloading' && !isActivelyLoading) {
+          entry.status = 'not_downloaded';
+          entry.progress = 0;
         }
       }
     },
     startLoadingModel: (state, action: PayloadAction<string>) => {
       const modelId = action.payload;
+      state.loadingModelId = modelId;
       if (state.modelStatuses[modelId]) {
         state.modelStatuses[modelId].status = 'loading';
         state.modelStatuses[modelId].error = null;
@@ -2556,6 +2571,9 @@ const llmSlice = createSlice({
       // A load attempt only starts once a model is downloaded, so on failure
       // we revert its status back to 'downloaded' (never stuck on 'loading').
       const { modelId, error } = action.payload;
+      if (state.loadingModelId === modelId) {
+        state.loadingModelId = null;
+      }
       if (state.modelStatuses[modelId]) {
         state.modelStatuses[modelId].status = 'downloaded';
         state.modelStatuses[modelId].error = error;
@@ -2575,6 +2593,12 @@ const llmSlice = createSlice({
           state.modelStatuses[state.loadedModelId].status = 'downloaded';
         }
       }
+      if (state.loadingModelId && state.loadingModelId !== modelId) {
+        if (state.modelStatuses[state.loadingModelId]?.status === 'loading') {
+          state.modelStatuses[state.loadingModelId].status = 'downloaded';
+        }
+      }
+      state.loadingModelId = null;
       state.selectedModelId = modelId;
       state.loadedModelId = modelId;
       if (backend) {
@@ -2595,6 +2619,9 @@ const llmSlice = createSlice({
         localPath: undefined,
         error: null,
       };
+      if (state.loadingModelId === modelId) {
+        state.loadingModelId = null;
+      }
       if (state.loadedModelId === modelId) {
         state.loadedModelId = null;
         state.activeBackend = null;
@@ -2652,6 +2679,9 @@ const llmSlice = createSlice({
       const modelId = action.payload;
       state.customModels = state.customModels.filter(m => m.id !== modelId);
       delete state.modelStatuses[modelId];
+      if (state.loadingModelId === modelId) {
+        state.loadingModelId = null;
+      }
       if (state.loadedModelId === modelId) {
         state.loadedModelId = null;
         state.activeBackend = null;
