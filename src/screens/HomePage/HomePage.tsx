@@ -10,6 +10,7 @@ import {
     ActivityIndicator,
     Alert,
     Animated,
+    AppState,
     Dimensions,
     Image,
     Keyboard,
@@ -38,6 +39,12 @@ import {
     startLoadingModel,
     setLoadedModel,
     setModelLoadFailed,
+    setDownloadProgress,
+    setDownloadPaused,
+    setDownloaded,
+    setDownloadError,
+    setDownloadCancelled,
+    hydrateDownloadState,
     syncModelStatus,
     setExternalPath,
     clearExternalPath,
@@ -710,6 +717,94 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         })();
         return () => {
             cancelled = true;
+        };
+    }, [dispatch]);
+
+    // Subscribe globally to native background download service events and reconcile on foreground resume
+    useEffect(() => {
+        let cancelled = false;
+
+        const syncNativeDownloads = async () => {
+            if (typeof LLMService.getDownloadStates !== 'function') return;
+            try {
+                const states = await LLMService.getDownloadStates();
+                if (cancelled) return;
+                for (const record of states) {
+                    if (record.status === 'completed') {
+                        const check = await LLMService.checkModelStatus(record.fileName);
+                        if (!cancelled && check.isDownloaded) {
+                            dispatch(setDownloaded({
+                                modelId: record.modelId,
+                                localPath: check.localPath,
+                            }));
+                        }
+                    } else {
+                        dispatch(hydrateDownloadState({
+                            modelId: record.modelId,
+                            status: record.status,
+                            progress: record.progress,
+                            bytesDownloaded: record.bytesDownloaded,
+                            totalBytes: record.totalBytes,
+                            speedBytesPerSec: record.speedBytesPerSec,
+                            etaSeconds: record.etaSeconds,
+                            errorMessage: record.errorMessage,
+                        }));
+                    }
+                }
+            } catch (err) {
+                console.warn('[HomePage] syncNativeDownloads error:', err);
+            }
+        };
+
+        syncNativeDownloads();
+
+        const unsubscribeDownloads = LLMService.subscribeDownloadEvents({
+            onProgress: (ev) => {
+                dispatch(setDownloadProgress({
+                    modelId: ev.modelId,
+                    progress: ev.progress,
+                    speedMBs: ev.speedMBs,
+                    bytesDownloaded: ev.bytesDownloaded,
+                    totalBytes: ev.totalBytes,
+                    etaSeconds: ev.etaSeconds,
+                }));
+            },
+            onPaused: (ev) => {
+                dispatch(setDownloadPaused({
+                    modelId: ev.modelId,
+                    progress: ev.progress,
+                    bytesDownloaded: ev.bytesDownloaded,
+                    totalBytes: ev.totalBytes,
+                    error: ev.errorMessage,
+                }));
+            },
+            onComplete: (ev) => {
+                dispatch(setDownloaded({
+                    modelId: ev.modelId,
+                    localPath: ev.localPath,
+                }));
+            },
+            onError: (ev) => {
+                dispatch(setDownloadError({
+                    modelId: ev.modelId,
+                    error: ev.error,
+                }));
+            },
+            onCancelled: (ev) => {
+                dispatch(setDownloadCancelled(ev.modelId));
+            },
+        });
+
+        const appStateSub = AppState.addEventListener('change', (nextState) => {
+            if (nextState === 'active') {
+                syncNativeDownloads();
+            }
+        });
+
+        return () => {
+            cancelled = true;
+            unsubscribeDownloads();
+            appStateSub.remove();
         };
     }, [dispatch]);
 

@@ -68,6 +68,7 @@ export async function savePersistedInferencePrefs(prefs: InferencePrefs): Promis
 export type ModelStatus =
   | 'not_downloaded'
   | 'downloading'
+  | 'paused'
   | 'downloaded'
   | 'loading'
   | 'loaded';
@@ -103,6 +104,7 @@ export interface ModelState {
   status: ModelStatus;
   progress: number;
   speedMBs?: number;
+  etaSeconds?: number;
   bytesDownloaded?: number;
   totalBytes?: number;
   localPath?: string;
@@ -2469,12 +2471,15 @@ const llmSlice = createSlice({
     },
     startDownload: (state, action: PayloadAction<string>) => {
       const modelId = action.payload;
+      const prev = state.modelStatuses[modelId];
+      const keepPausedProgress = prev?.status === 'paused' && (prev.bytesDownloaded ?? 0) > 0;
       state.modelStatuses[modelId] = {
         status: 'downloading',
-        progress: 0,
+        progress: keepPausedProgress ? prev.progress : 0,
         speedMBs: 0,
-        bytesDownloaded: 0,
-        totalBytes: 0,
+        etaSeconds: undefined,
+        bytesDownloaded: keepPausedProgress ? prev.bytesDownloaded : 0,
+        totalBytes: keepPausedProgress ? prev.totalBytes : 0,
         error: null,
       };
     },
@@ -2486,19 +2491,50 @@ const llmSlice = createSlice({
         speedMBs?: number;
         bytesDownloaded?: number;
         totalBytes?: number;
+        etaSeconds?: number;
       }>
     ) => {
-      const { modelId, progress, speedMBs, bytesDownloaded, totalBytes } =
+      const { modelId, progress, speedMBs, bytesDownloaded, totalBytes, etaSeconds } =
         action.payload;
-      if (state.modelStatuses[modelId]) {
-        state.modelStatuses[modelId].status = 'downloading';
-        state.modelStatuses[modelId].progress = progress;
-        if (speedMBs !== undefined) state.modelStatuses[modelId].speedMBs = speedMBs;
-        if (bytesDownloaded !== undefined)
-          state.modelStatuses[modelId].bytesDownloaded = bytesDownloaded;
-        if (totalBytes !== undefined)
-          state.modelStatuses[modelId].totalBytes = totalBytes;
+      if (!state.modelStatuses[modelId]) {
+        state.modelStatuses[modelId] = {
+          status: 'downloading',
+          progress: 0,
+        };
       }
+      state.modelStatuses[modelId].status = 'downloading';
+      state.modelStatuses[modelId].progress = progress;
+      state.modelStatuses[modelId].error = null;
+      if (speedMBs !== undefined) state.modelStatuses[modelId].speedMBs = speedMBs;
+      if (bytesDownloaded !== undefined)
+        state.modelStatuses[modelId].bytesDownloaded = bytesDownloaded;
+      if (totalBytes !== undefined)
+        state.modelStatuses[modelId].totalBytes = totalBytes;
+      if (etaSeconds !== undefined)
+        state.modelStatuses[modelId].etaSeconds = etaSeconds;
+    },
+    setDownloadPaused: (
+      state,
+      action: PayloadAction<{
+        modelId: string;
+        progress?: number;
+        bytesDownloaded?: number;
+        totalBytes?: number;
+        error?: string | null;
+      }>
+    ) => {
+      const { modelId, progress, bytesDownloaded, totalBytes, error } = action.payload;
+      const prev = state.modelStatuses[modelId];
+      state.modelStatuses[modelId] = {
+        ...prev,
+        status: 'paused',
+        progress: progress !== undefined ? progress : (prev?.progress ?? 0),
+        speedMBs: 0,
+        etaSeconds: undefined,
+        bytesDownloaded: bytesDownloaded !== undefined ? bytesDownloaded : prev?.bytesDownloaded,
+        totalBytes: totalBytes !== undefined ? totalBytes : prev?.totalBytes,
+        error: error ?? null,
+      };
     },
     setDownloaded: (
       state,
@@ -2508,6 +2544,7 @@ const llmSlice = createSlice({
       state.modelStatuses[modelId] = {
         status: 'downloaded',
         progress: 100,
+        etaSeconds: undefined,
         localPath: localPath || state.modelStatuses[modelId]?.localPath,
         error: null,
       };
@@ -2520,7 +2557,85 @@ const llmSlice = createSlice({
       if (state.modelStatuses[modelId]) {
         state.modelStatuses[modelId].status = 'not_downloaded';
         state.modelStatuses[modelId].progress = 0;
+        state.modelStatuses[modelId].speedMBs = 0;
+        state.modelStatuses[modelId].etaSeconds = undefined;
         state.modelStatuses[modelId].error = error;
+      }
+    },
+    setDownloadCancelled: (state, action: PayloadAction<string>) => {
+      const modelId = action.payload;
+      const prev = state.modelStatuses[modelId];
+      if (prev && (prev.status === 'downloading' || prev.status === 'paused')) {
+        state.modelStatuses[modelId] = {
+          ...prev,
+          status: 'not_downloaded',
+          progress: 0,
+          speedMBs: 0,
+          etaSeconds: undefined,
+          bytesDownloaded: 0,
+          totalBytes: 0,
+          error: null,
+        };
+      }
+    },
+    hydrateDownloadState: (
+      state,
+      action: PayloadAction<{
+        modelId: string;
+        status: 'queued' | 'downloading' | 'paused' | 'completed' | 'error' | 'cancelled';
+        progress: number;
+        bytesDownloaded: number;
+        totalBytes: number;
+        speedBytesPerSec?: number;
+        etaSeconds?: number;
+        errorMessage?: string | null;
+      }>
+    ) => {
+      const payload = action.payload;
+      const existing = state.modelStatuses[payload.modelId];
+      if (
+        existing &&
+        (existing.status === 'loaded' ||
+          existing.status === 'loading' ||
+          state.loadedModelId === payload.modelId ||
+          state.loadingModelId === payload.modelId)
+      ) {
+        return;
+      }
+
+      if (payload.status === 'downloading' || payload.status === 'queued') {
+        state.modelStatuses[payload.modelId] = {
+          ...existing,
+          status: 'downloading',
+          progress: payload.progress,
+          bytesDownloaded: payload.bytesDownloaded,
+          totalBytes: payload.totalBytes,
+          speedMBs: (payload.speedBytesPerSec ?? 0) / (1024 * 1024),
+          etaSeconds: payload.etaSeconds,
+          error: null,
+        };
+      } else if (payload.status === 'paused') {
+        state.modelStatuses[payload.modelId] = {
+          ...existing,
+          status: 'paused',
+          progress: payload.progress,
+          bytesDownloaded: payload.bytesDownloaded,
+          totalBytes: payload.totalBytes,
+          speedMBs: 0,
+          etaSeconds: undefined,
+          error: payload.errorMessage ?? null,
+        };
+      } else if (payload.status === 'error') {
+        state.modelStatuses[payload.modelId] = {
+          ...existing,
+          status: payload.bytesDownloaded > 0 ? 'paused' : 'not_downloaded',
+          progress: payload.bytesDownloaded > 0 ? payload.progress : 0,
+          bytesDownloaded: payload.bytesDownloaded,
+          totalBytes: payload.totalBytes,
+          speedMBs: 0,
+          etaSeconds: undefined,
+          error: payload.errorMessage || 'Download interrupted',
+        };
       }
     },
     syncModelStatus: (
@@ -2535,6 +2650,7 @@ const llmSlice = createSlice({
       const entry = state.modelStatuses[modelId];
       if (entry) {
         const isActivelyLoading = state.loadingModelId === modelId || entry.status === 'loading';
+        const isTransferPaused = entry.status === 'paused';
         if (isDownloaded) {
           entry.status =
             state.loadedModelId === modelId
@@ -2546,11 +2662,12 @@ const llmSlice = createSlice({
                   : 'downloaded';
           if (entry.status !== 'downloading') {
             entry.progress = 100;
+            entry.etaSeconds = undefined;
           }
           if (localPath || (!isActivelyLoading && entry.status !== 'downloading' && state.loadedModelId !== modelId)) {
             entry.localPath = localPath;
           }
-        } else if (entry.status !== 'downloading' && !isActivelyLoading) {
+        } else if (entry.status !== 'downloading' && !isTransferPaused && !isActivelyLoading) {
           entry.status = 'not_downloaded';
           entry.progress = 0;
         }
@@ -2731,8 +2848,11 @@ export const {
   setActiveBackend,
   startDownload,
   setDownloadProgress,
+  setDownloadPaused,
   setDownloaded,
   setDownloadError,
+  setDownloadCancelled,
+  hydrateDownloadState,
   syncModelStatus,
   startLoadingModel,
   setModelLoadFailed,

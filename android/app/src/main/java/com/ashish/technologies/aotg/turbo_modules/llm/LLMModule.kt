@@ -11,6 +11,9 @@ import android.provider.DocumentsContract
 import android.util.Log
 import com.ashish.technologies.aotg.NativeLLMSpec
 import com.ashish.technologies.aotg.services.AgentForegroundService
+import com.ashish.technologies.aotg.services.DownloadStateRecord
+import com.ashish.technologies.aotg.services.ModelDownloadHelpers
+import com.ashish.technologies.aotg.services.ModelDownloadService
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAudioModule
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.facebook.react.bridge.Arguments
@@ -75,6 +78,7 @@ class LLMModule(
 
         // Download & Export Events
         const val EVENT_ON_DOWNLOAD_PROGRESS = "onDownloadProgress"
+        const val EVENT_ON_DOWNLOAD_PAUSED = "onDownloadPaused"
         const val EVENT_ON_DOWNLOAD_COMPLETE = "onDownloadComplete"
         const val EVENT_ON_DOWNLOAD_ERROR = "onDownloadError"
         const val EVENT_ON_DOWNLOAD_CANCELLED = "onDownloadCancelled"
@@ -172,9 +176,59 @@ class LLMModule(
         }
     }
 
+    private val downloadEventListener = object : ModelDownloadService.DownloadEventListener {
+        override fun onProgress(record: DownloadStateRecord) {
+            sendEvent(EVENT_ON_DOWNLOAD_PROGRESS, Arguments.createMap().apply {
+                putString("modelId", record.modelId)
+                putString("modelName", record.modelName)
+                putString("fileName", record.fileName)
+                putDouble("progress", record.progress)
+                putDouble("bytesDownloaded", record.bytesDownloaded.toDouble())
+                putDouble("totalBytes", record.totalBytes.toDouble())
+                putDouble("speedMBs", record.speedBytesPerSec / (1024.0 * 1024.0))
+                putDouble("etaSeconds", record.etaSeconds.toDouble())
+            })
+        }
+
+        override fun onPaused(record: DownloadStateRecord) {
+            sendEvent(EVENT_ON_DOWNLOAD_PAUSED, Arguments.createMap().apply {
+                putString("modelId", record.modelId)
+                putString("modelName", record.modelName)
+                putString("fileName", record.fileName)
+                putDouble("progress", record.progress)
+                putDouble("bytesDownloaded", record.bytesDownloaded.toDouble())
+                putDouble("totalBytes", record.totalBytes.toDouble())
+                putString("errorMessage", record.errorMessage)
+            })
+        }
+
+        override fun onComplete(record: DownloadStateRecord, localPath: String) {
+            sendEvent(EVENT_ON_DOWNLOAD_COMPLETE, Arguments.createMap().apply {
+                putString("modelId", record.modelId)
+                putString("localPath", localPath)
+                putString("fileName", record.fileName)
+                putDouble("fileSizeBytes", record.bytesDownloaded.toDouble())
+            })
+        }
+
+        override fun onError(modelId: String, error: String) {
+            sendEvent(EVENT_ON_DOWNLOAD_ERROR, Arguments.createMap().apply {
+                putString("modelId", modelId)
+                putString("error", error)
+            })
+        }
+
+        override fun onCancelled(modelId: String) {
+            sendEvent(EVENT_ON_DOWNLOAD_CANCELLED, Arguments.createMap().apply {
+                putString("modelId", modelId)
+            })
+        }
+    }
+
     init {
         activeInstance = this
         reactContext.addActivityEventListener(exportActivityEventListener)
+        ModelDownloadService.setEventListener(downloadEventListener)
     }
 
     /**
@@ -283,9 +337,6 @@ class LLMModule(
     private var conversationCatalog: AgentToolBridge.Catalog? = null
     @Volatile private var activeLiveConversationSpec: LiveConversationSpec? = null
     @Volatile private var isLiveSpecActive: Boolean = false
-
-    // Active Downloads tracker: modelId -> cancellation flag
-    private val activeDownloads = ConcurrentHashMap<String, AtomicBoolean>()
 
     @Volatile private var isLoaded: Boolean = false
     @Volatile private var currentModelPath: String? = null
@@ -574,6 +625,7 @@ class LLMModule(
         if (activeInstance === this) {
             activeInstance = null
         }
+        ModelDownloadService.clearEventListenerIfMatches(downloadEventListener)
         reactContext.removeActivityEventListener(exportActivityEventListener)
         synchronized(exportLock) {
             pendingExportPromise?.reject("ERR_CANCELLED", "Export cancelled")
@@ -687,8 +739,13 @@ class LLMModule(
                     }
 
                     if (file.exists()) {
-                        promise.resolve(file.delete())
+                        val deleted = file.delete()
+                        if (deleted) {
+                            ModelDownloadService.clearRecordForFile(reactContext, file.name)
+                        }
+                        promise.resolve(deleted)
                     } else {
+                        ModelDownloadService.clearRecordForFile(reactContext, file.name)
                         promise.resolve(true)
                     }
                 }
@@ -941,177 +998,65 @@ class LLMModule(
     }
 
     /**
-     * Performs a real HTTP/HTTPS stream download from HuggingFace directly to device storage
+     * Enqueues a model download in ModelDownloadService so it continues cleanly in the
+     * background and even when the UI task is closed.
      */
     override fun downloadModel(modelId: String, url: String, fileName: String, promise: Promise) {
-        val cancelFlag = AtomicBoolean(false)
-        activeDownloads[modelId] = cancelFlag
-
-        executor.execute {
-            var inputStream: InputStream? = null
-            var outputStream: FileOutputStream? = null
-            var connection: HttpURLConnection? = null
-            val modelsDir = getModelsDir()
-            val targetFile = File(modelsDir, fileName)
-            val tempFile = File(modelsDir, "$fileName.tmp")
-
-            try {
-                Log.d(TAG, "Starting download for model $modelId from $url to ${targetFile.absolutePath}")
-
-                connection = openConnectionWithRedirects(url)
-                val responseCode = connection.responseCode
-
-                if (responseCode !in 200..299) {
-                    throw Exception("Server returned HTTP $responseCode")
-                }
-
-                val contentLength = connection.contentLengthLong
-                inputStream = connection.inputStream
-                outputStream = FileOutputStream(tempFile)
-
-                val buffer = ByteArray(32768) // 32 KB buffer
-                var bytesRead: Int
-                var totalBytesRead = 0L
-                var lastProgressEmitTime = 0L
-                var lastBytesForSpeed = 0L
-                var currentSpeedMBs = 0.0
-
-                while (inputStream.read(buffer).also { bytesRead = it } != -1) {
-                    if (cancelFlag.get()) {
-                        Log.d(TAG, "Download cancelled for $modelId")
-                        outputStream.close()
-                        if (tempFile.exists()) tempFile.delete()
-
-                        sendEvent(EVENT_ON_DOWNLOAD_CANCELLED, Arguments.createMap().apply {
-                            putString("modelId", modelId)
-                        })
-                        promise.reject("ERR_CANCELLED", "Download was cancelled by user")
-                        return@execute
-                    }
-
-                    outputStream.write(buffer, 0, bytesRead)
-                    totalBytesRead += bytesRead
-
-                    val now = System.currentTimeMillis()
-                    if (now - lastProgressEmitTime >= 250) {
-                        val timeDiffSec = (now - lastProgressEmitTime) / 1000.0
-                        val bytesDiff = totalBytesRead - lastBytesForSpeed
-                        if (timeDiffSec > 0) {
-                            currentSpeedMBs = (bytesDiff / (1024.0 * 1024.0)) / timeDiffSec
-                        }
-
-                        val progressPercent = if (contentLength > 0) {
-                            (totalBytesRead.toDouble() / contentLength.toDouble()) * 100.0
-                        } else {
-                            0.0
-                        }
-
-                        val progressMap = Arguments.createMap().apply {
-                            putString("modelId", modelId)
-                            putDouble("progress", progressPercent)
-                            putDouble("bytesDownloaded", totalBytesRead.toDouble())
-                            putDouble("totalBytes", contentLength.toDouble())
-                            putDouble("speedMBs", currentSpeedMBs)
-                        }
-                        sendEvent(EVENT_ON_DOWNLOAD_PROGRESS, progressMap)
-
-                        lastProgressEmitTime = now
-                        lastBytesForSpeed = totalBytesRead
-                    }
-                }
-
-                outputStream.flush()
-                outputStream.close()
-                outputStream = null
-
-                if (targetFile.exists()) {
-                    targetFile.delete()
-                }
-                if (!tempFile.renameTo(targetFile)) {
-                    throw Exception("Failed to rename temporary download file to ${targetFile.name}")
-                }
-
-                Log.d(TAG, "Download completed successfully: ${targetFile.absolutePath} (${targetFile.length()} bytes)")
-
-                val completeMap = Arguments.createMap().apply {
-                    putString("modelId", modelId)
-                    putString("localPath", targetFile.absolutePath)
-                    putString("fileName", fileName)
-                    putDouble("fileSizeBytes", targetFile.length().toDouble())
-                }
-                sendEvent(EVENT_ON_DOWNLOAD_COMPLETE, completeMap)
-                promise.resolve(targetFile.absolutePath)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error downloading model $modelId: ${e.message}", e)
-                try {
-                    outputStream?.close()
-                } catch (_: Exception) {}
-                if (tempFile.exists()) {
-                    tempFile.delete()
-                }
-
-                val errMap = Arguments.createMap().apply {
-                    putString("modelId", modelId)
-                    putString("error", e.message ?: "Unknown download error")
-                }
-                sendEvent(EVENT_ON_DOWNLOAD_ERROR, errMap)
-                promise.reject("ERR_DOWNLOAD", "Failed to download model: ${e.message}", e)
-            } finally {
-                try {
-                    inputStream?.close()
-                } catch (_: Exception) {}
-                connection?.disconnect()
-                activeDownloads.remove(modelId)
+        try {
+            if (url.isBlank() || fileName.isBlank()) {
+                promise.reject("ERR_DOWNLOAD", "Model URL and file name are required")
+                return
             }
+            ModelDownloadService.enqueueDownload(reactContext, modelId, null, url, fileName)
+            val targetPath = File(ModelDownloadService.getModelsDir(reactContext), fileName).absolutePath
+            promise.resolve(targetPath)
+        } catch (e: Exception) {
+            promise.reject("ERR_DOWNLOAD", "Failed to start background download: ${e.message}", e)
         }
     }
 
     /**
-     * Helper to follow HTTP 301/302/307/308 redirects
+     * Pauses an ongoing background model download while preserving partial chunks for HTTP Range resume.
      */
-    private fun openConnectionWithRedirects(initialUrl: String): HttpURLConnection {
-        var url = initialUrl
-        var connection: HttpURLConnection
-        var redirects = 0
-        val maxRedirects = 10
-
-        while (true) {
-            connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 30000
-            connection.readTimeout = 30000
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "AOTG-Android-Downloader/1.0")
-
-            val status = connection.responseCode
-            if (status == HttpURLConnection.HTTP_MOVED_TEMP ||
-                status == HttpURLConnection.HTTP_MOVED_PERM ||
-                status == HttpURLConnection.HTTP_SEE_OTHER ||
-                status == 307 || status == 308) {
-
-                val newUrl = connection.getHeaderField("Location")
-                connection.disconnect()
-                if (newUrl == null || redirects >= maxRedirects) {
-                    throw Exception("Too many redirects or invalid location header from $initialUrl")
-                }
-                url = newUrl
-                redirects++
-            } else {
-                break
-            }
+    override fun pauseDownload(modelId: String, promise: Promise) {
+        try {
+            promise.resolve(ModelDownloadService.pauseDownload(reactContext, modelId))
+        } catch (e: Exception) {
+            promise.reject("ERR_DOWNLOAD_PAUSE", e.message, e)
         }
-        return connection
     }
 
     /**
-     * Cancel an ongoing model download
+     * Resumes a previously paused or interrupted background model download via HTTP Range.
+     */
+    override fun resumeDownload(modelId: String, promise: Promise) {
+        try {
+            promise.resolve(ModelDownloadService.resumeDownload(reactContext, modelId))
+        } catch (e: Exception) {
+            promise.reject("ERR_DOWNLOAD_RESUME", e.message, e)
+        }
+    }
+
+    /**
+     * Cancel an ongoing or paused model download and discard partial temp bytes.
      */
     override fun cancelDownload(modelId: String, promise: Promise) {
-        val flag = activeDownloads[modelId]
-        if (flag != null) {
-            flag.set(true)
-            promise.resolve(true)
-        } else {
-            promise.resolve(false)
+        try {
+            promise.resolve(ModelDownloadService.cancelDownload(reactContext, modelId))
+        } catch (e: Exception) {
+            promise.reject("ERR_DOWNLOAD_CANCEL", e.message, e)
+        }
+    }
+
+    /**
+     * Returns JSON-encoded download state records persisted by ModelDownloadService.
+     */
+    override fun getDownloadStates(promise: Promise) {
+        try {
+            val snapshot = ModelDownloadService.getDownloadStatesSnapshot(reactContext)
+            promise.resolve(ModelDownloadHelpers.encodeStatesJson(snapshot))
+        } catch (e: Exception) {
+            promise.reject("ERR_DOWNLOAD_STATE", e.message, e)
         }
     }
 

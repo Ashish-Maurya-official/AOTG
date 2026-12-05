@@ -58,10 +58,23 @@ export interface GenerationErrorEvent {
 
 export interface DownloadProgressEvent {
   modelId: string;
+  modelName?: string;
+  fileName?: string;
   progress: number;
   bytesDownloaded: number;
   totalBytes: number;
   speedMBs: number;
+  etaSeconds?: number;
+}
+
+export interface DownloadPausedEvent {
+  modelId: string;
+  modelName?: string;
+  fileName?: string;
+  progress: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  errorMessage?: string | null;
 }
 
 export interface DownloadCompleteEvent {
@@ -74,6 +87,33 @@ export interface DownloadCompleteEvent {
 export interface DownloadErrorEvent {
   modelId: string;
   error: string;
+}
+
+export interface DownloadCancelledEvent {
+  modelId: string;
+}
+
+export interface DownloadStateRecord {
+  modelId: string;
+  modelName: string;
+  url: string;
+  fileName: string;
+  status: 'queued' | 'downloading' | 'paused' | 'completed' | 'error' | 'cancelled';
+  bytesDownloaded: number;
+  totalBytes: number;
+  progress: number;
+  speedBytesPerSec: number;
+  etaSeconds: number;
+  errorMessage?: string | null;
+  updatedAtMs: number;
+}
+
+export interface DownloadEventHandlers {
+  onProgress?: (event: DownloadProgressEvent) => void;
+  onPaused?: (event: DownloadPausedEvent) => void;
+  onComplete?: (event: DownloadCompleteEvent) => void;
+  onError?: (event: DownloadErrorEvent) => void;
+  onCancelled?: (event: DownloadCancelledEvent) => void;
 }
 
 export interface ExportProgressEvent {
@@ -108,59 +148,62 @@ class LLMServiceImpl {
   }
 
   /**
-   * Downloads a model file directly to disk from a remote URL
+   * Subscribes globally to native background download lifecycle events.
    */
-  public async downloadModel(
-    modelId: string,
-    url: string,
-    fileName: string,
-    onProgress?: (event: DownloadProgressEvent) => void,
-    onComplete?: (event: DownloadCompleteEvent) => void,
-    onError?: (event: DownloadErrorEvent) => void
-  ): Promise<() => void> {
+  public subscribeDownloadEvents(
+    handlers: DownloadEventHandlers,
+    filterModelId?: string
+  ): () => void {
     const subscriptions: { remove: () => void }[] = [];
-
-    if (this.eventEmitter) {
-      if (onProgress) {
-        subscriptions.push(
-          this.eventEmitter.addListener('onDownloadProgress', (data: any) => {
-            if (data?.modelId === modelId) {
-              onProgress(data as DownloadProgressEvent);
-            }
-          })
-        );
-      }
-
-      if (onComplete) {
-        subscriptions.push(
-          this.eventEmitter.addListener('onDownloadComplete', (data: any) => {
-            if (data?.modelId === modelId) {
-              onComplete(data as DownloadCompleteEvent);
-            }
-          })
-        );
-      }
-
-      if (onError) {
-        subscriptions.push(
-          this.eventEmitter.addListener('onDownloadError', (data: any) => {
-            if (data?.modelId === modelId) {
-              onError(data as DownloadErrorEvent);
-            }
-          })
-        );
-      }
+    if (!this.eventEmitter) {
+      return () => {};
     }
 
-    try {
-      NativeLLM.downloadModel(modelId, url, fileName).catch((err) => {
-        if (onError) {
-          onError({ modelId, error: err?.message || 'Download failed' });
-        }
-      });
-    } catch (err) {
-      subscriptions.forEach((sub) => sub.remove());
-      throw err;
+    const matches = (data: any) => !filterModelId || data?.modelId === filterModelId;
+
+    if (handlers.onProgress) {
+      const cb = handlers.onProgress;
+      subscriptions.push(
+        this.eventEmitter.addListener('onDownloadProgress', (data: any) => {
+          if (matches(data)) cb(data as DownloadProgressEvent);
+        })
+      );
+    }
+
+    if (handlers.onPaused) {
+      const cb = handlers.onPaused;
+      subscriptions.push(
+        this.eventEmitter.addListener('onDownloadPaused', (data: any) => {
+          if (matches(data)) cb(data as DownloadPausedEvent);
+        })
+      );
+    }
+
+    if (handlers.onComplete) {
+      const cb = handlers.onComplete;
+      subscriptions.push(
+        this.eventEmitter.addListener('onDownloadComplete', (data: any) => {
+          if (matches(data)) cb(data as DownloadCompleteEvent);
+        })
+      );
+    }
+
+    if (handlers.onError) {
+      const cb = handlers.onError;
+      subscriptions.push(
+        this.eventEmitter.addListener('onDownloadError', (data: any) => {
+          if (matches(data)) cb(data as DownloadErrorEvent);
+        })
+      );
+    }
+
+    if (handlers.onCancelled) {
+      const cb = handlers.onCancelled;
+      subscriptions.push(
+        this.eventEmitter.addListener('onDownloadCancelled', (data: any) => {
+          if (matches(data)) cb(data as DownloadCancelledEvent);
+        })
+      );
     }
 
     return () => {
@@ -169,14 +212,97 @@ class LLMServiceImpl {
   }
 
   /**
-   * Cancel an ongoing download
+   * Downloads a model file via ModelDownloadService so it continues cleanly in background
+   */
+  public async downloadModel(
+    modelId: string,
+    url: string,
+    fileName: string,
+    onProgress?: (event: DownloadProgressEvent) => void,
+    onComplete?: (event: DownloadCompleteEvent) => void,
+    onError?: (event: DownloadErrorEvent) => void,
+    onPaused?: (event: DownloadPausedEvent) => void,
+    onCancelled?: (event: DownloadCancelledEvent) => void
+  ): Promise<() => void> {
+    const unsubscribe = this.subscribeDownloadEvents(
+      { onProgress, onComplete, onError, onPaused, onCancelled },
+      modelId
+    );
+
+    try {
+      NativeLLM.downloadModel(modelId, url, fileName).catch((err) => {
+        if (onError) {
+          onError({ modelId, error: err?.message || 'Download failed' });
+        }
+      });
+    } catch (err) {
+      unsubscribe();
+      throw err;
+    }
+
+    return unsubscribe;
+  }
+
+  /**
+   * Pause an ongoing download while keeping partial bytes on disk
+   */
+  public async pauseDownload(modelId: string): Promise<boolean> {
+    if (typeof NativeLLM?.pauseDownload !== 'function') {
+      return false;
+    }
+    try {
+      return await NativeLLM.pauseDownload(modelId);
+    } catch (err) {
+      console.error('[LLMService] pauseDownload error:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Resume a paused or interrupted download via HTTP Range
+   */
+  public async resumeDownload(modelId: string): Promise<boolean> {
+    if (typeof NativeLLM?.resumeDownload !== 'function') {
+      return false;
+    }
+    try {
+      return await NativeLLM.resumeDownload(modelId);
+    } catch (err) {
+      console.error('[LLMService] resumeDownload error:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Cancel an ongoing or paused download
    */
   public async cancelDownload(modelId: string): Promise<boolean> {
+    if (typeof NativeLLM?.cancelDownload !== 'function') {
+      return false;
+    }
     try {
       return await NativeLLM.cancelDownload(modelId);
     } catch (err) {
       console.error('[LLMService] cancelDownload error:', err);
       return false;
+    }
+  }
+
+  /**
+   * Fetch persisted/live download states from ModelDownloadService
+   */
+  public async getDownloadStates(): Promise<DownloadStateRecord[]> {
+    if (typeof NativeLLM?.getDownloadStates !== 'function') {
+      return [];
+    }
+    try {
+      const raw = await NativeLLM.getDownloadStates();
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as DownloadStateRecord[]) : [];
+    } catch (err) {
+      console.warn('[LLMService] getDownloadStates parse failed:', err);
+      return [];
     }
   }
 

@@ -40,9 +40,10 @@ import {
     ModelState,
     setPreferredBackend,
     startDownload,
-    setDownloadProgress,
     setDownloaded,
     setDownloadError,
+    setDownloadCancelled,
+    hydrateDownloadState,
     syncModelStatus,
     startLoadingModel,
     setModelLoadFailed,
@@ -58,8 +59,6 @@ import {
 import PermissionModal from './PermissionModal';
 import CustomModelConfigModal from './CustomModelConfigModal';
 import LLMService, {
-    DownloadProgressEvent,
-    DownloadCompleteEvent,
     DownloadErrorEvent,
 } from '../services/llmService';
 import {
@@ -129,6 +128,21 @@ const formatBytes = (bytes: number): string => {
     return `${(mb / 1024).toFixed(2)} GB`;
 };
 
+const formatEtaSeconds = (etaSeconds?: number): string => {
+    if (etaSeconds === undefined || etaSeconds < 0) return '';
+    if (etaSeconds >= 3600) {
+        const hours = Math.floor(etaSeconds / 3600);
+        const mins = Math.floor((etaSeconds % 3600) / 60);
+        return mins > 0 ? `~${hours}h ${mins}m left` : `~${hours}h left`;
+    }
+    if (etaSeconds >= 60) {
+        const mins = Math.floor(etaSeconds / 60);
+        const secs = Math.floor(etaSeconds % 60);
+        return secs > 0 ? `~${mins}m ${secs}s left` : `~${mins}m left`;
+    }
+    return `~${Math.floor(etaSeconds)}s left`;
+};
+
 const ModelItem = memo(
     ({
         model,
@@ -136,6 +150,8 @@ const ModelItem = memo(
         modelState,
         activeBackend,
         onDownload,
+        onPauseDownload,
+        onResumeDownload,
         onCancelDownload,
         onLoad,
         onUnload,
@@ -156,6 +172,8 @@ const ModelItem = memo(
         modelState: ModelState;
         activeBackend: string | null;
         onDownload: () => void;
+        onPauseDownload: () => void;
+        onResumeDownload: () => void;
         onCancelDownload: () => void;
         onLoad: () => void;
         onUnload: () => void;
@@ -171,17 +189,32 @@ const ModelItem = memo(
         isOtherLoading?: boolean;
         colors: any;
     }) => {
-        const { status, progress, speedMBs, bytesDownloaded, totalBytes, error } =
+        const { status, progress, speedMBs, etaSeconds, bytesDownloaded, totalBytes, error } =
             modelState;
 
         const isLoaded = status === 'loaded';
         const isDownloaded = status === 'downloaded';
         const isDownloading = status === 'downloading';
+        const isPaused = status === 'paused';
+        const isTransferActive = isDownloading || isPaused;
         const isLoading = status === 'loading';
         const isExporting = typeof exportProgress === 'number';
+        const primaryTextStyle = React.useMemo(
+            () => ({ color: colors.text }),
+            [colors.text]
+        );
         const secondaryTextStyle = React.useMemo(
             () => ({ color: colors.secondaryText }),
             [colors.secondaryText]
+        );
+        const progressTrackStyle = React.useMemo(
+            () => ({ backgroundColor: colors.border }),
+            [colors.border]
+        );
+        const clampedProgress = Math.min(Math.max(progress || 0, 0), 100);
+        const progressFillWidthStyle = React.useMemo(
+            () => ({ width: `${clampedProgress}%` as const }),
+            [clampedProgress]
         );
 
         const [showError, setShowError] = React.useState(false);
@@ -382,53 +415,95 @@ const ModelItem = memo(
                         </View>
                     )}
 
-                    {/* Status 2: Downloading */}
-                    {isDownloading && (
+                    {/* Status 2: Downloading or Paused */}
+                    {isTransferActive && (
                         <View style={styles.progressSection}>
                             <View style={styles.progressHeader}>
-                                <View>
-                                    <Text
-                                        style={[
-                                            styles.progressText,
-                                            { color: colors.text },
-                                        ]}>
-                                        Downloading... {Math.round(progress)}%
+                                {isPaused ? (
+                                    <View style={styles.transferBadgePaused}>
+                                        <View style={styles.transferDotPaused} />
+                                        <Text style={styles.transferBadgeTextPaused}>
+                                            Paused • Tap Resume
+                                        </Text>
+                                    </View>
+                                ) : (
+                                    <Text style={[styles.progressTitle, primaryTextStyle]}>
+                                        Downloading...
                                     </Text>
-                                    {bytesDownloaded !== undefined &&
-                                        totalBytes !== undefined &&
-                                        totalBytes > 0 && (
-                                            <Text
-                                                style={[
-                                                    styles.subProgressText,
-                                                    { color: colors.secondaryText },
-                                                ]}>
-                                                {formatBytes(bytesDownloaded)} /{' '}
-                                                {formatBytes(totalBytes)}
-                                                {speedMBs && speedMBs > 0
-                                                    ? ` • ${speedMBs.toFixed(1)} MB/s`
-                                                    : ''}
-                                            </Text>
-                                        )}
-                                </View>
-                                <Pressable
-                                    onPress={onCancelDownload}
-                                    style={styles.cancelDownloadButton}>
-                                    <Text style={styles.cancelDownloadText}>
-                                        Cancel
-                                    </Text>
-                                </Pressable>
+                                )}
+                                <Text
+                                    style={
+                                        isPaused
+                                            ? styles.progressPercentPaused
+                                            : styles.progressPercentActive
+                                    }>
+                                    {totalBytes && totalBytes > 0
+                                        ? `${Math.round(clampedProgress)}%`
+                                        : isPaused
+                                          ? 'Paused'
+                                          : '...'}
+                                </Text>
                             </View>
                             <View
                                 style={[
                                     styles.progressBarBackground,
-                                    { backgroundColor: colors.border },
+                                    progressTrackStyle,
                                 ]}>
                                 <View
                                     style={[
                                         styles.progressBarFill,
-                                        { width: `${Math.min(progress, 100)}%`, backgroundColor: colors.text },
+                                        isPaused
+                                            ? styles.progressBarFillPaused
+                                            : styles.progressBarFillActive,
+                                        progressFillWidthStyle,
                                     ]}
                                 />
+                            </View>
+                            <View style={styles.telemetryRow}>
+                                <Text style={[styles.subProgressText, secondaryTextStyle]}>
+                                    {totalBytes && totalBytes > 0
+                                        ? `${formatBytes(bytesDownloaded ?? 0)} / ${formatBytes(totalBytes)}`
+                                        : `${formatBytes(bytesDownloaded ?? 0)} downloaded`}
+                                </Text>
+                                <Text style={[styles.subProgressText, secondaryTextStyle]}>
+                                    {isPaused
+                                        ? 'Saved on device'
+                                        : `${
+                                              speedMBs && speedMBs > 0
+                                                  ? `${speedMBs.toFixed(1)} MB/s`
+                                                  : 'Connecting...'
+                                          }${
+                                              formatEtaSeconds(etaSeconds)
+                                                  ? ` • ${formatEtaSeconds(etaSeconds)}`
+                                                  : ''
+                                          }`}
+                                </Text>
+                            </View>
+                            <View style={styles.transferActionsRow}>
+                                {isPaused ? (
+                                    <Pressable
+                                        onPress={onResumeDownload}
+                                        style={styles.transferResumeButton}>
+                                        <Text style={styles.transferResumeText}>
+                                            Resume
+                                        </Text>
+                                    </Pressable>
+                                ) : (
+                                    <Pressable
+                                        onPress={onPauseDownload}
+                                        style={styles.transferPauseButton}>
+                                        <Text style={[styles.transferPauseText, primaryTextStyle]}>
+                                            Pause
+                                        </Text>
+                                    </Pressable>
+                                )}
+                                <Pressable
+                                    onPress={onCancelDownload}
+                                    style={styles.transferCancelButton}>
+                                    <Text style={styles.cancelDownloadText}>
+                                        Cancel
+                                    </Text>
+                                </Pressable>
                             </View>
                         </View>
                     )}
@@ -771,6 +846,31 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         };
 
         (async () => {
+                // 0. Reconcile any active, queued, or paused background downloads first
+                const nativeDownloads = typeof LLMService.getDownloadStates === 'function'
+                    ? await LLMService.getDownloadStates()
+                    : [];
+                if (isCancelled) return;
+                for (const record of nativeDownloads) {
+                    if (record.status === 'completed') {
+                        const completedCheck = await LLMService.checkModelStatus(record.fileName);
+                        if (!isCancelled && completedCheck.isDownloaded) {
+                            syncDownloadedIfNeeded(record.modelId, completedCheck.localPath);
+                        }
+                    } else {
+                        dispatch(hydrateDownloadState({
+                            modelId: record.modelId,
+                            status: record.status,
+                            progress: record.progress,
+                            bytesDownloaded: record.bytesDownloaded,
+                            totalBytes: record.totalBytes,
+                            speedBytesPerSec: record.speedBytesPerSec,
+                            etaSeconds: record.etaSeconds,
+                            errorMessage: record.errorMessage,
+                        }));
+                    }
+                }
+
                 // 1. Restore custom models from persistence & reconcile any matching catalog models
                 const persistedCustomModels = await loadCustomModels();
                 if (isCancelled) return;
@@ -841,7 +941,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                     syncDownloadedIfNeeded(model.id, check.localPath);
                                 } else {
                                     const cur = modelStatusesRef.current[model.id];
-                                    if (!cur || (cur.status !== 'downloading' && cur.status !== 'loading' && (cur.status !== 'not_downloaded' || cur.localPath !== check.localPath))) {
+                                    if (!cur || (cur.status !== 'downloading' && cur.status !== 'paused' && cur.status !== 'loading' && (cur.status !== 'not_downloaded' || cur.localPath !== check.localPath))) {
                                         dispatch(syncModelStatus({ modelId: model.id, isDownloaded: false, localPath: check.localPath }));
                                     }
                                 }
@@ -864,7 +964,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                 syncDownloadedIfNeeded(model.id, check.localPath);
                             } else {
                                 const cur = modelStatusesRef.current[model.id];
-                                if (!cur || (cur.status !== 'downloading' && cur.status !== 'loading' && (cur.status !== 'not_downloaded' || cur.localPath !== check.localPath))) {
+                                if (!cur || (cur.status !== 'downloading' && cur.status !== 'paused' && cur.status !== 'loading' && (cur.status !== 'not_downloaded' || cur.localPath !== check.localPath))) {
                                     dispatch(syncModelStatus({ modelId: model.id, isDownloaded: false, localPath: check.localPath }));
                                 }
                             }
@@ -892,7 +992,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                     syncDownloadedIfNeeded(cm.id, check.localPath);
                                 } else {
                                     const cur = modelStatusesRef.current[cm.id];
-                                    if (cur?.status !== 'loading' && cur?.status !== 'downloading') {
+                                    if (cur?.status !== 'loading' && cur?.status !== 'downloading' && cur?.status !== 'paused') {
                                         await removeCustomModelStorage(cm.id);
                                         dispatch(removeCustomModel(cm.id));
                                     }
@@ -906,7 +1006,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                 syncDownloadedIfNeeded(cm.id, check.localPath);
                             } else {
                                 const cur = modelStatusesRef.current[cm.id];
-                                if (cur?.status !== 'loading' && cur?.status !== 'downloading') {
+                                if (cur?.status !== 'loading' && cur?.status !== 'downloading' && cur?.status !== 'paused') {
                                     await removeCustomModelStorage(cm.id);
                                     dispatch(removeCustomModel(cm.id));
                                 }
@@ -980,9 +1080,28 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         return ok;
     }, [dispatch]);
 
-    // Real Native Download Handler
+    const ensureNotificationPermission = useCallback(async () => {
+        if (Platform.OS !== 'android') return;
+        const apiLevel = typeof Platform.Version === 'number'
+            ? Platform.Version
+            : parseInt(String(Platform.Version), 10);
+        if (Number.isNaN(apiLevel) || apiLevel < 33) return;
+        const perm = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
+        if (!perm || typeof PermissionsAndroid.check !== 'function') return;
+        try {
+            const granted = await PermissionsAndroid.check(perm);
+            if (!granted && typeof PermissionsAndroid.request === 'function') {
+                await PermissionsAndroid.request(perm);
+            }
+        } catch (err) {
+            console.warn('[ModelSelector] Notification permission request skipped:', err);
+        }
+    }, []);
+
+    // Real Native Background Download Handler
     const handleDownload = useCallback(
         async (model: ModelInfo) => {
+            await ensureNotificationPermission();
             dispatch(startDownload(model.id));
 
             try {
@@ -990,25 +1109,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     model.id,
                     model.url,
                     model.fileName,
-                    (progressEvent: DownloadProgressEvent) => {
-                        dispatch(
-                            setDownloadProgress({
-                                modelId: model.id,
-                                progress: progressEvent.progress,
-                                speedMBs: progressEvent.speedMBs,
-                                bytesDownloaded: progressEvent.bytesDownloaded,
-                                totalBytes: progressEvent.totalBytes,
-                            })
-                        );
-                    },
-                    (completeEvent: DownloadCompleteEvent) => {
-                        dispatch(
-                            setDownloaded({
-                                modelId: model.id,
-                                localPath: completeEvent.localPath,
-                            })
-                        );
-                    },
+                    undefined,
+                    undefined,
                     (errorEvent: DownloadErrorEvent) => {
                         dispatch(
                             setDownloadError({
@@ -1028,7 +1130,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 );
             }
         },
-        [dispatch]
+        [dispatch, ensureNotificationPermission]
     );
 
     // Global Import Model Handler — called from the header import button
@@ -1221,12 +1323,36 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         [modelStatuses]
     );
 
+    const handlePauseDownload = useCallback(
+        async (modelId: string) => {
+            await LLMService.pauseDownload(modelId);
+        },
+        []
+    );
+
+    const handleResumeDownload = useCallback(
+        async (modelId: string) => {
+            await ensureNotificationPermission();
+            const resumed = await LLMService.resumeDownload(modelId);
+            if (!resumed) {
+                dispatch(
+                    setDownloadError({
+                        modelId,
+                        error: 'Unable to resume background download. Please restart it.',
+                    })
+                );
+            }
+        },
+        [dispatch, ensureNotificationPermission]
+    );
+
     // Cancel Download Handler
     const handleCancelDownload = useCallback(
         async (modelId: string) => {
             await LLMService.cancelDownload(modelId);
+            dispatch(setDownloadCancelled(modelId));
         },
-        []
+        [dispatch]
     );
 
     // Delete Model Handler
@@ -1454,6 +1580,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         item.id === loadedModelId ? activeBackend : null
                     }
                     onDownload={() => handleDownload(item)}
+                    onPauseDownload={() => handlePauseDownload(item.id)}
+                    onResumeDownload={() => handleResumeDownload(item.id)}
                     onCancelDownload={() => handleCancelDownload(item.id)}
                     onLoad={() => handleLoad(item)}
                     onUnload={handleUnload}
@@ -1478,6 +1606,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             loadingModelId,
             activeBackend,
             handleDownload,
+            handlePauseDownload,
+            handleResumeDownload,
             handleCancelDownload,
             handleLoad,
             handleUnload,
@@ -1858,26 +1988,107 @@ const styles = StyleSheet.create({
         fontWeight: '600',
     },
     progressSection: {
-        gap: 6,
+        gap: 8,
     },
     progressHeader: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
+        gap: 8,
     },
-    progressText: {
+    progressTitle: {
         fontSize: 13,
         fontWeight: '600',
     },
+    transferBadgePaused: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: 999,
+        backgroundColor: 'rgba(255, 185, 95, 0.14)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 185, 95, 0.35)',
+        flexShrink: 1,
+    },
+    transferDotPaused: {
+        width: 6,
+        height: 6,
+        borderRadius: 3,
+        backgroundColor: '#FFB95F',
+    },
+    transferBadgeTextPaused: {
+        fontSize: 11,
+        fontWeight: '600',
+        color: '#FFB95F',
+    },
+    progressPercentActive: {
+        fontSize: 13,
+        fontWeight: '700',
+        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+        color: '#4EDEA3',
+    },
+    progressPercentPaused: {
+        fontSize: 13,
+        fontWeight: '700',
+        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+        color: '#FFB95F',
+    },
+    telemetryRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        gap: 8,
+    },
     subProgressText: {
         fontSize: 11,
+        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    },
+    transferActionsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
         marginTop: 2,
     },
-    cancelDownloadButton: {
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        borderRadius: 6,
-        backgroundColor: 'rgba(255, 69, 58, 0.15)',
+    transferPauseButton: {
+        flex: 1,
+        height: 36,
+        borderRadius: 10,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(128, 128, 128, 0.14)',
+        borderWidth: 1,
+        borderColor: 'rgba(128, 128, 128, 0.25)',
+    },
+    transferPauseText: {
+        fontSize: 12,
+        fontWeight: '600',
+    },
+    transferResumeButton: {
+        flex: 1,
+        height: 36,
+        borderRadius: 10,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(16, 185, 129, 0.16)',
+        borderWidth: 1,
+        borderColor: 'rgba(78, 222, 163, 0.35)',
+    },
+    transferResumeText: {
+        fontSize: 12,
+        fontWeight: '700',
+        color: '#4EDEA3',
+    },
+    transferCancelButton: {
+        flex: 1,
+        height: 36,
+        borderRadius: 10,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(255, 69, 58, 0.12)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 69, 58, 0.25)',
     },
     cancelDownloadText: {
         color: '#FF453A',
@@ -1885,13 +2096,19 @@ const styles = StyleSheet.create({
         fontWeight: '600',
     },
     progressBarBackground: {
-        height: 6,
-        borderRadius: 3,
+        height: 7,
+        borderRadius: 4,
         overflow: 'hidden',
     },
     progressBarFill: {
         height: '100%',
-        borderRadius: 3,
+        borderRadius: 4,
+    },
+    progressBarFillActive: {
+        backgroundColor: '#10B981',
+    },
+    progressBarFillPaused: {
+        backgroundColor: '#FFB95F',
     },
     downloadedActionsRow: {
         flexDirection: 'row',

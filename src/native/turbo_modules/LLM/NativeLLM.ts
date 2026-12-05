@@ -25,7 +25,10 @@ export interface ContextUsage {
 
 export interface Spec extends TurboModule {
   downloadModel(modelId: string, url: string, fileName: string): Promise<string>;
+  pauseDownload(modelId: string): Promise<boolean>;
+  resumeDownload(modelId: string): Promise<boolean>;
   cancelDownload(modelId: string): Promise<boolean>;
+  getDownloadStates(): Promise<string>;
   checkModelStatus(fileName: string): Promise<ModelStatusResult>;
   checkFileExists(path: string): Promise<boolean>;
   deleteDownloadedModel(pathOrName: string): Promise<boolean>;
