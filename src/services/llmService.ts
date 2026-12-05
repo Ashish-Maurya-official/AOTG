@@ -76,6 +76,13 @@ export interface DownloadErrorEvent {
   error: string;
 }
 
+export interface ExportProgressEvent {
+  fileName: string;
+  progress: number;
+  bytesExported: number;
+  totalBytes: number;
+}
+
 export type BackendType = 'AUTO' | 'NPU' | 'GPU' | 'CPU';
 
 class LLMServiceImpl {
@@ -212,6 +219,33 @@ class LLMServiceImpl {
    */
   public async importModelFile(contentUri: string, fileName: string): Promise<string> {
     return await NativeLLM.importModelFile(contentUri, fileName);
+  }
+
+  /**
+   * Export a local model file via the system Save As picker, streaming directly
+   * in native code with progress updates.
+   */
+  public async exportModelFile(
+    sourcePath: string,
+    fileName: string,
+    onProgress?: (event: ExportProgressEvent) => void,
+  ): Promise<string> {
+    if (typeof NativeLLM.exportModelFile !== 'function') {
+      throw new Error('Native model export is unavailable');
+    }
+    const sub =
+      this.eventEmitter && onProgress
+        ? this.eventEmitter.addListener('onExportProgress', (data: any) => {
+            if (data?.fileName === fileName) {
+              onProgress(data as ExportProgressEvent);
+            }
+          })
+        : null;
+    try {
+      return await NativeLLM.exportModelFile(sourcePath, fileName);
+    } finally {
+      sub?.remove();
+    }
   }
 
   /**

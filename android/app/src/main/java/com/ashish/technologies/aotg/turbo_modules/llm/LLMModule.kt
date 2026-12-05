@@ -1,14 +1,20 @@
 package com.ashish.technologies.aotg.turbo_modules.llm
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.provider.DocumentsContract
 import android.util.Log
 import com.ashish.technologies.aotg.NativeLLMSpec
 import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAudioModule
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.WritableMap
@@ -24,7 +30,10 @@ import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -64,11 +73,14 @@ class LLMModule(
         const val EVENT_ON_GENERATION_STOPPED = "onGenerationStopped"
         const val EVENT_ON_MODEL_LOADED = "onModelLoaded"
 
-        // Download Events
+        // Download & Export Events
         const val EVENT_ON_DOWNLOAD_PROGRESS = "onDownloadProgress"
         const val EVENT_ON_DOWNLOAD_COMPLETE = "onDownloadComplete"
         const val EVENT_ON_DOWNLOAD_ERROR = "onDownloadError"
         const val EVENT_ON_DOWNLOAD_CANCELLED = "onDownloadCancelled"
+        const val EVENT_ON_EXPORT_PROGRESS = "onExportProgress"
+
+        private const val EXPORT_DOC_REQUEST_CODE = 9042
 
         @Volatile
         internal var activeInstance: LLMModule? = null
@@ -111,8 +123,58 @@ class LLMModule(
     private val coroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private val exportLock = Any()
+    private var pendingExportPromise: Promise? = null
+    private var pendingExportSourcePath: String? = null
+    private var pendingExportFileName: String? = null
+    private val isExportCopying = AtomicBoolean(false)
+
+    private val exportActivityEventListener = object : BaseActivityEventListener() {
+        override fun onActivityResult(
+            activity: Activity,
+            requestCode: Int,
+            resultCode: Int,
+            data: Intent?
+        ) {
+            if (requestCode != EXPORT_DOC_REQUEST_CODE) return
+
+            val exportPromise: Promise?
+            val srcPath: String?
+            val exportName: String?
+            synchronized(exportLock) {
+                exportPromise = pendingExportPromise
+                srcPath = pendingExportSourcePath
+                exportName = pendingExportFileName
+                pendingExportPromise = null
+                pendingExportSourcePath = null
+                pendingExportFileName = null
+            }
+
+            if (exportPromise == null) return
+
+            if (resultCode == Activity.RESULT_CANCELED) {
+                exportPromise.reject("ERR_CANCELLED", "Export cancelled")
+                return
+            }
+
+            val targetUri = data?.data
+            if (resultCode != Activity.RESULT_OK || targetUri == null || srcPath == null) {
+                exportPromise.reject("ERR_EXPORT_MODEL", "No destination file was selected.")
+                return
+            }
+
+            if (!isExportCopying.compareAndSet(false, true)) {
+                exportPromise.reject("ERR_EXPORT_IN_PROGRESS", "A model export is already in progress.")
+                return
+            }
+
+            startModelExportCopy(srcPath, exportName ?: "model.litertlm", targetUri, exportPromise)
+        }
+    }
+
     init {
         activeInstance = this
+        reactContext.addActivityEventListener(exportActivityEventListener)
     }
 
     /**
@@ -512,6 +574,13 @@ class LLMModule(
         if (activeInstance === this) {
             activeInstance = null
         }
+        reactContext.removeActivityEventListener(exportActivityEventListener)
+        synchronized(exportLock) {
+            pendingExportPromise?.reject("ERR_CANCELLED", "Export cancelled")
+            pendingExportPromise = null
+            pendingExportSourcePath = null
+            pendingExportFileName = null
+        }
         try {
             runBlocking(actorDispatcher) {
                 withTimeoutOrNull(4000L) {
@@ -564,14 +633,32 @@ class LLMModule(
         }
     }
 
+    private fun resolveLocalSourceFile(path: String): File {
+        val cleanPath = if (path.startsWith("file://")) {
+            Uri.parse(path).path ?: path.removePrefix("file://")
+        } else {
+            path
+        }
+        return File(cleanPath)
+    }
+
     /**
-     * Check if an arbitrary file exists on disk (for validating external model paths).
+     * Check if an arbitrary file exists on disk and is readable (for validating external/local model paths).
      */
     override fun checkFileExists(path: String, promise: Promise) {
         try {
-            val cleanPath = path.removePrefix("file://").removePrefix("content://")
-            val file = File(cleanPath)
-            promise.resolve(file.exists() && file.length() > 0)
+            if (path.startsWith("content://")) {
+                val uri = Uri.parse(path)
+                val readable = reactContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { afd ->
+                    if (afd.length > 0L) true
+                    else if (afd.length == 0L) false
+                    else afd.createInputStream().use { it.read() != -1 }
+                } ?: false
+                promise.resolve(readable)
+                return
+            }
+            val file = resolveLocalSourceFile(path)
+            promise.resolve(file.exists() && file.isFile && file.length() > 0 && file.canRead())
         } catch (e: Exception) {
             promise.resolve(false)
         }
@@ -673,6 +760,182 @@ class LLMModule(
             } catch (e: Exception) {
                 Log.e(TAG, "importModelFile failed: ${e.message}", e)
                 promise.reject("ERR_IMPORT_MODEL", e.message ?: "Import failed", e)
+            }
+        }
+    }
+
+    /**
+     * Opens the Android Storage Access Framework "Save as" dialog and streams
+     * the local model file in 64 KB chunks to the chosen destination URI.
+     */
+    override fun exportModelFile(sourcePath: String, fileName: String, promise: Promise) {
+        val activity = reactContext.currentActivity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            promise.reject("ERR_NO_ACTIVITY", "Cannot open file picker because no active screen was found.")
+            return
+        }
+
+        val sanitizedFileName = fileName.trim().ifEmpty { "model.litertlm" }
+        val isContentSource = sourcePath.startsWith("content://")
+
+        try {
+            if (isContentSource) {
+                val uri = Uri.parse(sourcePath)
+                reactContext.contentResolver.openInputStream(uri)?.close()
+                    ?: throw FileNotFoundException("Cannot read selected model file.")
+            } else {
+                val sourceFile = resolveLocalSourceFile(sourcePath)
+                if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
+                    throw FileNotFoundException("No local model file found to export.")
+                }
+                if (!sourceFile.canRead()) {
+                    throw SecurityException("Permission denied reading model file at ${sourceFile.absolutePath}.")
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "exportModelFile source validation failed: ${e.message}", e)
+            promise.reject("ERR_EXPORT_MODEL", e.message ?: "Cannot read model file for export.", e)
+            return
+        }
+
+        synchronized(exportLock) {
+            if (pendingExportPromise != null || isExportCopying.get()) {
+                promise.reject("ERR_EXPORT_IN_PROGRESS", "A model export is already in progress.")
+                return
+            }
+            pendingExportPromise = promise
+            pendingExportSourcePath = sourcePath
+            pendingExportFileName = sanitizedFileName
+        }
+
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_TITLE, sanitizedFileName)
+            }
+            activity.startActivityForResult(intent, EXPORT_DOC_REQUEST_CODE)
+        } catch (e: ActivityNotFoundException) {
+            synchronized(exportLock) {
+                pendingExportPromise = null
+                pendingExportSourcePath = null
+                pendingExportFileName = null
+            }
+            promise.reject("ERR_UNAVAILABLE", "No file manager app is available to save files.", e)
+        } catch (e: Exception) {
+            synchronized(exportLock) {
+                pendingExportPromise = null
+                pendingExportSourcePath = null
+                pendingExportFileName = null
+            }
+            promise.reject("ERR_EXPORT_MODEL", e.message ?: "Could not open file picker.", e)
+        }
+    }
+
+    private fun startModelExportCopy(
+        sourcePath: String,
+        fileName: String,
+        targetUri: Uri,
+        promise: Promise
+    ) {
+        coroutineScope.launch {
+            val contentResolver = reactContext.contentResolver
+            var expectedBytes = -1L
+            try {
+                val isContentSource = sourcePath.startsWith("content://")
+                val sourceUri = if (isContentSource) Uri.parse(sourcePath) else null
+                val sourceFile = if (!isContentSource) resolveLocalSourceFile(sourcePath) else null
+
+                expectedBytes = if (sourceUri != null) {
+                    contentResolver.openAssetFileDescriptor(sourceUri, "r")?.use { it.length } ?: -1L
+                } else {
+                    sourceFile!!.length()
+                }
+
+                if (!isContentSource && (sourceFile == null || !sourceFile.exists() || expectedBytes <= 0L)) {
+                    throw FileNotFoundException("Model file no longer exists on device.")
+                }
+
+                val inputStream: InputStream = if (sourceUri != null) {
+                    contentResolver.openInputStream(sourceUri)
+                        ?: throw FileNotFoundException("Cannot read model file from source URI.")
+                } else {
+                    FileInputStream(sourceFile!!)
+                }
+
+                var totalCopied = 0L
+                var lastEmitTime = 0L
+                val buffer = ByteArray(65536)
+
+                inputStream.use { input ->
+                    val outputStream = contentResolver.openOutputStream(targetUri, "w")
+                        ?: contentResolver.openOutputStream(targetUri)
+                        ?: throw IOException("Cannot write to the selected destination file.")
+
+                    outputStream.use { output ->
+                        while (coroutineContext.isActive) {
+                            val bytesRead = input.read(buffer)
+                            if (bytesRead == -1) break
+                            output.write(buffer, 0, bytesRead)
+                            totalCopied += bytesRead
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmitTime >= 250L) {
+                                val progressPercent = if (expectedBytes > 0L) {
+                                    (totalCopied.toDouble() / expectedBytes.toDouble()) * 100.0
+                                } else {
+                                    0.0
+                                }
+                                sendEvent(EVENT_ON_EXPORT_PROGRESS, Arguments.createMap().apply {
+                                    putString("fileName", fileName)
+                                    putDouble("progress", progressPercent)
+                                    putDouble("bytesExported", totalCopied.toDouble())
+                                    putDouble("totalBytes", expectedBytes.toDouble())
+                                })
+                                lastEmitTime = now
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (!coroutineContext.isActive) {
+                    throw CancellationException("Export cancelled")
+                }
+
+                if (totalCopied <= 0L || (expectedBytes > 0L && totalCopied != expectedBytes)) {
+                    throw IOException("Incomplete model export ($totalCopied of $expectedBytes bytes written).")
+                }
+
+                sendEvent(EVENT_ON_EXPORT_PROGRESS, Arguments.createMap().apply {
+                    putString("fileName", fileName)
+                    putDouble("progress", 100.0)
+                    putDouble("bytesExported", totalCopied.toDouble())
+                    putDouble("totalBytes", if (expectedBytes > 0L) expectedBytes.toDouble() else totalCopied.toDouble())
+                })
+
+                Log.i(TAG, "Model exported cleanly: $targetUri ($totalCopied bytes)")
+                promise.resolve(targetUri.toString())
+            } catch (e: Throwable) {
+                Log.e(TAG, "exportModelFile failed: ${e.message}", e)
+                runCatching { DocumentsContract.deleteDocument(contentResolver, targetUri) }
+                val rawMessage = e.message ?: ""
+                val friendlyMessage = when {
+                    e is CancellationException -> "Export cancelled"
+                    expectedBytes > 4_294_967_295L &&
+                        (rawMessage.contains("EFBIG", ignoreCase = true) ||
+                         rawMessage.contains("too large", ignoreCase = true) ||
+                         rawMessage.contains("EINVAL", ignoreCase = true)) ->
+                        "Destination storage rejected a file over 4 GB (FAT32 limit). Please save to device internal storage."
+                    rawMessage.contains("ENOSPC", ignoreCase = true) ||
+                        rawMessage.contains("No space", ignoreCase = true) ->
+                        "Not enough free storage space to export this model."
+                    else -> rawMessage.ifBlank { "Could not export the model file." }
+                }
+                val errorCode = if (e is CancellationException) "ERR_CANCELLED" else "ERR_EXPORT_MODEL"
+                promise.reject(errorCode, friendlyMessage, e)
+            } finally {
+                isExportCopying.set(false)
             }
         }
     }

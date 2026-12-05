@@ -20,6 +20,7 @@ jest.mock('../../native/turbo_modules/LLM/NativeLLM', () => ({
   startGeneration: jest.fn(), startGenerationWithImage: jest.fn(), startGenerationWithAudio: jest.fn(),
   stopGeneration: jest.fn(), resetConversation: jest.fn(),
   claimAgentSession: jest.fn(), releaseAgentSession: jest.fn(),
+  exportModelFile: jest.fn(),
 }));
 jest.mock('../../agentCore/toolRuntime', () => ({
   prepareModelTools: jest.fn(async () => {}),
@@ -110,4 +111,22 @@ it('allows up to 16384 context tokens for large-context models while honoring ek
 
   await LLMService.initialize('/models/Qwen2.5-1.5B-Instruct_ekv4096.litertlm', 'CPU', ['CPU'], false, 32768, false, true);
   expect(native.initialize).toHaveBeenLastCalledWith('/models/Qwen2.5-1.5B-Instruct_ekv4096.litertlm', 'CPU', false, false, 4096);
+});
+
+it('exports a model file natively, filters export progress by fileName, and cleans listeners', async () => {
+  native.exportModelFile.mockImplementationOnce(async (_src, fileName) => {
+    DeviceEventEmitter.emit('onExportProgress', { fileName: 'other.litertlm', progress: 25, bytesExported: 25, totalBytes: 100 });
+    DeviceEventEmitter.emit('onExportProgress', { fileName, progress: 50, bytesExported: 50, totalBytes: 100 });
+    return 'content://com.android.externalstorage.documents/document/exported.litertlm';
+  });
+  const onProgress = jest.fn();
+  const uri = await LLMService.exportModelFile('/models/gemma.litertlm', 'gemma.litertlm', onProgress);
+  expect(uri).toBe('content://com.android.externalstorage.documents/document/exported.litertlm');
+  expect(native.exportModelFile).toHaveBeenCalledWith('/models/gemma.litertlm', 'gemma.litertlm');
+  expect(onProgress.mock.calls).toEqual([[{ fileName: 'gemma.litertlm', progress: 50, bytesExported: 50, totalBytes: 100 }]]);
+  expect(DeviceEventEmitter.listenerCount('onExportProgress')).toBe(0);
+
+  native.exportModelFile.mockRejectedValueOnce(new Error('Permission denied'));
+  await expect(LLMService.exportModelFile('/models/gemma.litertlm', 'gemma.litertlm', onProgress)).rejects.toThrow('Permission denied');
+  expect(DeviceEventEmitter.listenerCount('onExportProgress')).toBe(0);
 });

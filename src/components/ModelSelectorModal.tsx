@@ -147,6 +147,7 @@ const ModelItem = memo(
         isUnloading,
         isCustomModel,
         isGenerating = false,
+        exportProgress = null,
         colors,
     }: {
         model: ModelInfo;
@@ -165,6 +166,7 @@ const ModelItem = memo(
         isUnloading: boolean;
         isCustomModel: boolean;
         isGenerating?: boolean;
+        exportProgress?: number | null;
         colors: any;
     }) => {
         const { status, progress, speedMBs, bytesDownloaded, totalBytes, error } =
@@ -174,6 +176,11 @@ const ModelItem = memo(
         const isDownloaded = status === 'downloaded';
         const isDownloading = status === 'downloading';
         const isLoading = status === 'loading';
+        const isExporting = typeof exportProgress === 'number';
+        const secondaryTextStyle = React.useMemo(
+            () => ({ color: colors.secondaryText }),
+            [colors.secondaryText]
+        );
 
         const [showError, setShowError] = React.useState(false);
         const errorOpacity = React.useRef(new Animated.Value(0)).current;
@@ -444,9 +451,14 @@ const ModelItem = memo(
                                 )}
                                 <Pressable
                                     onPress={onExport}
+                                    disabled={isExporting}
                                     hitSlop={8}
-                                    style={styles.deleteIconButton}>
-                                    <ShareIcon color={colors.secondaryText} size={20} />
+                                    style={[styles.deleteIconButton, isExporting && styles.disabledButton]}>
+                                    {isExporting ? (
+                                        <LoaderIcon color={colors.text} size={18} />
+                                    ) : (
+                                        <ShareIcon color={colors.secondaryText} size={20} />
+                                    )}
                                 </Pressable>
                                 <Pressable
                                     onPress={onLoad}
@@ -533,18 +545,28 @@ const ModelItem = memo(
                                             </Text>
                                         </Pressable>
                                     )}
-                                    {!isCustomModel && (
-                                        <Pressable
-                                            onPress={onExport}
-                                            hitSlop={8}
-                                            style={styles.deleteIconButton}>
+                                    <Pressable
+                                        onPress={onExport}
+                                        disabled={isUnloading || isExporting}
+                                        hitSlop={8}
+                                        style={[styles.deleteIconButton, (isUnloading || isExporting) && styles.disabledButton]}>
+                                        {isExporting ? (
+                                            <LoaderIcon color={colors.text} size={18} />
+                                        ) : (
                                             <ShareIcon color={colors.secondaryText} size={20} />
-                                        </Pressable>
-                                    )}
+                                        )}
+                                    </Pressable>
                                 </View>
                             </View>
                         );
                     })()}
+                    {isExporting && (
+                        <Text style={[styles.subProgressText, secondaryTextStyle]}>
+                            {(exportProgress ?? 0) > 0
+                                ? `Exporting model to Files... ${Math.round(exportProgress ?? 0)}%`
+                                : 'Choosing destination in Files...'}
+                        </Text>
+                    )}
                 </View>
             </View>
         );
@@ -876,6 +898,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     // engine lifecycle.
     const lifecycleBusyRef = React.useRef(false);
     const isExportingRef = React.useRef(false);
+    const [exportState, setExportState] = React.useState<{ modelId: string; progress: number } | null>(null);
     const [unloadingModelId, setUnloadingModelId] = React.useState<string | null>(null);
 
     const allModels = useMemo(
@@ -1091,45 +1114,62 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         async (model: ModelInfo) => {
             if (isExportingRef.current) return;
             isExportingRef.current = true;
+            setExportState({ modelId: model.id, progress: 0 });
             try {
+                const isCandidateReadable = async (candidate?: string | null): Promise<string | null> => {
+                    if (!candidate) return null;
+                    return (await LLMService.checkFileExists(candidate)) ? candidate : null;
+                };
+
                 const modelState = modelStatuses[model.id];
-                let sourcePath = modelState?.localPath || modelState?.externalPath;
+                let sourcePath =
+                    (await isCandidateReadable(modelState?.localPath)) ||
+                    (await isCandidateReadable(modelState?.externalPath));
+
                 if (!sourcePath) {
                     const check = await LLMService.checkModelStatus(model.fileName);
                     if (check.isDownloaded && check.localPath) {
-                        sourcePath = check.localPath;
-                    } else if (model.url) {
-                        const urlBasename = model.url.split('/').pop()?.split('?')[0];
-                        if (urlBasename && urlBasename !== model.fileName) {
-                            const urlCheck = await LLMService.checkModelStatus(urlBasename);
-                            if (urlCheck.isDownloaded && urlCheck.localPath) {
-                                sourcePath = urlCheck.localPath;
-                            }
+                        sourcePath = await isCandidateReadable(check.localPath);
+                    }
+                }
+                if (!sourcePath && model.url) {
+                    const urlBasename = model.url.split('/').pop()?.split('?')[0];
+                    if (urlBasename && urlBasename !== model.fileName) {
+                        const urlCheck = await LLMService.checkModelStatus(urlBasename);
+                        if (urlCheck.isDownloaded && urlCheck.localPath) {
+                            sourcePath = await isCandidateReadable(urlCheck.localPath);
                         }
                     }
                 }
 
-                if (
-                    !sourcePath ||
-                    (!sourcePath.startsWith('content://') && !(await LLMService.checkFileExists(sourcePath)))
-                ) {
-                    Alert.alert('Export Failed', 'No local model file found to export.');
+                if (!sourcePath) {
+                    Alert.alert('Export Failed', 'No readable local model file found to export.');
                     return;
                 }
 
-                const sourceUri =
-                    sourcePath.startsWith('file://') || sourcePath.startsWith('content://')
-                        ? sourcePath
-                        : `file://${sourcePath.split('/').map(encodeURIComponent).join('/')}`;
+                if (Platform.OS === 'android') {
+                    await LLMService.exportModelFile(
+                        sourcePath,
+                        model.fileName,
+                        (ev) => {
+                            setExportState({ modelId: model.id, progress: ev.progress });
+                        }
+                    );
+                } else {
+                    const sourceUri =
+                        sourcePath.startsWith('file://') || sourcePath.startsWith('content://')
+                            ? sourcePath
+                            : `file://${sourcePath.split('/').map(encodeURIComponent).join('/')}`;
 
-                const [saved] = await saveDocuments({
-                    sourceUris: [sourceUri],
-                    fileName: model.fileName,
-                    mimeType: 'application/octet-stream',
-                });
+                    const [saved] = await saveDocuments({
+                        sourceUris: [sourceUri],
+                        fileName: model.fileName,
+                        mimeType: 'application/octet-stream',
+                    });
 
-                if (saved?.error && !saved.error.startsWith('Could not read file metadata')) {
-                    throw new Error(saved.error);
+                    if (saved?.error) {
+                        throw new Error(saved.error);
+                    }
                 }
 
                 Alert.alert(
@@ -1138,8 +1178,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 );
             } catch (err: any) {
                 if (
-                    isErrorWithCode(err) &&
-                    (err.code === errorCodes.OPERATION_CANCELED || err.code === errorCodes.IN_PROGRESS)
+                    err?.code === 'ERR_CANCELLED' ||
+                    (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED)
                 ) {
                     return;
                 }
@@ -1147,6 +1187,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 Alert.alert('Export Failed', err?.message || 'Could not export the model file.');
             } finally {
                 isExportingRef.current = false;
+                setExportState(null);
             }
         },
         [modelStatuses]
@@ -1396,6 +1437,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     isUnloading={unloadingModelId === item.id}
                     isCustomModel={customModelIds.has(item.id)}
                     isGenerating={isGenerating}
+                    exportProgress={exportState?.modelId === item.id ? exportState.progress : null}
                     colors={colors}
                 />
             );
@@ -1416,6 +1458,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             unloadingModelId,
             customModelIds,
             isGenerating,
+            exportState,
             colors,
         ]
     );

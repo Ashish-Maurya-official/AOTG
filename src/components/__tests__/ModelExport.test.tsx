@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Alert } from 'react-native';
+import { Alert, Platform } from 'react-native';
 import { saveDocuments, errorCodes } from '@react-native-documents/picker';
 import ModelSelectorModal from '../ModelSelectorModal';
 import ShareIcon from '../../static/images/SVG/ShareIcon';
@@ -111,6 +111,7 @@ jest.mock('../../services/llmService', () => ({
     cancelDownload: jest.fn(),
     deleteDownloadedModel: jest.fn(),
     importModelFile: jest.fn(),
+    exportModelFile: jest.fn(),
     initialize: jest.fn(),
     stopGeneration: jest.fn(async () => true),
     unloadModel: jest.fn(async () => true),
@@ -326,5 +327,78 @@ describe('ModelSelectorModal export flow & addCustomModel preservation', () => {
       progress: 100,
       error: null,
     });
+  });
+
+  it('exports via native LLMService.exportModelFile on Android with stale-path fallback and silent cancel', async () => {
+    const originalOs = Platform.OS;
+    Platform.OS = 'android';
+    try {
+      mockState.llm = llmReducer(
+        mockState.llm,
+        setDownloaded({
+          modelId: catalogModel.id,
+          localPath: '/storage/emulated/0/Download/revoked.litertlm',
+        })
+      );
+      mockLlmService.checkFileExists
+        .mockResolvedValueOnce(false) // stale external path fails readability
+        .mockResolvedValueOnce(true); // internal checkModelStatus path is readable
+      mockLlmService.checkModelStatus.mockResolvedValueOnce({
+        isDownloaded: true,
+        localPath: `/data/user/0/com.ashish.technologies.aotg/files/models/${catalogModel.fileName}`,
+        fileSizeBytes: 2048,
+      });
+      mockLlmService.exportModelFile.mockResolvedValueOnce(
+        'content://com.android.externalstorage.documents/document/exported.litertlm'
+      );
+
+      let renderer!: TestRenderer.ReactTestRenderer;
+      act(() => {
+        renderer = TestRenderer.create(
+          <ModelSelectorModal
+            visible={true}
+            onClose={jest.fn()}
+            selectedModelId={catalogModel.id}
+            onSelectModel={jest.fn()}
+          />
+        );
+      });
+
+      const exportBtn = findExportButton(renderer);
+      await act(async () => {
+        await exportBtn.props.onPress();
+      });
+
+      expect(mockSaveDocuments).not.toHaveBeenCalled();
+      expect(mockLlmService.exportModelFile).toHaveBeenCalledWith(
+        `/data/user/0/com.ashish.technologies.aotg/files/models/${catalogModel.fileName}`,
+        catalogModel.fileName,
+        expect.any(Function)
+      );
+      expect(alertSpy).toHaveBeenCalledWith(
+        'Model Exported',
+        `${catalogModel.name} has been saved to your chosen location.`
+      );
+
+      alertSpy.mockClear();
+      mockLlmService.checkFileExists.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+      mockLlmService.checkModelStatus.mockResolvedValueOnce({
+        isDownloaded: true,
+        localPath: `/data/user/0/com.ashish.technologies.aotg/files/models/${catalogModel.fileName}`,
+        fileSizeBytes: 2048,
+      });
+      mockLlmService.exportModelFile.mockRejectedValueOnce({ code: 'ERR_CANCELLED', message: 'Export cancelled' });
+
+      await act(async () => {
+        await findExportButton(renderer).props.onPress();
+      });
+      expect(alertSpy).not.toHaveBeenCalled();
+
+      act(() => {
+        renderer.unmount();
+      });
+    } finally {
+      Platform.OS = originalOs;
+    }
   });
 });
