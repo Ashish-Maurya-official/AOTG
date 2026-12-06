@@ -21,7 +21,7 @@ std::mutex gBridgeMutex;
 
 jmethodID gMidEvaluateVad = nullptr;
 jmethodID gMidOnAudioLevel = nullptr;
-jmethodID gMidOnSpeechTurnReady = nullptr;
+jmethodID gMidOnUtteranceReady = nullptr;
 jmethodID gMidOnAsrPcmFrame = nullptr;
 jmethodID gMidOnStateChanged = nullptr;
 jmethodID gMidOnBargeIn = nullptr;
@@ -229,7 +229,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeInitBridge(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeInitBridge(
     JNIEnv* env,
     jobject thiz) {
     std::lock_guard<std::mutex> lock(gBridgeMutex);
@@ -245,7 +245,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
     jclass cls = env->GetObjectClass(thiz);
     gMidEvaluateVad = env->GetMethodID(cls, "onNativeEvaluateVad", "([F)F");
     gMidOnAudioLevel = env->GetMethodID(cls, "onNativeAudioLevel", "(FFF)V");
-    gMidOnSpeechTurnReady = env->GetMethodID(cls, "onNativeSpeechTurnReady", "([B)V");
+    gMidOnUtteranceReady = env->GetMethodID(cls, "onNativeUtteranceReady", "(I)V");
     gMidOnAsrPcmFrame = env->GetMethodID(cls, "onNativeAsrPcmFrame", "([B)V");
     gMidOnStateChanged = env->GetMethodID(cls, "onNativeStateChanged", "(II)V");
     gMidOnBargeIn = env->GetMethodID(cls, "onNativeBargeIn", "(II)V");
@@ -261,7 +261,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeDestroyBridge(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeDestroyBridge(
     JNIEnv* env,
     jobject /*thiz*/) {
     if (gEngine) {
@@ -277,10 +277,10 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeStartAudio(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeStartAudio(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
-    jboolean useOsAsrFallback,
+    jboolean standbyOnly,
     jfloat vadSensitivity) {
     if (!gEngine) {
         gEngine = std::make_unique<aotg::audio::OboeAudioEngine>();
@@ -313,20 +313,12 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
         }
     };
 
-    cbs.onSpeechTurnReady = [](const std::vector<uint8_t>& wavBytes) {
+    cbs.onUtteranceReady = [](int32_t sampleCount) {
         jobject ref = getTargetRef();
-        if (!tVadEnv || !ref || !gMidOnSpeechTurnReady || wavBytes.empty()) return;
-        jbyteArray arr = tVadEnv->NewByteArray(static_cast<jsize>(wavBytes.size()));
-        if (!arr) {
+        if (tVadEnv && ref && gMidOnUtteranceReady && sampleCount > 0) {
+            tVadEnv->CallVoidMethod(ref, gMidOnUtteranceReady, sampleCount);
             clearPendingJniException(tVadEnv);
-            return;
         }
-        tVadEnv->SetByteArrayRegion(
-            arr, 0, static_cast<jsize>(wavBytes.size()),
-            reinterpret_cast<const jbyte*>(wavBytes.data()));
-        tVadEnv->CallVoidMethod(ref, gMidOnSpeechTurnReady, arr);
-        clearPendingJniException(tVadEnv);
-        tVadEnv->DeleteLocalRef(arr);
     };
 
     cbs.onAsrPcmFrame = [](const int16_t* pcm512, size_t count) {
@@ -409,11 +401,19 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
         }
     };
 
-    return gEngine->start(useOsAsrFallback == JNI_TRUE, vadSensitivity, std::move(cbs)) ? JNI_TRUE : JNI_FALSE;
+    return gEngine->start(standbyOnly == JNI_TRUE, vadSensitivity, std::move(cbs)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeSetStandbyOnly(
+    JNIEnv* /*env*/,
+    jobject /*thiz*/,
+    jboolean standbyOnly) {
+    return (gEngine && gEngine->setStandbyOnly(standbyOnly == JNI_TRUE)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeStopAudio(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeStopAudio(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     if (gEngine) {
@@ -423,7 +423,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeSetMuted(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeSetMuted(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jboolean muted) {
@@ -433,7 +433,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeSetState(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeSetState(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jint stateInt) {
@@ -443,7 +443,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeCommitTurn(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeCommitTurn(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     if (gEngine) {
@@ -452,28 +452,28 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT jint JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeInterruptPlayback(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeInterruptPlayback(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     return gEngine ? gEngine->interruptPlaybackAndAdvanceEpoch() : 0;
 }
 
 JNIEXPORT jint JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeGetTurnEpoch(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeGetTurnEpoch(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     return gEngine ? gEngine->currentTurnEpoch() : 0;
 }
 
 JNIEXPORT jint JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeGetHwSampleRate(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeGetHwSampleRate(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     return gEngine ? gEngine->hwOutputSampleRate() : 48000;
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeNotifyRouteChanged(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeNotifyRouteChanged(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     if (gEngine) {
@@ -482,7 +482,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeEnqueueWavClause(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeEnqueueWavClause(
     JNIEnv* env,
     jobject /*thiz*/,
     jbyteArray wavBytes,
@@ -527,7 +527,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeEnqueuePcmChunk(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeEnqueuePcmChunk(
     JNIEnv* env,
     jobject /*thiz*/,
     jbyteArray pcmBytes,
@@ -582,7 +582,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeMarkTtsFinished(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeMarkTtsFinished(
     JNIEnv* /*env*/,
     jobject /*thiz*/,
     jint turnEpoch) {
@@ -592,7 +592,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT void JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativeResetChunker(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativeResetChunker(
     JNIEnv* /*env*/,
     jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(gChunkerMutex);
@@ -600,7 +600,7 @@ Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativ
 }
 
 JNIEXPORT jobjectArray JNICALL
-Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioModule_nativePushChunkerToken(
+Java_com_ashish_technologies_aotg_turbo_1modules_liveaudio_LiveAudioNativeBridge_nativePushChunkerToken(
     JNIEnv* env,
     jobject /*thiz*/,
     jstring rawToken,

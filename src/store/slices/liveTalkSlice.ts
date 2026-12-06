@@ -16,11 +16,43 @@ export type LiveTalkState =
   | 'SPEAKING'
   | 'INTERRUPTED';
 
-export type LiveInputMode = 'audio_bytes' | 'os_asr';
+export type LiveInputMode = 'device_stt';
 export type LiveVadBackend = 'silero_onnx' | 'dsp_fallback';
 export type LiveOutputRoute = 'auto' | 'speaker' | 'earpiece' | 'bluetooth' | 'wired';
 export type LiveTtsBackend = SpeechModelId | 'android_tts';
 export type LiveLanguage = 'auto' | 'en' | 'hi';
+export type AssistantModeStatus =
+  | 'STOPPED'
+  | 'WAKE_LISTENING'
+  | 'LOADING_MODEL'
+  | 'ACTIVE_CONVERSATION';
+export type AssistantLaunchTrigger =
+  | 'ui'
+  | 'wake_word'
+  | 'quick_tile'
+  | 'default_assistant';
+
+export interface AssistantConfigState {
+  enabled: boolean;
+  defaultModelId: string;
+  defaultModelName: string;
+  defaultModelPath: string;
+  defaultBackend: string;
+  defaultSupportedBackends: string[];
+  defaultMaxContextLength: number;
+  defaultContextCap: number;
+  defaultSupportsFunctionCalling: boolean;
+  ttsEngine: LiveTtsEnginePref;
+  voiceId: string;
+  language: LiveLanguage;
+  wakeHeyAssistant: boolean;
+  wakeHelloAssistant: boolean;
+  wakeChimeEnabled: boolean;
+  keepModelWarm: boolean;
+  standbyTimeoutSec: number;
+  speakerRoute: LiveOutputRoute;
+  toolsEnabledInBackground: boolean;
+}
 export type PhononDownloadStatus =
   | 'idle'
   | 'downloading'
@@ -271,13 +303,20 @@ export interface LiveCaptionTurn {
 
 export interface LiveTalkSliceState {
   isVisible: boolean;
+  isMinimized: boolean;
   isStarting: boolean;
   sessionState: LiveTalkState;
+  assistantModeStatus: AssistantModeStatus;
+  standbyPaused: boolean;
+  launchTrigger: AssistantLaunchTrigger;
+  canStreamPipeStt: boolean;
   isMuted: boolean;
   inputMode: LiveInputMode;
   vadBackend: LiveVadBackend;
   preferredRoute: LiveOutputRoute;
   activeRoute: LiveOutputRoute;
+  activeModelName: string | null;
+  activeBackend: string | null;
   aecEnabled: boolean;
   vadSpeechActive: boolean;
   activeTurnId: string | null;
@@ -298,20 +337,50 @@ export interface LiveTalkSliceState {
   phononDownload: PhononDownloadState;
   ttsModels: SpeechModelOption[];
   speechDownloads: Record<string, SpeechDownloadState>;
+  assistantConfig: AssistantConfigState;
 }
 
 const MAX_DISPLAY_TURNS = 24;
 const DEFAULT_PHONON_EXPECTED_BYTES = 68_565_296;
 
+export const DEFAULT_ASSISTANT_CONFIG: AssistantConfigState = {
+  enabled: false,
+  defaultModelId: '',
+  defaultModelName: '',
+  defaultModelPath: '',
+  defaultBackend: 'AUTO',
+  defaultSupportedBackends: ['GPU', 'CPU'],
+  defaultMaxContextLength: 4096,
+  defaultContextCap: 4096,
+  defaultSupportsFunctionCalling: false,
+  ttsEngine: 'auto',
+  voiceId: 'easton',
+  language: 'auto',
+  wakeHeyAssistant: true,
+  wakeHelloAssistant: true,
+  wakeChimeEnabled: true,
+  keepModelWarm: false,
+  standbyTimeoutSec: 30,
+  speakerRoute: 'auto',
+  toolsEnabledInBackground: false,
+};
+
 const initialState: LiveTalkSliceState = {
   isVisible: false,
+  isMinimized: false,
   isStarting: false,
   sessionState: 'IDLE',
+  assistantModeStatus: 'STOPPED',
+  standbyPaused: false,
+  launchTrigger: 'ui',
+  canStreamPipeStt: true,
   isMuted: false,
-  inputMode: 'audio_bytes',
+  inputMode: 'device_stt',
   vadBackend: 'dsp_fallback',
   preferredRoute: 'auto',
   activeRoute: 'speaker',
+  activeModelName: null,
+  activeBackend: null,
   aecEnabled: false,
   vadSpeechActive: false,
   activeTurnId: null,
@@ -339,6 +408,7 @@ const initialState: LiveTalkSliceState = {
   },
   ttsModels: DEFAULT_SPEECH_MODELS,
   speechDownloads: {},
+  assistantConfig: DEFAULT_ASSISTANT_CONFIG,
 };
 
 const liveTalkSlice = createSlice({
@@ -347,12 +417,24 @@ const liveTalkSlice = createSlice({
   reducers: {
     openLiveTalkModal(state) {
       state.isVisible = true;
+      state.isMinimized = false;
       state.error = null;
+    },
+    minimizeLiveTalkModal(state) {
+      state.isVisible = false;
+      state.isMinimized = true;
+    },
+    restoreLiveTalkModal(state) {
+      state.isVisible = true;
+      state.isMinimized = false;
     },
     closeLiveTalkModal(state) {
       state.isVisible = false;
+      state.isMinimized = false;
       state.isStarting = false;
       state.sessionState = 'IDLE';
+      state.activeModelName = null;
+      state.activeBackend = null;
       state.isMuted = false;
       state.vadSpeechActive = false;
       state.activeTurnId = null;
@@ -373,6 +455,8 @@ const liveTalkSlice = createSlice({
         vadBackend: LiveVadBackend;
         activeRoute: LiveOutputRoute;
         aecEnabled: boolean;
+        modelName?: string;
+        backend?: string;
         ttsBackend?: LiveTtsBackend;
         voiceId?: string;
       }>
@@ -383,6 +467,12 @@ const liveTalkSlice = createSlice({
       state.inputMode = action.payload.inputMode;
       state.vadBackend = action.payload.vadBackend;
       state.activeRoute = action.payload.activeRoute;
+      if (action.payload.modelName) {
+        state.activeModelName = action.payload.modelName;
+      }
+      if (action.payload.backend) {
+        state.activeBackend = action.payload.backend;
+      }
       state.aecEnabled = action.payload.aecEnabled;
       if (action.payload.ttsBackend) {
         state.ttsBackend = action.payload.ttsBackend;
@@ -449,25 +539,30 @@ const liveTalkSlice = createSlice({
       }>
     ) {
       const { turnId, userText, assistantText, wasInterrupted } = action.payload;
-      if (userText.trim()) {
-        state.turns.push({
-          id: `${turnId}_u`,
-          role: 'user',
-          text: userText.trim(),
-          isFinal: true,
-        });
-      }
-      if (assistantText.trim()) {
-        state.turns.push({
-          id: `${turnId}_a`,
-          role: 'assistant',
-          text: assistantText.trim(),
-          isFinal: true,
-          wasInterrupted,
-        });
-      }
-      if (state.turns.length > MAX_DISPLAY_TURNS) {
-        state.turns = state.turns.slice(state.turns.length - MAX_DISPLAY_TURNS);
+      const alreadyCommitted = state.turns.some(
+        t => t.id === `${turnId}_u` || t.id === `${turnId}_a`,
+      );
+      if (!alreadyCommitted) {
+        if (userText.trim()) {
+          state.turns.push({
+            id: `${turnId}_u`,
+            role: 'user',
+            text: userText.trim(),
+            isFinal: true,
+          });
+        }
+        if (assistantText.trim()) {
+          state.turns.push({
+            id: `${turnId}_a`,
+            role: 'assistant',
+            text: assistantText.trim(),
+            isFinal: true,
+            wasInterrupted,
+          });
+        }
+        if (state.turns.length > MAX_DISPLAY_TURNS) {
+          state.turns = state.turns.slice(state.turns.length - MAX_DISPLAY_TURNS);
+        }
       }
       state.activeTurnId = null;
       state.userTranscript = '';
@@ -516,11 +611,15 @@ const liveTalkSlice = createSlice({
         phononVariant: string;
         selectedTtsEngine: string;
         selectedVoiceId: string;
+        canStreamPipeStt?: boolean;
         availableVoices?: PhononVoiceOption[];
         ttsModels?: Array<Omit<SpeechModelOption, 'id'> & { id: string }>;
       }>
     ) {
       const p = action.payload;
+      if (typeof p.canStreamPipeStt === 'boolean') {
+        state.canStreamPipeStt = p.canStreamPipeStt;
+      }
       state.phononInstalled = p.phononInstalled;
       state.phononDownloading = p.phononDownloading;
       if (p.phononExpectedBytes > 0) {
@@ -643,11 +742,148 @@ const liveTalkSlice = createSlice({
         }
       }
     },
+    setAssistantModeStatus(
+      state,
+      action: PayloadAction<{
+        mode: AssistantModeStatus;
+        standbyPaused?: boolean;
+        trigger?: AssistantLaunchTrigger;
+      }>,
+    ) {
+      state.assistantModeStatus = action.payload.mode;
+      if (typeof action.payload.standbyPaused === 'boolean') {
+        state.standbyPaused = action.payload.standbyPaused;
+      }
+      if (action.payload.trigger) {
+        state.launchTrigger = action.payload.trigger;
+      }
+      if (action.payload.mode === 'LOADING_MODEL') {
+        state.isStarting = true;
+      } else if (action.payload.mode === 'ACTIVE_CONVERSATION') {
+        state.isStarting = false;
+      } else if (
+        action.payload.mode === 'STOPPED' ||
+        action.payload.mode === 'WAKE_LISTENING'
+      ) {
+        state.isStarting = false;
+        state.sessionState = 'IDLE';
+        state.isMuted = false;
+        state.vadSpeechActive = false;
+        state.activeTurnId = null;
+        state.userTranscript = '';
+        state.assistantTranscript = '';
+        state.isMinimized = false;
+      }
+    },
+    setAssistantConfigState(
+      state,
+      action: PayloadAction<Partial<AssistantConfigState>>,
+    ) {
+      state.assistantConfig = {
+        ...state.assistantConfig,
+        ...action.payload,
+      };
+    },
+    syncFromNativeSnapshot(
+      state,
+      action: PayloadAction<{
+        assistantMode: AssistantModeStatus;
+        isActive: boolean;
+        standbyPaused: boolean;
+        launchTrigger: AssistantLaunchTrigger;
+        state: LiveTalkState;
+        vadBackend: LiveVadBackend;
+        ttsBackend?: LiveTtsBackend;
+        voiceId?: string;
+        activeRoute: LiveOutputRoute;
+        activeModelName?: string;
+        activeBackend?: string;
+        aecEnabled: boolean;
+        isMuted: boolean;
+        vadSpeechActive: boolean;
+        language: LiveLanguage;
+        activeTurnId: string;
+        activeTurnUserText: string;
+        activeTurnAssistantText: string;
+        sessionTurns?: Array<{
+          turnId: string;
+          userText: string;
+          assistantText: string;
+          wasInterrupted: boolean;
+        }>;
+      }>,
+    ) {
+      const s = action.payload;
+      state.assistantModeStatus = s.assistantMode;
+      state.standbyPaused = s.standbyPaused;
+      state.launchTrigger = s.launchTrigger;
+      state.inputMode = 'device_stt';
+      state.vadBackend = s.vadBackend;
+      state.activeRoute = s.activeRoute;
+      state.activeModelName = s.activeModelName || null;
+      state.activeBackend = s.activeBackend || null;
+      state.aecEnabled = s.aecEnabled;
+      state.isMuted = s.isMuted;
+      state.vadSpeechActive = s.vadSpeechActive;
+      state.language = s.language;
+      if (s.ttsBackend) {
+        state.ttsBackend = s.ttsBackend;
+      }
+      if (s.voiceId) {
+        state.selectedVoiceId = s.voiceId;
+      }
+      if (s.assistantMode === 'LOADING_MODEL') {
+        state.isStarting = true;
+      } else if (s.assistantMode === 'ACTIVE_CONVERSATION') {
+        state.isStarting = false;
+        state.sessionState = s.state;
+        state.activeTurnId = s.activeTurnId || null;
+        state.userTranscript = s.activeTurnUserText || '';
+        state.assistantTranscript = s.activeTurnAssistantText || '';
+        if (!state.isVisible) {
+          state.isMinimized = true;
+        }
+        if (s.sessionTurns && s.sessionTurns.length > 0) {
+          const rebuilt: LiveCaptionTurn[] = [];
+          for (const turn of s.sessionTurns) {
+            if (turn.userText.trim()) {
+              rebuilt.push({
+                id: `${turn.turnId}_u`,
+                role: 'user',
+                text: turn.userText.trim(),
+                isFinal: true,
+              });
+            }
+            if (turn.assistantText.trim()) {
+              rebuilt.push({
+                id: `${turn.turnId}_a`,
+                role: 'assistant',
+                text: turn.assistantText.trim(),
+                isFinal: true,
+                wasInterrupted: turn.wasInterrupted,
+              });
+            }
+          }
+          if (rebuilt.length > 0) {
+            state.turns = rebuilt.slice(-MAX_DISPLAY_TURNS);
+          }
+        }
+      } else {
+        state.isStarting = false;
+        state.sessionState = 'IDLE';
+        state.isMinimized = false;
+        state.activeTurnId = null;
+        state.userTranscript = '';
+        state.assistantTranscript = '';
+      }
+    },
   },
 });
 
 export const {
   openLiveTalkModal,
+  minimizeLiveTalkModal,
+  restoreLiveTalkModal,
   closeLiveTalkModal,
   setSessionStarting,
   sessionStarted,
@@ -665,6 +901,9 @@ export const {
   applyTtsCapabilities,
   setPhononDownloadProgress,
   setSpeechModelDownloadProgress,
+  setAssistantModeStatus,
+  setAssistantConfigState,
+  syncFromNativeSnapshot,
 } = liveTalkSlice.actions;
 
 export default liveTalkSlice.reducer;

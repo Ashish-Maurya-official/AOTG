@@ -9,6 +9,7 @@ import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMPackage
 import com.ashish.technologies.aotg.turbo_modules.accessibility.AccessibilityPackage
 import com.ashish.technologies.aotg.turbo_modules.document.DocumentProcessorPackage
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 
 class MainApplication : Application(), ReactApplication {
 
@@ -32,6 +33,7 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    LiveTalkCoordinator.init(this)
     loadReactNative(this)
   }
 }

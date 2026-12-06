@@ -1,9 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeEventEmitter, Platform } from 'react-native';
 import NativeLiveAudio, {
-  NativeLiveAudioCapabilities,
+  AssistantSystemStatus,
+  LiveAssistantConfigPayload,
   LiveAudioSessionConfig,
   LiveAudioStartResult,
+  LiveSessionSnapshot,
+  LiveSpokenInstructions,
+  NativeLiveAudioCapabilities,
 } from '../native/turbo_modules/LiveAudio/NativeLiveAudio';
 import { isValidTtsEnginePref } from '../utils/speechModels';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
@@ -11,6 +15,8 @@ import { formatCurrentTimestamp, type PromptPrefs } from '../prompts/contextBuil
 import { buildSystemPrompt } from '../prompts/promptRegistry';
 import { DEFAULT_PHONON_VOICES, DEFAULT_SPEECH_MODELS } from '../store/slices/liveTalkSlice';
 import type {
+  AssistantLaunchTrigger,
+  AssistantModeStatus,
   LiveInputMode,
   LiveLanguage,
   LiveOutputRoute,
@@ -46,10 +52,17 @@ export interface StateChangeEvent {
   previousState: LiveTalkState;
 }
 
+export interface AssistantStateChangedEvent {
+  assistantMode: AssistantModeStatus;
+  standbyPaused: boolean;
+  launchTrigger: AssistantLaunchTrigger;
+}
+
 export interface TurnCommittedEvent {
   turnId: string;
   userText: string;
   assistantText: string;
+  sourcesJson?: string;
   wasInterrupted: boolean;
   inputMode: LiveInputMode;
 }
@@ -159,6 +172,7 @@ class LiveAudioServiceImpl {
       return {
         hasSileroModel: false,
         hasDeviceAsr: false,
+        canStreamPipeStt: false,
         hasTtsEngine: false,
         hasAcousticEchoCanceler: false,
         hasNoiseSuppressor: false,
@@ -284,25 +298,101 @@ class LiveAudioServiceImpl {
     return applied === 'en' || applied === 'hi' ? applied : 'auto';
   }
 
-  public async startSession(config: SessionOptions): Promise<LiveAudioStartResult> {
-    if (!this.isSupported() || !NativeLiveAudio) {
-      throw new Error('Live Voice Talk is currently supported on Android only.');
-    }
-    const { systemInstruction, toolsEnabled = false, prefs, ...options } = config;
+  public buildSpokenInstructions(
+    toolsEnabled: boolean,
+    systemInstruction: string = '',
+    prefs?: PromptPrefs,
+  ): LiveSpokenInstructions {
     const suffix = systemInstruction.trim() ? '\n\n' + systemInstruction.trim() : '';
     const promptCtx = {
       timestamp: formatCurrentTimestamp(),
       toolsEnabled,
       prefs: prefs ?? { responseTone: 'concise' as const },
     };
+    return {
+      auto: buildSystemPrompt('live_auto', promptCtx) + suffix,
+      en: buildSystemPrompt('live_en', promptCtx) + suffix,
+      hi: buildSystemPrompt('live_hi', promptCtx) + suffix,
+    };
+  }
+
+  public async startSession(config: SessionOptions): Promise<LiveAudioStartResult> {
+    if (!this.isSupported() || !NativeLiveAudio) {
+      throw new Error('Live Voice Talk is currently supported on Android only.');
+    }
+    const { systemInstruction, toolsEnabled = false, prefs, ...options } = config;
     return NativeLiveAudio.startSession({
       ...options,
-      spokenInstructions: {
-        auto: buildSystemPrompt('live_auto', promptCtx) + suffix,
-        en: buildSystemPrompt('live_en', promptCtx) + suffix,
-        hi: buildSystemPrompt('live_hi', promptCtx) + suffix,
-      },
+      spokenInstructions: this.buildSpokenInstructions(toolsEnabled, systemInstruction, prefs),
     });
+  }
+
+  public async getSessionSnapshot(): Promise<LiveSessionSnapshot | null> {
+    if (!this.isSupported() || !NativeLiveAudio) return null;
+    return NativeLiveAudio.getSessionSnapshot();
+  }
+
+  public async ackCommittedTurn(turnId: string): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio || !turnId) return false;
+    return NativeLiveAudio.ackCommittedTurn(turnId);
+  }
+
+  public setUiModalVisible(visible: boolean): void {
+    if (!this.isSupported() || !NativeLiveAudio) return;
+    NativeLiveAudio.setUiModalVisible(visible);
+  }
+
+  public async getAssistantConfig(): Promise<LiveAssistantConfigPayload | null> {
+    if (!this.isSupported() || !NativeLiveAudio) return null;
+    return NativeLiveAudio.getAssistantConfig();
+  }
+
+  public async setAssistantConfig(config: LiveAssistantConfigPayload): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.setAssistantConfig(config);
+  }
+
+  public async setAssistantStandbyEnabled(enabled: boolean): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.setAssistantStandbyEnabled(enabled);
+  }
+
+  public async getAssistantSystemStatus(): Promise<AssistantSystemStatus | null> {
+    if (!this.isSupported() || !NativeLiveAudio) return null;
+    return NativeLiveAudio.getAssistantSystemStatus();
+  }
+
+  public async openDefaultAssistantSettings(): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.openDefaultAssistantSettings();
+  }
+
+  public async requestAddQuickSettingsTile(): Promise<string> {
+    if (!this.isSupported() || !NativeLiveAudio) return 'unsupported';
+    return NativeLiveAudio.requestAddQuickSettingsTile();
+  }
+
+  public async requestIgnoreBatteryOptimizations(): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.requestIgnoreBatteryOptimizations();
+  }
+
+  public onAssistantStateChanged(
+    callback: (event: AssistantStateChangedEvent) => void,
+  ): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onAssistantStateChanged', (data: any) => {
+      callback(data as AssistantStateChangedEvent);
+    });
+    return () => sub.remove();
+  }
+
+  public onOpenLiveTalkRequested(callback: () => void): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onOpenLiveTalkRequested', () => {
+      callback();
+    });
+    return () => sub.remove();
   }
 
   public async stopSession(): Promise<boolean> {

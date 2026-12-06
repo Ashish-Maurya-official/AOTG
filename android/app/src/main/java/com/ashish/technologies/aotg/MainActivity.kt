@@ -1,14 +1,57 @@
 package com.ashish.technologies.aotg
 
+import android.content.Intent
+import android.os.Bundle
 import android.view.KeyEvent
-import com.github.kevinejohn.keyevent.KeyEventModule
-
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAssistantConfigStore
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAudioModule
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
 import com.facebook.react.defaults.DefaultReactActivityDelegate
+import com.github.kevinejohn.keyevent.KeyEventModule
 
 class MainActivity : ReactActivity() {
+
+  companion object {
+    const val EXTRA_OPEN_LIVE_TALK = "aotg_open_live_talk"
+    const val EXTRA_REQUEST_MIC_PERMISSION = "aotg_request_mic_permission"
+
+    @Volatile
+    var pendingOpenLiveTalkRequested: Boolean = false
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    LiveTalkCoordinator.init(applicationContext)
+    handleAssistantIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    handleAssistantIntent(intent)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    LiveTalkCoordinator.init(applicationContext)
+    if (LiveAssistantConfigStore.isEnabled(applicationContext) &&
+      !LiveTalkCoordinator.isSessionOrStandbyActive() &&
+      LiveTalkCoordinator.hasRecordAudioPermission() &&
+      LiveTalkCoordinator.canStreamPipeStt()
+    ) {
+      LiveTalkCoordinator.startStandby()
+    }
+  }
+
+  private fun handleAssistantIntent(intent: Intent?) {
+    if (intent?.getBooleanExtra(EXTRA_OPEN_LIVE_TALK, false) == true) {
+      pendingOpenLiveTalkRequested = true
+      LiveAudioModule.notifyOpenLiveTalkRequested()
+    }
+  }
 
   /**
    * Returns the name of the main component registered from JavaScript. This is used to schedule

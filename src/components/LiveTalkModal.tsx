@@ -35,7 +35,7 @@ import {
 } from '../store/slices/liveTalkSlice';
 import MicIcon from '../static/images/SVG/MicIcon';
 import LiveIcon from '../static/images/SVG/LiveIcon';
-import { CloseIcon, StopIcon } from './SharedIcons';
+import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
 import { InlineText } from './MessageBlocks/InlineText';
 
@@ -46,6 +46,7 @@ interface LiveTalkModalProps {
   speakerLevelSV: SharedValue<number>;
   availableRoutes?: string[];
   onClose: () => void;
+  onMinimize?: () => void;
   onToggleMute: () => void;
   onInterrupt: () => void;
   onCommitTurn: () => void;
@@ -558,6 +559,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     speakerLevelSV,
     availableRoutes = ['speaker', 'earpiece'],
     onClose,
+    onMinimize,
     onToggleMute,
     onInterrupt,
     onCommitTurn,
@@ -1037,7 +1039,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       [inspectedModel?.id, onSelectVoice]
     );
 
-    const modeBadgeText = liveTalk.inputMode === 'audio_bytes' ? 'NATIVE AUDIO' : 'ON-DEVICE ASR';
+    const modeBadgeText = 'DEVICE STT';
     const routeText = getRouteLabel(liveTalk.activeRoute, liveTalk.preferredRoute);
     const statusTitle = getStateTitle(liveTalk);
     const isUsingNeural = liveTalk.ttsBackend !== 'android_tts' && activeBackendModel != null;
@@ -1082,12 +1084,14 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       }
     }, [isSpeaking, isThinking, onInterrupt]);
 
+    const handleMinimizePress = onMinimize || onClose;
+
     return (
       <Modal
         visible={liveTalk.isVisible}
         animationType="slide"
         transparent={false}
-        onRequestClose={onClose}>
+        onRequestClose={handleMinimizePress}>
         <View style={[styles.container, dynamicStyles.rootBackground]}>
           <View style={[styles.shell, dynamicStyles.contentShell]}>
             {/* 1. Header Control Bar */}
@@ -1131,11 +1135,11 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                   </Text>
                 </Pressable>
                 <Pressable
-                  onPress={onClose}
+                  onPress={handleMinimizePress}
                   accessibilityRole="button"
-                  accessibilityLabel="End live voice session"
+                  accessibilityLabel="Minimize live voice session"
                   style={[styles.closeButton, dynamicStyles.cardSurface]}>
-                  <CloseIcon size={16} color={isDark ? '#E3E1EC' : colors.text} />
+                  <ChevronDownIcon color={isDark ? '#E3E1EC' : colors.text} />
                 </Pressable>
               </View>
             </View>

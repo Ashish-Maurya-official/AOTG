@@ -11,3 +11,7 @@ AppRegistry.registerHeadlessTask('AOTGAgentTask', () => async ({taskId}) => {
   const {agentRuntime} = require('./src/agents/agentRuntime');
   await agentRuntime.run(taskId);
 });
+AppRegistry.registerHeadlessTask('AOTGLiveToolsTask', () => async payload => {
+  const {executeHeadlessToolCall} = require('./src/agentCore/toolRuntime');
+  await executeHeadlessToolCall(payload);
+});

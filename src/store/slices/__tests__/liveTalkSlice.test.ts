@@ -59,7 +59,7 @@ describe('liveTalkSlice', () => {
     state = reducer(
       state,
       sessionStarted({
-        inputMode: 'audio_bytes',
+        inputMode: 'device_stt',
         vadBackend: 'silero_onnx',
         activeRoute: 'bluetooth',
         aecEnabled: true,
@@ -67,7 +67,7 @@ describe('liveTalkSlice', () => {
     );
     expect(state.isStarting).toBe(false);
     expect(state.sessionState).toBe('LISTENING');
-    expect(state.inputMode).toBe('audio_bytes');
+    expect(state.inputMode).toBe('device_stt');
     expect(state.vadBackend).toBe('silero_onnx');
     expect(state.activeRoute).toBe('bluetooth');
     expect(state.aecEnabled).toBe(true);
@@ -221,7 +221,7 @@ describe('liveTalkSlice', () => {
     state = reducer(
       state,
       sessionStarted({
-        inputMode: 'audio_bytes',
+        inputMode: 'device_stt',
         vadBackend: 'silero_onnx',
         activeRoute: 'speaker',
         aecEnabled: true,

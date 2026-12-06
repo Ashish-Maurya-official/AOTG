@@ -19,6 +19,7 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
@@ -84,6 +85,79 @@
           <property
               android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
               android:value="User-started on-device automation session with visible progress and a Stop action, operating while the target app is visible." />
+      </service>
+
+      <activity
+          android:name=".AssistantLaunchActivity"
+          android:theme="@style/Theme.AOTG.TranslucentLaunch"
+          android:launchMode="singleInstance"
+          android:excludeFromRecents="true"
+          android:noHistory="true"
+          android:showWhenLocked="true"
+          android:turnScreenOn="true"
+          android:exported="true">
+          <intent-filter>
+              <action android:name="android.intent.action.ASSIST" />
+              <category android:name="android.intent.category.DEFAULT" />
+          </intent-filter>
+      </activity>
+
+      <service
+          android:name=".services.LiveTalkForegroundService"
+          android:foregroundServiceType="microphone"
+          android:stopWithTask="false"
+          android:exported="false" />
+
+      <service
+          android:name=".services.AOTGLiveToolsHeadlessService"
+          android:foregroundServiceType="dataSync"
+          android:stopWithTask="false"
+          android:exported="false" />
+
+      <service
+          android:name=".services.LiveTalkTileService"
+          android:label="@string/assistant_tile_label"
+          android:icon="@drawable/ic_assistant_tile"
+          android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+          android:exported="true">
+          <intent-filter>
+              <action android:name="android.service.quicksettings.action.QS_TILE" />
+          </intent-filter>
+          <meta-data
+              android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+              android:value="true" />
+      </service>
+
+      <service
+          android:name=".services.AOTGVoiceInteractionService"
+          android:label="@string/app_name"
+          android:permission="android.permission.BIND_VOICE_INTERACTION"
+          android:exported="true">
+          <meta-data
+              android:name="android.voice_interaction"
+              android:resource="@xml/voice_interaction_service" />
+          <intent-filter>
+              <action android:name="android.service.voice.VoiceInteractionService" />
+          </intent-filter>
+      </service>
+
+      <service
+          android:name=".services.AOTGVoiceInteractionSessionService"
+          android:permission="android.permission.BIND_VOICE_INTERACTION"
+          android:exported="true" />
+
+      <service
+          android:name=".services.AOTGRecognitionService"
+          android:label="@string/app_name"
+          android:permission="android.permission.BIND_RECOGNITION_SERVICE"
+          android:exported="true">
+          <intent-filter>
+              <action android:name="android.speech.RecognitionService" />
+              <category android:name="android.intent.category.DEFAULT" />
+          </intent-filter>
+          <meta-data
+              android:name="android.speech"
+              android:resource="@xml/recognition_service" />
       </service>
     </application>
 </manifest>

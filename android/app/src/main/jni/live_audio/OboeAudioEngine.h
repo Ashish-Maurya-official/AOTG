@@ -28,7 +28,7 @@ struct EngineCallbacks {
     // Runs on VadFramingThread; returns speech probability in [0, 1].
     std::function<float(const float* samples576, size_t count)> evaluateVad;
     std::function<void(float micRms, float speakerRms, float vadProb)> onAudioLevel;
-    std::function<void(const std::vector<uint8_t>& wavBytes)> onSpeechTurnReady;
+    std::function<void(int32_t sampleCount)> onUtteranceReady;
     std::function<void(const int16_t* pcm512, size_t count)> onAsrPcmFrame;
     std::function<void(int32_t previousState, int32_t newState)> onStateChanged;
     std::function<void(int32_t committedCharOffset, int32_t turnEpoch)> onBargeIn;
@@ -49,7 +49,8 @@ public:
     OboeAudioEngine(const OboeAudioEngine&) = delete;
     OboeAudioEngine& operator=(const OboeAudioEngine&) = delete;
 
-    bool start(bool useOsAsrFallback, float vadSensitivity, EngineCallbacks callbacks);
+    bool start(bool standbyOnly, float vadSensitivity, EngineCallbacks callbacks);
+    bool setStandbyOnly(bool standbyOnly);
     void stop();
 
     void setMuted(bool muted);
@@ -131,7 +132,7 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<bool> micMuted_{false};
-    std::atomic<bool> useOsAsrFallback_{false};
+    std::atomic<bool> standbyOnly_{false};
     std::atomic<bool> manualCommitRequested_{false};
     std::atomic<bool> reopenRequested_{false};
     std::atomic<bool> fadeAndFlushRequested_{false};

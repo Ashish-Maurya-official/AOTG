@@ -25,7 +25,7 @@ jest.mock('../../native/turbo_modules/LiveAudio/NativeLiveAudio', () => ({
   default: {
     startSession: jest.fn().mockResolvedValue({
       success: true,
-      inputMode: 'audio_bytes',
+      inputMode: 'device_stt',
       vadBackend: 'silero_onnx',
       ttsBackend: 'android_tts',
       voiceId: 'easton',
@@ -215,11 +215,9 @@ describe('Phase 1 Live Talk & LLM Service Contracts', () => {
       iosLive.startSession({
         modelPath: 'x',
         backend: 'AUTO',
-        supportsAudio: true,
         maxContextLength: 4096,
         systemInstruction: '',
         seedHistory: [],
-        useDeviceAsrFallback: false,
         vadSensitivity: 0.5,
         speakerRoute: 'auto',
         disableVision: true,

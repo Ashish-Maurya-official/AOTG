@@ -7,7 +7,7 @@ import android.util.Log
 import com.ashish.technologies.aotg.NativeAccessibilitySpec
 import com.ashish.technologies.aotg.services.AOTGAccessibilityService
 import com.ashish.technologies.aotg.services.AgentForegroundService
-import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAudioModule
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMModule
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -271,7 +271,7 @@ class AccessibilityModule(
      */
     override fun startAgentService(taskId: String, timeoutMs: Double, promise: Promise) {
         try {
-            if (LiveAudioModule.isLiveSessionRunning) {
+            if (LiveTalkCoordinator.isActiveConversationOrLoading()) {
                 promise.reject(
                     "ERR_LIVE_TALK_ACTIVE",
                     "Cannot start Automation Agent while Live Voice Talk is active."

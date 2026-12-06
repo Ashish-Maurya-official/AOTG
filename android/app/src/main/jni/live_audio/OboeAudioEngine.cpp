@@ -6,8 +6,6 @@
 #include <cmath>
 #include <cstring>
 
-#include "WavHeader.h"
-
 #if defined(__ANDROID__)
 #include <android/log.h>
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "AOTG_OboeEngine", __VA_ARGS__)
@@ -33,7 +31,7 @@ constexpr size_t kSpeechOnsetFrames = 3;      // 96ms onset confirmation
 constexpr size_t kMinUtteranceVoicedFrames = 4; // >= 128ms total active voice
 constexpr size_t kMinBargeInFrames = 5;       // minimum ~160ms voice floor even on loud barge-in
 constexpr int64_t kMinPlaybackSettleMs = 120; // speaker DAC-to-mic initial propagation settle
-constexpr size_t kMaxWavSafetySamples = 16000 * 600; // 10-min WAV buffer OOM guard only
+constexpr size_t kMaxUtteranceSamples = 16000 * 600; // 10-min single utterance guard
 constexpr float kPi = 3.14159265358979323846f;
 
 int64_t steadyNowMs() {
@@ -148,11 +146,11 @@ OboeAudioEngine::~OboeAudioEngine() {
     stop();
 }
 
-bool OboeAudioEngine::start(bool useOsAsrFallback, float vadSensitivity, EngineCallbacks callbacks) {
+bool OboeAudioEngine::start(bool standbyOnly, float vadSensitivity, EngineCallbacks callbacks) {
     stop();
 
     callbacks_ = std::move(callbacks);
-    useOsAsrFallback_.store(useOsAsrFallback, std::memory_order_release);
+    standbyOnly_.store(standbyOnly, std::memory_order_release);
     vadSensitivity_.store(clampFloat(vadSensitivity, 0.0f, 1.0f), std::memory_order_release);
     micMuted_.store(false, std::memory_order_release);
     manualCommitRequested_.store(false, std::memory_order_release);
@@ -213,56 +211,95 @@ void OboeAudioEngine::stop() {
     state_.store(static_cast<int32_t>(EngineState::Idle), std::memory_order_release);
 }
 
+bool OboeAudioEngine::setStandbyOnly(bool standbyOnly) {
+    const bool prev = standbyOnly_.exchange(standbyOnly, std::memory_order_acq_rel);
+    if (!running_.load(std::memory_order_acquire)) {
+        return true;
+    }
+    if (prev == standbyOnly) {
+        return true;
+    }
+
+    std::lock_guard<std::mutex> lock(streamMutex_);
+    if (!running_.load(std::memory_order_acquire)) {
+        return false;
+    }
+
+    playbackRing_.discard(playbackRing_.availableToRead());
+    segmentQueue_.discard(segmentQueue_.availableToRead());
+    hasActiveSeg_ = false;
+    fadeOutActive_.store(false, std::memory_order_release);
+    fadeOutRemainingSamples_ = 0;
+
+    closeStreamsLocked();
+    if (!openStreamsLocked()) {
+        closeStreamsLocked();
+        return false;
+    }
+    return true;
+}
+
 bool OboeAudioEngine::openStreamsLocked() {
     if (!inCallback_) inCallback_ = std::make_unique<InputCallback>(this);
     if (!outCallback_) outCallback_ = std::make_unique<OutputCallback>(this);
     if (!errorCallback_) errorCallback_ = std::make_unique<StreamErrorCallback>(this);
 
-    oboe::AudioStreamBuilder outBuilder;
-    outBuilder.setDirection(oboe::Direction::Output)
-        ->setSharingMode(oboe::SharingMode::Shared)
-        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
-        ->setFormat(oboe::AudioFormat::I16)
-        ->setChannelCount(oboe::ChannelCount::Mono)
-        ->setUsage(oboe::Usage::VoiceCommunication)
-        ->setContentType(oboe::ContentType::Speech)
-        ->setDataCallback(outCallback_.get())
-        ->setErrorCallback(errorCallback_.get());
+    const bool standby = standbyOnly_.load(std::memory_order_acquire);
+    int32_t outRate = kCaptureTargetRate;
+    int32_t outCh = 1;
 
-    oboe::Result outRes = outBuilder.openStream(outStream_);
-    if (outRes != oboe::Result::OK || !outStream_) {
-        LOGE("Failed to open Oboe output stream: %s", oboe::convertToText(outRes));
-        return false;
-    }
+    if (!standby) {
+        oboe::AudioStreamBuilder outBuilder;
+        outBuilder.setDirection(oboe::Direction::Output)
+            ->setSharingMode(oboe::SharingMode::Shared)
+            ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+            ->setFormat(oboe::AudioFormat::I16)
+            ->setChannelCount(oboe::ChannelCount::Mono)
+            ->setUsage(oboe::Usage::VoiceCommunication)
+            ->setContentType(oboe::ContentType::Speech)
+            ->setDataCallback(outCallback_.get())
+            ->setErrorCallback(errorCallback_.get());
 
-    const int32_t outRate = outStream_->getSampleRate();
-    const int32_t outCh = outStream_->getChannelCount();
-    hwOutSampleRate_.store(outRate, std::memory_order_release);
-    hwOutChannels_.store(outCh, std::memory_order_release);
-    fadeOutTotalSamples_ = std::max(48, (outRate * 5) / 1000); // 5ms cosine fade-out
-    fadeOutRemainingSamples_ = 0;
+        oboe::Result outRes = outBuilder.openStream(outStream_);
+        if (outRes != oboe::Result::OK || !outStream_) {
+            LOGE("Failed to open Oboe output stream: %s", oboe::convertToText(outRes));
+            return false;
+        }
 
-    // Hint low-latency buffer sizing (2 bursts) without overflowing
-    const int32_t framesPerBurst = outStream_->getFramesPerBurst();
-    if (framesPerBurst > 0) {
-        outStream_->setBufferSizeInFrames(std::min(outStream_->getBufferCapacityInFrames(), framesPerBurst * 2));
+        outRate = outStream_->getSampleRate();
+        outCh = outStream_->getChannelCount();
+        hwOutSampleRate_.store(outRate, std::memory_order_release);
+        hwOutChannels_.store(outCh, std::memory_order_release);
+        fadeOutTotalSamples_ = std::max(48, (outRate * 5) / 1000); // 5ms cosine fade-out
+        fadeOutRemainingSamples_ = 0;
+
+        // Hint low-latency buffer sizing (2 bursts) without overflowing
+        const int32_t framesPerBurst = outStream_->getFramesPerBurst();
+        if (framesPerBurst > 0) {
+            outStream_->setBufferSizeInFrames(std::min(outStream_->getBufferCapacityInFrames(), framesPerBurst * 2));
+        }
+    } else {
+        outStream_.reset();
+        currentSpeakerRms_.store(0.0f, std::memory_order_release);
+        speakerEchoRms_.store(0.0f, std::memory_order_release);
+        outSpeakerEnv_ = 0.0f;
     }
 
     oboe::AudioStreamBuilder inBuilder;
     inBuilder.setDirection(oboe::Direction::Input)
         ->setSharingMode(oboe::SharingMode::Shared)
-        ->setPerformanceMode(oboe::PerformanceMode::LowLatency)
+        ->setPerformanceMode(standby ? oboe::PerformanceMode::None : oboe::PerformanceMode::LowLatency)
         ->setFormat(oboe::AudioFormat::I16)
         ->setChannelCount(oboe::ChannelCount::Mono)
-        ->setInputPreset(oboe::InputPreset::VoiceCommunication)
+        ->setInputPreset(standby ? oboe::InputPreset::VoiceRecognition : oboe::InputPreset::VoiceCommunication)
         ->setSessionId(oboe::SessionId::Allocate)
-        ->setSampleRate(outRate)
+        ->setSampleRate(standby ? kCaptureTargetRate : outRate)
         ->setDataCallback(inCallback_.get())
         ->setErrorCallback(errorCallback_.get());
 
     oboe::Result inRes = inBuilder.openStream(inStream_);
     if (inRes != oboe::Result::OK || !inStream_) {
-        // Retry without forced sample rate (BT HFP SCO often enforces 8/16kHz input rate)
+        // Retry without forced sample rate (BT HFP SCO or standby hardware often prefers native rate)
         inBuilder.setSampleRate(oboe::kUnspecified);
         inRes = inBuilder.openStream(inStream_);
     }
@@ -284,7 +321,7 @@ bool OboeAudioEngine::openStreamsLocked() {
         callbacks_.onInputSessionOpened(sessionId);
     }
 
-    if (outStream_->requestStart() != oboe::Result::OK) {
+    if (outStream_ && outStream_->requestStart() != oboe::Result::OK) {
         LOGE("Failed to start Oboe output stream");
         return false;
     }
@@ -293,8 +330,12 @@ bool OboeAudioEngine::openStreamsLocked() {
         return false;
     }
 
-    LOGI("Oboe duplex active: in=%dHz/%dch (session=%d), out=%dHz/%dch",
-         inRate, inCh, sessionId, outRate, outCh);
+    if (standby) {
+        LOGI("Oboe standby input active: in=%dHz/%dch (session=%d)", inRate, inCh, sessionId);
+    } else {
+        LOGI("Oboe duplex active: in=%dHz/%dch (session=%d), out=%dHz/%dch",
+             inRate, inCh, sessionId, outRate, outCh);
+    }
     return true;
 }
 
@@ -729,8 +770,8 @@ void OboeAudioEngine::vadLoop() {
     std::array<float, kVadContextSamples> context64{};
     std::array<float, kVadTotalSamples> input576{};
     PreRollBuffer<kPreRollSamples> preRoll;
-    std::vector<int16_t> utterancePcm;
-    utterancePcm.reserve(16000 * 16);
+    std::array<int16_t, kPreRollSamples> preRollScratch{};
+    size_t utteranceSampleCount = 0;
 
     bool inSpeech = false;
     size_t onsetFrames = 0;
@@ -759,7 +800,7 @@ void OboeAudioEngine::vadLoop() {
         silenceCredits = 0.0f;
         recentPeakSpeechRms = 0.0f;
         preRoll.reset();
-        utterancePcm.clear();
+        utteranceSampleCount = 0;
     };
 
     while (running_.load(std::memory_order_acquire)) {
@@ -784,12 +825,14 @@ void OboeAudioEngine::vadLoop() {
             // Check manual push-to-talk commit even between frames
             if (manualCommitRequested_.exchange(false, std::memory_order_acq_rel) &&
                 inSpeech && state() == EngineState::Listening) {
-                if (utterancePcm.size() >= 1600) {
-                    const auto wav = buildWavBytes(utterancePcm.data(), utterancePcm.size(), kCaptureTargetRate, 1);
+                const size_t capturedSamples = utteranceSampleCount;
+                if (capturedSamples >= 1600) {
                     resetSpeechState();
                     transitionState(EngineState::Thinking);
                     if (callbacks_.onVadSpeechState) callbacks_.onVadSpeechState(false);
-                    if (callbacks_.onSpeechTurnReady) callbacks_.onSpeechTurnReady(wav);
+                    if (callbacks_.onUtteranceReady) {
+                        callbacks_.onUtteranceReady(static_cast<int32_t>(capturedSamples));
+                    }
                 } else {
                     resetSpeechState();
                     if (callbacks_.onVadSpeechState) callbacks_.onVadSpeechState(false);
@@ -912,18 +955,18 @@ void OboeAudioEngine::vadLoop() {
                         maxIntraGapFrames = 0;
                         silenceCredits = 0.0f;
                         recentPeakSpeechRms = frameRms;
-                        utterancePcm.clear();
+                        utteranceSampleCount = 0;
 
-                        // Notify speech onset BEFORE draining pre-roll so OS ASR pipe is open.
+                        // Notify speech onset BEFORE draining pre-roll so Device STT pipe is open.
                         if (callbacks_.onVadSpeechState) {
                             callbacks_.onVadSpeechState(true);
                         }
-                        const size_t preCount = preRoll.size();
+                        const size_t preCount = std::min(preRoll.size(), kPreRollSamples);
                         if (preCount > 0) {
-                            utterancePcm.resize(preCount);
-                            preRoll.drainTo(utterancePcm.data(), preCount);
-                            if (useOsAsrFallback_.load(std::memory_order_relaxed) && callbacks_.onAsrPcmFrame) {
-                                callbacks_.onAsrPcmFrame(utterancePcm.data(), preCount);
+                            const size_t drained = preRoll.drainTo(preRollScratch.data(), preCount);
+                            utteranceSampleCount = drained;
+                            if (drained > 0 && callbacks_.onAsrPcmFrame) {
+                                callbacks_.onAsrPcmFrame(preRollScratch.data(), drained);
                             }
                         }
                     }
@@ -931,11 +974,11 @@ void OboeAudioEngine::vadLoop() {
                     onsetFrames = 0;
                 }
             } else {
-                if (utterancePcm.size() + kVadFrameSamples <= kMaxWavSafetySamples) {
-                    utterancePcm.insert(utterancePcm.end(), frame512.begin(), frame512.end());
+                if (utteranceSampleCount + kVadFrameSamples <= kMaxUtteranceSamples) {
+                    utteranceSampleCount += kVadFrameSamples;
                 }
 
-                if (useOsAsrFallback_.load(std::memory_order_relaxed) && callbacks_.onAsrPcmFrame) {
+                if (callbacks_.onAsrPcmFrame) {
                     callbacks_.onAsrPcmFrame(frame512.data(), kVadFrameSamples);
                 }
 
@@ -970,24 +1013,24 @@ void OboeAudioEngine::vadLoop() {
                     44.0f);
 
                 const bool manualCommit = manualCommitRequested_.exchange(false, std::memory_order_acq_rel);
-                const bool wavSafetyHit = utterancePcm.size() >= kMaxWavSafetySamples;
+                const bool wavSafetyHit = utteranceSampleCount >= kMaxUtteranceSamples;
                 const bool earlyTransientAbort =
                     (voicedFrames < kMinUtteranceVoicedFrames) && (silenceCredits >= 7.0f);
 
                 if (silenceCredits >= requiredSilenceCredits || earlyTransientAbort || manualCommit || wavSafetyHit) {
+                    const size_t capturedSamples = utteranceSampleCount;
                     if (voicedFrames >= kMinUtteranceVoicedFrames ||
-                        (manualCommit && utterancePcm.size() >= 1600)) {
-                        const auto wav = buildWavBytes(utterancePcm.data(), utterancePcm.size(), kCaptureTargetRate, 1);
+                        (manualCommit && capturedSamples >= 1600)) {
                         resetSpeechState();
                         transitionState(EngineState::Thinking);
                         if (callbacks_.onVadSpeechState) {
                             callbacks_.onVadSpeechState(false);
                         }
-                        if (callbacks_.onSpeechTurnReady) {
-                            callbacks_.onSpeechTurnReady(wav);
+                        if (callbacks_.onUtteranceReady) {
+                            callbacks_.onUtteranceReady(static_cast<int32_t>(capturedSamples));
                         }
                     } else {
-                        // Reject brief <128ms transient clicks; state remains Listening so OS ASR cancels cleanly.
+                        // Reject brief <128ms transient clicks; state remains Listening so Device STT cancels cleanly.
                         resetSpeechState();
                         if (callbacks_.onVadSpeechState) {
                             callbacks_.onVadSpeechState(false);
@@ -1056,16 +1099,15 @@ void OboeAudioEngine::vadLoop() {
                     }
 
                     // Preserve confirmed barge-in onset (+2 lead-in frames) without stale speaker tail.
-                    utterancePcm.clear();
+                    utteranceSampleCount = 0;
                     if (preRoll.size() > 0) {
-                        std::vector<int16_t> tmp(preRoll.size());
-                        const size_t drained = preRoll.drainTo(tmp.data(), tmp.size());
+                        const size_t drained = preRoll.drainTo(preRollScratch.data(), kPreRollSamples);
                         const size_t cap = std::min(kPreRollSamples, (confirmedFrames + 2) * kVadFrameSamples);
                         const size_t keep = std::min(drained, cap);
                         const size_t offset = drained - keep;
-                        utterancePcm.insert(utterancePcm.end(), tmp.begin() + offset, tmp.begin() + drained);
-                        if (useOsAsrFallback_.load(std::memory_order_relaxed) && callbacks_.onAsrPcmFrame && keep > 0) {
-                            callbacks_.onAsrPcmFrame(tmp.data() + offset, keep);
+                        utteranceSampleCount = keep;
+                        if (callbacks_.onAsrPcmFrame && keep > 0) {
+                            callbacks_.onAsrPcmFrame(preRollScratch.data() + offset, keep);
                         }
                     }
                 }

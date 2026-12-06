@@ -44,6 +44,7 @@ import ReloadIcon from '../../static/images/SVG/ReloadIcon';
 import DeleteIcon from '../../static/images/SVG/DeleteIcon';
 import BrainIcon from '../../static/images/SVG/BrainIcon';
 import AgentToolSettings from '../../components/AgentToolSettings';
+import AssistantSettingsSection from '../../components/AssistantSettingsSection';
 import { areToolsAvailable } from '../../agentCore/toolRuntime';
 
 const { width } = Dimensions.get('window');
@@ -596,7 +597,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                     </>
                 )}
 
-                {/* ── 5. Local Storage & Cache Management ── */}
+                {/* ── 5. Assistant Mode & Voice Wake ── */}
+                <View style={styles.sectionHeaderRow}>
+                    <Text style={[styles.sectionTitle, dynamicPrimaryTextStyle]}>ASSISTANT MODE & VOICE WAKE</Text>
+                    <View style={[styles.sectionDivider, dynamicDividerStyle]} />
+                </View>
+                <AssistantSettingsSection />
+
+                {/* ── 6. Local Storage & Cache Management ── */}
                 <View style={styles.sectionHeaderRow}>
                     <Text style={[styles.sectionTitle, dynamicPrimaryTextStyle]}>STORAGE & MODEL FOOTPRINT</Text>
                     <View style={[styles.sectionDivider, dynamicDividerStyle]} />

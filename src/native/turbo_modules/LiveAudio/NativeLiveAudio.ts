@@ -6,14 +6,19 @@ export interface LiveSeedMessage {
   text: string;
 }
 
+export interface LiveSpokenInstructions {
+  auto: string;
+  en: string;
+  hi: string;
+}
+
 export interface LiveAudioSessionConfig {
   modelPath: string;
+  modelName?: string;
   backend: string;
-  supportsAudio: boolean;
   maxContextLength: number;
-  spokenInstructions: Readonly<{ auto: string; en: string; hi: string }>;
+  spokenInstructions: Readonly<LiveSpokenInstructions>;
   seedHistory: Array<LiveSeedMessage>;
-  useDeviceAsrFallback: boolean;
   vadSensitivity: number;
   speakerRoute: string;
   disableVision: boolean;
@@ -45,6 +50,7 @@ export interface SpeechModelStatus {
 export interface NativeLiveAudioCapabilities {
   hasSileroModel: boolean;
   hasDeviceAsr: boolean;
+  canStreamPipeStt: boolean;
   hasTtsEngine: boolean;
   hasAcousticEchoCanceler: boolean;
   hasNoiseSuppressor: boolean;
@@ -60,6 +66,85 @@ export interface NativeLiveAudioCapabilities {
   selectedVoiceId: string;
   downloadedVoices: Array<string>;
   ttsModels: Array<SpeechModelStatus>;
+}
+
+export interface LiveAssistantConfigPayload {
+  enabled: boolean;
+  defaultModelId: string;
+  defaultModelName: string;
+  defaultModelPath: string;
+  defaultBackend: string;
+  defaultSupportedBackends: Array<string>;
+  defaultMaxContextLength: number;
+  defaultContextCap: number;
+  defaultSupportsFunctionCalling: boolean;
+  ttsEngine: string;
+  voiceId: string;
+  language: string;
+  wakeHeyAssistant: boolean;
+  wakeHelloAssistant: boolean;
+  wakeChimeEnabled: boolean;
+  keepModelWarm: boolean;
+  standbyTimeoutSec: number;
+  speakerRoute: string;
+  toolsEnabledInBackground: boolean;
+  spokenInstructions: Readonly<LiveSpokenInstructions>;
+}
+
+export interface PendingBackgroundTurnPayload {
+  turnId: string;
+  userText: string;
+  assistantText: string;
+  sourcesJson: string;
+  wasInterrupted: boolean;
+  modelName: string;
+  backend: string;
+  timestampMs: number;
+}
+
+export interface LiveSessionTranscriptTurn {
+  turnId: string;
+  userText: string;
+  assistantText: string;
+  sourcesJson: string;
+  wasInterrupted: boolean;
+  timestampMs: number;
+}
+
+export interface LiveSessionSnapshot {
+  assistantMode: string;
+  isActive: boolean;
+  standbyPaused: boolean;
+  launchTrigger: string;
+  state: string;
+  inputMode: string;
+  vadBackend: string;
+  ttsBackend: string;
+  voiceId: string;
+  activeRoute: string;
+  activeModelName?: string;
+  activeBackend?: string;
+  aecEnabled: boolean;
+  isMuted: boolean;
+  vadSpeechActive: boolean;
+  language: string;
+  activeTurnId: string;
+  activeTurnUserText: string;
+  activeTurnAssistantText: string;
+  sessionTurns: Array<LiveSessionTranscriptTurn>;
+  pendingBackgroundTurns: Array<PendingBackgroundTurnPayload>;
+  openRequested: boolean;
+}
+
+export interface AssistantSystemStatus {
+  isDefaultAssistant: boolean;
+  hasRecordAudio: boolean;
+  hasPostNotifications: boolean;
+  isIgnoringBatteryOptimizations: boolean;
+  canRequestAddTile: boolean;
+  canStreamPipeStt: boolean;
+  assistantMode: string;
+  standbyPaused: boolean;
 }
 
 export interface Spec extends TurboModule {
@@ -78,6 +163,17 @@ export interface Spec extends TurboModule {
   deleteTtsModel(modelId: string, label: string): Promise<boolean>;
   setTtsConfig(ttsEngine: string, voiceId: string, label: string): Promise<NativeLiveAudioCapabilities>;
   setLanguage(language: string): Promise<string>;
+  getSessionSnapshot(): Promise<LiveSessionSnapshot>;
+  ackCommittedTurn(turnId: string): Promise<boolean>;
+  setUiModalVisible(visible: boolean): void;
+  getAssistantConfig(): Promise<LiveAssistantConfigPayload>;
+  setAssistantConfig(config: LiveAssistantConfigPayload): Promise<boolean>;
+  setAssistantStandbyEnabled(enabled: boolean): Promise<boolean>;
+  getAssistantSystemStatus(): Promise<AssistantSystemStatus>;
+  openDefaultAssistantSettings(): Promise<boolean>;
+  requestAddQuickSettingsTile(): Promise<string>;
+  requestIgnoreBatteryOptimizations(): Promise<boolean>;
+  syncAssistantToolCatalog(definitionsJson: string, instructions: string): Promise<boolean>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

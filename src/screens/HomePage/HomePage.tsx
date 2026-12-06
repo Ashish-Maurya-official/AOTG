@@ -75,6 +75,7 @@ import type { TaskStageKind, ToolActivity } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
+import liveAudioService from '../../services/liveAudioService';
 import LLMService, { estimateTokens, RESPONSE_RESERVE_TOKENS } from '../../services/llmService';
 import {
     extractLastTwoChats,
@@ -124,6 +125,7 @@ import KeyEvent from 'react-native-keyevent';
 import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon } from '../../components/SharedIcons';
 
 const { width, height: windowHeight } = Dimensions.get('window');
+const isTablet = width >= 768;
 
 function resolvePersistedToolActivity(
     activity: ToolActivity | null
@@ -487,37 +489,44 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         };
     }, []);
 
+    const sessionHydrationPromiseRef = useRef<Promise<void>>(Promise.resolve());
+
     // Hydrate persisted inference prefs and active session messages on app start
     useEffect(() => {
         let isCancelled = false;
-        (async () => {
-            const prefs = await loadPersistedInferencePrefs();
-            if (!isCancelled) {
-                dispatch(hydrateInferencePrefs(prefs));
-            }
-            const savedActiveId = await loadActiveSessionId();
-            if (savedActiveId && !isCancelled) {
-                const all = await loadSessions();
-                const session = all.find((s) => s.id === savedActiveId);
-                if (session && session.messages?.length > 0 && !isCancelled) {
-                    setActiveSessionId(session.id);
-                    activeSessionIdRef.current = session.id;
-                    setMessages(session.messages);
-                    conversationMetaRef.current = null;
-                    if (await LLMService.isModelLoaded().catch(() => false) && !isCancelled) {
-                        const bootToolsEnabled = await getToolsEnabled().catch(() => false);
-                        const sys = buildSystemPrompt('chat_direct', {
-                            timestamp: formatCurrentTimestamp(),
-                            toolsEnabled: bootToolsEnabled,
-                            prefs: { responseTone: prefs.responseTone },
-                        });
-                        await LLMService.rehydrateConversation(session.messages, sys, {
-                            enableThinking: false,
-                            temperature: prefs.temperature,
-                            enableTools: false,
-                        }).catch(() => {});
+        sessionHydrationPromiseRef.current = (async () => {
+            try {
+                const prefs = await loadPersistedInferencePrefs();
+                if (!isCancelled) {
+                    dispatch(hydrateInferencePrefs(prefs));
+                }
+                const savedActiveId = await loadActiveSessionId();
+                if (savedActiveId && !isCancelled) {
+                    const all = await loadSessions();
+                    const session = all.find((s) => s.id === savedActiveId);
+                    if (session && session.messages?.length > 0 && !isCancelled) {
+                        setActiveSessionId(session.id);
+                        activeSessionIdRef.current = session.id;
+                        setMessages(session.messages);
+                        messagesRef.current = session.messages;
+                        conversationMetaRef.current = null;
+                        if (await LLMService.isModelLoaded().catch(() => false) && !isCancelled) {
+                            const bootToolsEnabled = await getToolsEnabled().catch(() => false);
+                            const sys = buildSystemPrompt('chat_direct', {
+                                timestamp: formatCurrentTimestamp(),
+                                toolsEnabled: bootToolsEnabled,
+                                prefs: { responseTone: prefs.responseTone },
+                            });
+                            await LLMService.rehydrateConversation(session.messages, sys, {
+                                enableThinking: false,
+                                temperature: prefs.temperature,
+                                enableTools: false,
+                            }).catch(() => {});
+                        }
                     }
                 }
+            } catch {
+                // Non-fatal startup storage read failure
             }
         })();
         return () => {
@@ -1060,6 +1069,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         availableRoutes,
         openLiveTalk,
         stopLiveSession,
+        minimizeLiveSession,
+        restoreLiveSession,
         toggleMute,
         triggerInterrupt,
         commitManualTurn,
@@ -1079,6 +1090,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     } = useLiveAudio({
         activeSessionIdRef,
         messagesRef,
+        sessionHydrationPromiseRef,
         onOpenModelSelector: openModelSelector,
         onSessionTurnsPersisted: handleLiveTurnsPersisted,
     });
@@ -1087,6 +1099,35 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         if (isGenerating) return;
         openLiveTalk();
     }, [isGenerating, openLiveTalk]);
+
+    // Sync downloaded/resolved localPath when assistant default model updates in HomePage
+    useEffect(() => {
+        if (!liveAudioService.isSupported()) return;
+        let cancelled = false;
+        (async () => {
+            try {
+                const cfg = await liveAudioService.getAssistantConfig();
+                if (cancelled || !cfg || !cfg.defaultModelId) return;
+                const status = modelStatuses[cfg.defaultModelId];
+                const resolvedPath = status?.localPath;
+                if (
+                    resolvedPath &&
+                    (status.status === 'downloaded' || status.status === 'loaded') &&
+                    resolvedPath !== cfg.defaultModelPath
+                ) {
+                    await liveAudioService.setAssistantConfig({
+                        ...cfg,
+                        defaultModelPath: resolvedPath,
+                    });
+                }
+            } catch {
+                // Non-fatal
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [modelStatuses]);
 
     useEffect(() => {
         Animated.timing(borderRadiusAnim, {
@@ -2188,6 +2229,59 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         () => [styles.plusMenuDivider, { backgroundColor: colors.border }],
         [colors.border]
     );
+    const liveBannerVisible =
+        !liveTalk.isVisible &&
+        (liveTalk.assistantModeStatus === 'ACTIVE_CONVERSATION' ||
+            liveTalk.assistantModeStatus === 'LOADING_MODEL');
+    const liveBannerStyle = useMemo(
+        () => [
+            styles.liveActiveBanner,
+            {
+                top: Math.max(insets.top + 56, 66),
+                backgroundColor: isDark ? '#141B23' : colors.card,
+                borderColor: liveTalk.assistantModeStatus === 'LOADING_MODEL' ? '#F59E0B' : '#10B981',
+                maxWidth: isTablet ? 440 : 340,
+            },
+        ],
+        [colors.card, insets.top, isDark, liveTalk.assistantModeStatus]
+    );
+    const liveBannerDotStyle = useMemo(
+        () => [
+            styles.liveActiveBannerDot,
+            {
+                backgroundColor:
+                    liveTalk.assistantModeStatus === 'LOADING_MODEL'
+                        ? '#F59E0B'
+                        : liveTalk.isMuted
+                            ? colors.error
+                            : '#10B981',
+            },
+        ],
+        [colors.error, liveTalk.assistantModeStatus, liveTalk.isMuted]
+    );
+    const liveBannerTextStyle = useMemo(
+        () => [styles.liveActiveBannerText, { color: colors.text }],
+        [colors.text]
+    );
+    const liveBannerEndBtnStyle = useMemo(
+        () => [
+            styles.liveActiveBannerEndBtn,
+            {
+                backgroundColor: isDark ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.12)',
+            },
+        ],
+        [isDark]
+    );
+    const liveBannerEndTextStyle = useMemo(
+        () => [styles.liveActiveBannerEndText, { color: colors.error }],
+        [colors.error]
+    );
+    const liveBannerLabel =
+        liveTalk.assistantModeStatus === 'LOADING_MODEL'
+            ? 'Preparing Assistant...'
+            : liveTalk.isMuted
+                ? 'Live Voice Muted · Tap to open'
+                : 'Live Voice Active · Tap to open';
     const plusMenuItemIdleStyle = useMemo(
         () => [styles.plusMenuItem, { backgroundColor: isDark ? colors.background : '#FFF', transform: [{ scale: 1 }] }],
         [colors.background, isDark]
@@ -2284,6 +2378,28 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                             <ChevronDownIcon color={secondaryTextColor} />
                         </Pressable>
                     </View>
+
+                    {liveBannerVisible ? (
+                        <View style={liveBannerStyle}>
+                            <Pressable
+                                style={styles.liveActiveBannerTap}
+                                onPress={restoreLiveSession}
+                                accessibilityRole="button"
+                                accessibilityLabel="Restore minimized Live Voice session">
+                                <View style={liveBannerDotStyle} />
+                                <Text numberOfLines={1} style={liveBannerTextStyle}>
+                                    {liveBannerLabel}
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                style={liveBannerEndBtnStyle}
+                                onPress={stopLiveSession}
+                                accessibilityRole="button"
+                                accessibilityLabel="End active Live Voice session">
+                                <Text style={liveBannerEndTextStyle}>End</Text>
+                            </Pressable>
+                        </View>
+                    ) : null}
 
                     {/* Main Body: Empty State or Active Conversation */}
                     {!hasMessages ? (
@@ -2701,11 +2817,12 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 {/* Live Audio Talk Modal */}
                 <LiveTalkModal
                     liveTalk={liveTalk}
-                    modelName={selectedModel.name}
+                    modelName={liveTalk.activeModelName || selectedModel.name}
                     micLevelSV={micLevelSV}
                     speakerLevelSV={speakerLevelSV}
                     availableRoutes={availableRoutes}
                     onClose={stopLiveSession}
+                    onMinimize={minimizeLiveSession}
                     onToggleMute={toggleMute}
                     onInterrupt={triggerInterrupt}
                     onCommitTurn={commitManualTurn}
@@ -3436,6 +3553,49 @@ const styles = StyleSheet.create({
     plusMenuDivider: {
         height: 1,
         marginVertical: 4,
+    },
+    liveActiveBanner: {
+        position: 'absolute',
+        alignSelf: 'center',
+        zIndex: 9999,
+        flexDirection: 'row',
+        alignItems: 'center',
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingLeft: 12,
+        paddingRight: 6,
+        paddingVertical: 6,
+        gap: 8,
+        elevation: 6,
+        shadowColor: '#000',
+        shadowOpacity: 0.18,
+        shadowOffset: { width: 0, height: 3 },
+        shadowRadius: 6,
+    },
+    liveActiveBannerTap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        flexShrink: 1,
+    },
+    liveActiveBannerDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+    },
+    liveActiveBannerText: {
+        fontSize: 12,
+        fontWeight: '600',
+        flexShrink: 1,
+    },
+    liveActiveBannerEndBtn: {
+        borderRadius: 999,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+    },
+    liveActiveBannerEndText: {
+        fontSize: 12,
+        fontWeight: '700',
     },
 });
 

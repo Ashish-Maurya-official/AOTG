@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Linking, PermissionsAndroid, Platform } from 'react-native';
+import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
 import { clearToolActivity, getToolsEnabled, prepareModelTools } from '../agentCore/toolRuntime';
+import { formatSourceFooter } from '../agentCore/sourceFooter';
 import { extractLastTwoChats } from '../prompts/contextBuilders';
 import {
   AVAILABLE_MODELS,
@@ -15,6 +16,8 @@ import {
 import {
   applyTranscriptDelta,
   applyTtsCapabilities,
+  AssistantLaunchTrigger,
+  AssistantModeStatus,
   closeLiveTalkModal,
   commitLiveTurn,
   isValidTtsEnginePref,
@@ -24,9 +27,12 @@ import {
   LiveTtsBackend,
   LiveTtsEnginePref,
   LiveVadBackend,
+  minimizeLiveTalkModal,
   openLiveTalkModal,
+  restoreLiveTalkModal,
   seedModalTurns,
   sessionStarted,
+  setAssistantModeStatus,
   setLiveLanguage,
   setLiveTalkError,
   setMicMuted,
@@ -38,15 +44,18 @@ import {
   setTtsPreference,
   setVadSpeechActive,
   SpeechModelId,
+  syncFromNativeSnapshot,
   updateRouteOrFocus,
 } from '../store/slices/liveTalkSlice';
 import LLMService from '../services/llmService';
 import liveAudioService from '../services/liveAudioService';
+import type { PendingBackgroundTurnPayload } from '../native/turbo_modules/LiveAudio/NativeLiveAudio';
 import { ChatMessage } from '../services/chatStorageService';
 
 export interface UseLiveAudioOptions {
   activeSessionIdRef: React.MutableRefObject<string | null>;
   messagesRef: React.MutableRefObject<ChatMessage[]>;
+  sessionHydrationPromiseRef?: React.MutableRefObject<Promise<void>>;
   onOpenModelSelector: () => void;
   onSessionTurnsPersisted: (sessionId: string, addedMessages: ChatMessage[]) => void;
 }
@@ -62,6 +71,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   const {
     activeSessionIdRef,
     messagesRef,
+    sessionHydrationPromiseRef,
     onOpenModelSelector,
     onSessionTurnsPersisted,
   } = options;
@@ -100,6 +110,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   const sessionAttemptIdRef = useRef(0);
   const speechActiveRef = useRef(false);
   const persistQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const persistedTurnIdsRef = useRef<Set<string>>(new Set());
   const unsubscribersRef = useRef<Array<() => void>>([]);
   const selectedModelRef = useRef(selectedModel);
   selectedModelRef.current = selectedModel;
@@ -115,6 +126,8 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   ttsModelsRef.current = liveTalk.ttsModels;
   const phononInstalledRef = useRef(liveTalk.phononInstalled);
   phononInstalledRef.current = liveTalk.phononInstalled;
+  const assistantModeRef = useRef<AssistantModeStatus>(liveTalk.assistantModeStatus);
+  assistantModeRef.current = liveTalk.assistantModeStatus;
   const prefsHydrationPromiseRef = useRef<Promise<{ ttsEngine: LiveTtsEnginePref; voiceId: string }> | null>(null);
 
   const cleanupListeners = useCallback(() => {
@@ -133,6 +146,200 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     }
   }, [dispatch]);
 
+  const enqueuePersistTurn = useCallback(
+    (params: {
+      turnId: string;
+      userText: string;
+      assistantText: string;
+      modelName?: string;
+      backend?: string;
+    }) => {
+      if (!params.turnId || persistedTurnIdsRef.current.has(params.turnId)) {
+        if (params.turnId) {
+          liveAudioService.ackCommittedTurn(params.turnId).catch(() => {});
+        }
+        return;
+      }
+      persistedTurnIdsRef.current.add(params.turnId);
+
+      persistQueueRef.current = persistQueueRef.current
+        .then(async () => {
+          if (sessionHydrationPromiseRef?.current) {
+            await sessionHydrationPromiseRef.current.catch(() => {});
+          }
+          const persisted = await liveAudioService.persistLiveTurnToStorage({
+            sessionId: activeSessionIdRef.current,
+            currentMessages: messagesRef.current,
+            userText: params.userText,
+            assistantText: params.assistantText,
+            modelName: params.modelName || selectedModelRef.current.name,
+            backend: params.backend || activeBackendRef.current,
+          });
+          if (persisted.addedMessages.length > 0 && persisted.sessionId) {
+            onSessionTurnsPersisted(persisted.sessionId, persisted.addedMessages);
+          }
+          await liveAudioService.ackCommittedTurn(params.turnId).catch(() => {});
+        })
+        .catch((persistErr) => {
+          console.warn('[useLiveAudio] Failed to persist live turn:', persistErr);
+        });
+    },
+    [activeSessionIdRef, messagesRef, onSessionTurnsPersisted, sessionHydrationPromiseRef],
+  );
+
+  const drainPendingBackgroundTurns = useCallback(
+    (pendingTurns: PendingBackgroundTurnPayload[]) => {
+      for (const t of pendingTurns) {
+        const fullAssistantText = t.assistantText + formatSourceFooter(t.sourcesJson);
+        enqueuePersistTurn({
+          turnId: t.turnId,
+          userText: t.userText,
+          assistantText: fullAssistantText,
+          modelName: t.modelName,
+          backend: t.backend,
+        });
+      }
+    },
+    [enqueuePersistTurn],
+  );
+
+  const attachSessionListeners = useCallback(() => {
+    if (unsubscribersRef.current.length > 0) {
+      return;
+    }
+    const subs = [
+      liveAudioService.onAudioLevel((ev) => {
+        micLevelSV.value = withTiming(ev.micLevel, { duration: 45 });
+        speakerLevelSV.value = withTiming(ev.speakerLevel, { duration: 45 });
+        if (speechActiveRef.current !== ev.speechActive) {
+          speechActiveRef.current = ev.speechActive;
+          dispatch(setVadSpeechActive(ev.speechActive));
+        }
+      }),
+      liveAudioService.onStateChange((ev) => {
+        if (ev.state === 'LISTENING' || ev.state === 'THINKING' || ev.state === 'IDLE') {
+          speechActiveRef.current = false;
+        }
+        if (ev.state === 'IDLE') {
+          sessionRunningRef.current = false;
+          micLevelSV.value = 0;
+          speakerLevelSV.value = 0;
+        }
+        dispatch(setSessionState(ev.state as LiveTalkState));
+      }),
+      liveAudioService.onTranscriptDelta((ev) => {
+        dispatch(
+          applyTranscriptDelta({
+            turnId: ev.turnId,
+            role: ev.role,
+            fullText: ev.fullText,
+            isFinal: ev.isFinal,
+          }),
+        );
+      }),
+      liveAudioService.onTurnCommitted((ev) => {
+        dispatch(
+          commitLiveTurn({
+            turnId: ev.turnId,
+            userText: ev.userText,
+            assistantText: ev.assistantText,
+            wasInterrupted: ev.wasInterrupted,
+          }),
+        );
+        enqueuePersistTurn({
+          turnId: ev.turnId,
+          userText: ev.userText,
+          assistantText: ev.assistantText,
+        });
+      }),
+      liveAudioService.onRouteOrFocusChange((ev) => {
+        dispatch(
+          updateRouteOrFocus({
+            route: ev.route as LiveOutputRoute,
+            aecEnabled: ev.aecEnabled,
+          }),
+        );
+        if (ev.focusState === 'focus_lost') {
+          dispatch(setLiveTalkError('Audio focus was taken by another app.'));
+        } else if (ev.focusState === 'focus_gained') {
+          dispatch(setLiveTalkError(null));
+        }
+      }),
+      liveAudioService.onError((ev) => {
+        dispatch(setLiveTalkError(ev.message));
+        if (!ev.recoverable) {
+          sessionRunningRef.current = false;
+          sessionStartingRef.current = false;
+          cleanupListeners();
+          if (ev.code === 'ERR_MODEL_LOST' || ev.code === 'ERR_MODEL_NOT_LOADED') {
+            syncReduxIfNativeUnloaded();
+          }
+        }
+      }),
+    ];
+    unsubscribersRef.current = subs;
+  }, [cleanupListeners, dispatch, enqueuePersistTurn, micLevelSV, speakerLevelSV, syncReduxIfNativeUnloaded]);
+
+  const rehydrateActiveSession = useCallback(
+    async (forceOpenModal: boolean = false) => {
+      if (!liveAudioService.isSupported()) return;
+      try {
+        const snapshot = await liveAudioService.getSessionSnapshot();
+        if (!snapshot) return;
+
+        if (snapshot.pendingBackgroundTurns?.length) {
+          drainPendingBackgroundTurns(snapshot.pendingBackgroundTurns);
+        }
+
+        const mode = (snapshot.assistantMode || 'STOPPED') as AssistantModeStatus;
+        dispatch(
+          syncFromNativeSnapshot({
+            assistantMode: mode,
+            isActive: snapshot.isActive,
+            standbyPaused: snapshot.standbyPaused,
+            launchTrigger: (snapshot.launchTrigger || 'ui') as AssistantLaunchTrigger,
+            state: (snapshot.state || 'IDLE') as LiveTalkState,
+            vadBackend: (snapshot.vadBackend as LiveVadBackend) || 'dsp_fallback',
+            ttsBackend:
+              isValidTtsEnginePref(snapshot.ttsBackend) && snapshot.ttsBackend !== 'auto'
+                ? (snapshot.ttsBackend as LiveTtsBackend)
+                : 'android_tts',
+            voiceId: snapshot.voiceId,
+            activeRoute: (snapshot.activeRoute as LiveOutputRoute) || 'speaker',
+            activeModelName: snapshot.activeModelName,
+            activeBackend: snapshot.activeBackend,
+            aecEnabled: snapshot.aecEnabled,
+            isMuted: snapshot.isMuted,
+            vadSpeechActive: snapshot.vadSpeechActive,
+            language: (snapshot.language as LiveLanguage) || 'auto',
+            activeTurnId: snapshot.activeTurnId,
+            activeTurnUserText: snapshot.activeTurnUserText,
+            activeTurnAssistantText: snapshot.activeTurnAssistantText,
+            sessionTurns: snapshot.sessionTurns,
+          }),
+        );
+
+        if (snapshot.isActive) {
+          sessionRunningRef.current = mode === 'ACTIVE_CONVERSATION';
+          sessionStartingRef.current = mode === 'LOADING_MODEL';
+          attachSessionListeners();
+        } else {
+          sessionRunningRef.current = false;
+          sessionStartingRef.current = false;
+          cleanupListeners();
+        }
+
+        if (forceOpenModal || snapshot.openRequested) {
+          dispatch(restoreLiveTalkModal());
+          liveAudioService.setUiModalVisible(true);
+        }
+      } catch (err) {
+        console.warn('[useLiveAudio] rehydrateActiveSession warning:', err);
+      }
+    },
+    [attachSessionListeners, cleanupListeners, dispatch, drainPendingBackgroundTurns],
+  );
+
   const stopLiveSession = useCallback(async () => {
     sessionAttemptIdRef.current += 1;
     sessionStartingRef.current = false;
@@ -142,13 +349,31 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     clearToolActivity('live');
     micLevelSV.value = 0;
     speakerLevelSV.value = 0;
+    liveAudioService.setUiModalVisible(false);
     try {
       await liveAudioService.stopSession();
     } catch (err) {
       console.warn('[useLiveAudio] stopSession warning:', err);
     }
     dispatch(closeLiveTalkModal());
-  }, [cleanupListeners, dispatch, micLevelSV, speakerLevelSV]);
+    await rehydrateActiveSession(false);
+    await syncReduxIfNativeUnloaded();
+  }, [cleanupListeners, dispatch, micLevelSV, rehydrateActiveSession, speakerLevelSV, syncReduxIfNativeUnloaded]);
+
+  const minimizeLiveSession = useCallback(() => {
+    dispatch(minimizeLiveTalkModal());
+    liveAudioService.setUiModalVisible(false);
+  }, [dispatch]);
+
+  const restoreLiveSession = useCallback(() => {
+    dispatch(restoreLiveTalkModal());
+    liveAudioService.setUiModalVisible(true);
+    rehydrateActiveSession(true).catch(() => {});
+  }, [dispatch, rehydrateActiveSession]);
+
+  useEffect(() => {
+    liveAudioService.setUiModalVisible(liveTalk.isVisible);
+  }, [liveTalk.isVisible]);
 
   useEffect(() => {
     liveAudioService.loadLanguagePreference().then((lang) => {
@@ -162,22 +387,65 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         setTtsPreference({
           ttsEnginePref: prefs.ttsEngine,
           selectedVoiceId: prefs.voiceId,
-        })
+        }),
       );
       return prefs;
     });
     prefsHydrationPromiseRef.current = p;
 
-    return () => {
-      sessionAttemptIdRef.current += 1;
-      cleanupListeners();
-      if (sessionRunningRef.current || sessionStartingRef.current) {
-        sessionStartingRef.current = false;
+    rehydrateActiveSession(false).catch(() => {});
+
+    const unsubAssistant = liveAudioService.onAssistantStateChanged((ev) => {
+      dispatch(
+        setAssistantModeStatus({
+          mode: ev.assistantMode,
+          standbyPaused: ev.standbyPaused,
+          trigger: ev.launchTrigger,
+        }),
+      );
+      if (ev.assistantMode === 'ACTIVE_CONVERSATION' || ev.assistantMode === 'LOADING_MODEL') {
+        sessionRunningRef.current = ev.assistantMode === 'ACTIVE_CONVERSATION';
+        sessionStartingRef.current = ev.assistantMode === 'LOADING_MODEL';
+        attachSessionListeners();
+        rehydrateActiveSession(false).catch(() => {});
+      } else {
         sessionRunningRef.current = false;
-        liveAudioService.stopSession().catch(() => {});
+        sessionStartingRef.current = false;
+        cleanupListeners();
+        clearToolActivity('live');
+        micLevelSV.value = 0;
+        speakerLevelSV.value = 0;
+        syncReduxIfNativeUnloaded();
       }
+    });
+
+    const unsubOpenReq = liveAudioService.onOpenLiveTalkRequested(() => {
+      rehydrateActiveSession(true).catch(() => {});
+    });
+
+    const appStateSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        rehydrateActiveSession(false).catch(() => {});
+      }
+    });
+
+    return () => {
+      // Navigating between HomePage, SettingsPage, or AgentPage must NOT kill active Live Talk!
+      sessionAttemptIdRef.current += 1;
+      unsubAssistant();
+      unsubOpenReq();
+      appStateSub.remove();
+      cleanupListeners();
     };
-  }, [cleanupListeners, dispatch]);
+  }, [
+    attachSessionListeners,
+    cleanupListeners,
+    dispatch,
+    micLevelSV,
+    rehydrateActiveSession,
+    speakerLevelSV,
+    syncReduxIfNativeUnloaded,
+  ]);
 
   useEffect(() => {
     if (!liveTalk.isVisible || !liveAudioService.isSupported()) {
@@ -328,14 +596,14 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
         dispatch(startLoadingModel(model.id));
         try {
-          // Live Talk loads with isVision=false (visionBackend=null) to save RAM & startup time
+          // Live Talk loads with isVision=false and isAudio=false (Device STT primary path)
           const initRes = await LLMService.initialize(
             modelPath,
             preferredBackend,
             model.supportedBackends,
             false,
             model.maxContextLength,
-            model.supportsAudio,
+            false,
             model.supportsFunctionCalling,
             inferencePrefs.contextCap,
           );
@@ -374,90 +642,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
 
       cleanupListeners();
       speechActiveRef.current = false;
-
-      const subs = [
-        liveAudioService.onAudioLevel((ev) => {
-          micLevelSV.value = withTiming(ev.micLevel, { duration: 45 });
-          speakerLevelSV.value = withTiming(ev.speakerLevel, { duration: 45 });
-          if (speechActiveRef.current !== ev.speechActive) {
-            speechActiveRef.current = ev.speechActive;
-            dispatch(setVadSpeechActive(ev.speechActive));
-          }
-        }),
-        liveAudioService.onStateChange((ev) => {
-          if (ev.state === 'LISTENING' || ev.state === 'THINKING' || ev.state === 'IDLE') {
-            speechActiveRef.current = false;
-          }
-          if (ev.state === 'IDLE') {
-            sessionRunningRef.current = false;
-            micLevelSV.value = 0;
-            speakerLevelSV.value = 0;
-          }
-          dispatch(setSessionState(ev.state as LiveTalkState));
-        }),
-        liveAudioService.onTranscriptDelta((ev) => {
-          dispatch(
-            applyTranscriptDelta({
-              turnId: ev.turnId,
-              role: ev.role,
-              fullText: ev.fullText,
-              isFinal: ev.isFinal,
-            })
-          );
-        }),
-        liveAudioService.onTurnCommitted((ev) => {
-          dispatch(
-            commitLiveTurn({
-              turnId: ev.turnId,
-              userText: ev.userText,
-              assistantText: ev.assistantText,
-              wasInterrupted: ev.wasInterrupted,
-            })
-          );
-          persistQueueRef.current = persistQueueRef.current
-            .then(async () => {
-              const persisted = await liveAudioService.persistLiveTurnToStorage({
-                sessionId: activeSessionIdRef.current,
-                currentMessages: messagesRef.current,
-                userText: ev.userText,
-                assistantText: ev.assistantText,
-                modelName: selectedModelRef.current.name,
-                backend: activeBackendRef.current,
-              });
-              if (persisted.addedMessages.length > 0 && persisted.sessionId) {
-                onSessionTurnsPersisted(persisted.sessionId, persisted.addedMessages);
-              }
-            })
-            .catch((persistErr) => {
-              console.warn('[useLiveAudio] Failed to persist live turn:', persistErr);
-            });
-        }),
-        liveAudioService.onRouteOrFocusChange((ev) => {
-          dispatch(
-            updateRouteOrFocus({
-              route: ev.route as LiveOutputRoute,
-              aecEnabled: ev.aecEnabled,
-            })
-          );
-          if (ev.focusState === 'focus_lost') {
-            dispatch(setLiveTalkError('Audio focus was taken by another app.'));
-          } else if (ev.focusState === 'focus_gained') {
-            dispatch(setLiveTalkError(null));
-          }
-        }),
-        liveAudioService.onError((ev) => {
-          dispatch(setLiveTalkError(ev.message));
-          if (!ev.recoverable) {
-            sessionRunningRef.current = false;
-            sessionStartingRef.current = false;
-            cleanupListeners();
-            if (ev.code === 'ERR_MODEL_LOST' || ev.code === 'ERR_MODEL_NOT_LOADED') {
-              syncReduxIfNativeUnloaded();
-            }
-          }
-        }),
-      ];
-      unsubscribersRef.current = subs;
+      attachSessionListeners();
 
       const seedHistory = extractLastTwoChats(messagesRef.current).toSeedMessages();
       const liveToolsEnabled = (await getToolsEnabled().catch(() => false)) && !!model.supportsFunctionCalling;
@@ -465,14 +650,13 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
       const startRes = await liveAudioService.startSession({
         modelPath,
+        modelName: model.name,
         backend: preferredBackend,
-        supportsAudio: !!model.supportsAudio,
         maxContextLength: model.maxContextLength,
         systemInstruction: '',
         toolsEnabled: liveToolsEnabled,
         prefs: { responseTone: inferencePrefs.responseTone },
         seedHistory,
-        useDeviceAsrFallback: !model.supportsAudio,
         vadSensitivity: 0.55,
         speakerRoute: liveTalk.preferredRoute,
         disableVision: true,
@@ -489,10 +673,19 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
 
       sessionRunningRef.current = true;
       dispatch(
+        setAssistantModeStatus({
+          mode: 'ACTIVE_CONVERSATION',
+          standbyPaused: false,
+          trigger: 'ui',
+        }),
+      );
+      dispatch(
         sessionStarted({
-          inputMode: startRes.inputMode === 'os_asr' ? 'os_asr' : 'audio_bytes',
+          inputMode: 'device_stt',
           vadBackend: (startRes.vadBackend as LiveVadBackend) || 'dsp_fallback',
           activeRoute: (startRes.activeRoute as LiveOutputRoute) || 'speaker',
+          modelName: model.name,
+          backend: activeBackendRef.current,
           aecEnabled: startRes.aecEnabled,
           ttsBackend:
             isValidTtsEnginePref(startRes.ttsBackend) && startRes.ttsBackend !== 'auto'
@@ -515,23 +708,27 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       }
     }
   }, [
-    activeSessionIdRef,
+    attachSessionListeners,
     cleanupListeners,
     dispatch,
     inferencePrefs.contextCap,
     inferencePrefs.responseTone,
     liveTalk.preferredRoute,
     messagesRef,
-    micLevelSV,
     modelStatuses,
     onOpenModelSelector,
-    onSessionTurnsPersisted,
     preferredBackend,
-    speakerLevelSV,
     syncReduxIfNativeUnloaded,
   ]);
 
   const openLiveTalk = useCallback(async () => {
+    if (
+      assistantModeRef.current === 'ACTIVE_CONVERSATION' ||
+      assistantModeRef.current === 'LOADING_MODEL'
+    ) {
+      restoreLiveSession();
+      return;
+    }
     if (isGenerating) return;
 
     if (!liveAudioService.isSupported()) {
@@ -559,7 +756,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     ) {
       Alert.alert(
         'Unsupported Model for Live Talk',
-        `"${selectedModel.name}" cannot be used for conversational voice chat. Please choose a conversational or audio-capable model (such as Gemma 4 E2B).`,
+        `"${selectedModel.name}" cannot be used for conversational voice chat. Please choose a conversational chat model.`,
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Select Model', onPress: onOpenModelSelector },
@@ -579,6 +776,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     checkMicPermission,
     isGenerating,
     onOpenModelSelector,
+    restoreLiveSession,
     selectedModel,
     startNativeLiveSession,
   ]);
@@ -911,6 +1109,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     availableRoutes,
     openLiveTalk,
     stopLiveSession,
+    minimizeLiveSession,
+    restoreLiveSession,
+    rehydrateActiveSession,
     toggleMute,
     triggerInterrupt,
     commitManualTurn,

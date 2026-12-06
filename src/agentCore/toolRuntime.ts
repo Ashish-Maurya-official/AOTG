@@ -2,6 +2,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeEventEmitter, Platform } from 'react-native';
 import NativeAgentTools from '../native/turbo_modules/AgentTools/NativeAgentTools';
 import { createToolRegistry } from '../plugins/registerPlugins';
+
+function getNativeLiveAudio():
+  | typeof import('../native/turbo_modules/LiveAudio/NativeLiveAudio').default
+  | null {
+  if (Platform.OS !== 'android') return null;
+  try {
+    return require('../native/turbo_modules/LiveAudio/NativeLiveAudio').default ?? null;
+  } catch {
+    return null;
+  }
+}
 import type { ToolRegistry } from './registry';
 import type { EvidenceSource, ToolActivity } from './types';
 import {
@@ -23,6 +34,7 @@ let activeGenerationId: string | undefined;
 let turn = {};
 let enabled = false;
 let modelSupportsTools = false;
+let assistantToolsAllowed = false;
 
 interface ToolRequest {
   requestId: string;
@@ -56,7 +68,11 @@ function mergeTurnSources(sources?: EvidenceSource[]): EvidenceSource[] {
   return [...turnSources.values()];
 }
 
-async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promise<void> {
+async function handleRequest(
+  registry: ToolRegistry,
+  event: ToolRequest,
+  bypassCapabilityCheck = false,
+): Promise<void> {
   if (activeGenerationId && event.generationId !== activeGenerationId) return;
   if (!activeGenerationId) activeGenerationId = event.generationId;
   if (requests.has(event.requestId)) return;
@@ -81,7 +97,11 @@ async function handleRequest(registry: ToolRegistry, event: ToolRequest): Promis
   const aborted = new Promise<never>((_, reject) => { rejectAbort = () => reject(new Error('Task cancelled')); });
   controller.signal.addEventListener('abort', rejectAbort);
   try {
-    if (!enabled || !modelSupportsTools) throw new Error('Online tools are disabled');
+    const canRunForEvent =
+      event.mode === 'live'
+        ? bypassCapabilityCheck || modelSupportsTools || assistantToolsAllowed
+        : modelSupportsTools;
+    if (!enabled || !canRunForEvent) throw new Error('Online tools are disabled');
     const result = await Promise.race([registry.execute(event.name, JSON.parse(event.argumentsJson), {
       requestId: event.requestId, generationId: event.generationId, turn,
       signal: controller.signal, maxResultBytes: Math.max(256, Math.min(20000, event.maxResultBytes)),
@@ -148,6 +168,16 @@ export function initializeTools(): Promise<ToolRegistry> {
   if (!initialization) initialization = (async () => {
     const registry = await createToolRegistry();
     enabled = (await AsyncStorage.getItem(ENABLED_KEY).catch(() => null)) === 'true';
+    try {
+      const assistantCfg = await getNativeLiveAudio()?.getAssistantConfig?.();
+      if (assistantCfg) {
+        assistantToolsAllowed = Boolean(
+          assistantCfg.toolsEnabledInBackground && assistantCfg.defaultSupportsFunctionCalling,
+        );
+      }
+    } catch {
+      // Non-fatal in headless or test environments without LiveAudio native module.
+    }
     if (areToolsAvailable && NativeAgentTools) {
       const emitter = new NativeEventEmitter(NativeAgentTools);
       // Process-lifetime listeners: tool execution survives screen unmounts.
@@ -234,6 +264,36 @@ export async function prepareModelTools(supported: boolean): Promise<void> {
   await NativeAgentTools?.configure(JSON.stringify(definitions), '');
 }
 
+export async function syncAssistantToolCatalog(allowAssistantTools: boolean): Promise<void> {
+  const registry = await initializeTools();
+  assistantToolsAllowed = allowAssistantTools;
+  const definitions = enabled && allowAssistantTools ? registry.descriptions() : [];
+  await getNativeLiveAudio()?.syncAssistantToolCatalog(JSON.stringify(definitions), '');
+}
+
+export async function executeHeadlessToolCall(rawEvent: unknown): Promise<void> {
+  if (!isToolRequest(rawEvent)) return;
+  const registry = await initializeTools();
+  if (!enabled) {
+    await NativeAgentTools?.resolveTool(
+      rawEvent.requestId,
+      JSON.stringify({
+        status: 'unavailable',
+        content: 'Online tools are disabled.',
+      }),
+    ).catch(() => {});
+    return;
+  }
+
+  if (activeGenerationId !== rawEvent.generationId) {
+    turn = {};
+    turnSources.clear();
+    activeGenerationId = rawEvent.generationId;
+  }
+
+  await handleRequest(registry, { ...rawEvent, mode: rawEvent.mode || 'live' }, true);
+}
+
 export async function getToolsEnabled(): Promise<boolean> {
   await initializeTools();
   return enabled;
@@ -250,6 +310,19 @@ export async function setToolsEnabled(value: boolean): Promise<void> {
     });
   }
   await prepareModelTools(modelSupportsTools);
+  try {
+    const liveAudio = getNativeLiveAudio();
+    if (!value) {
+      await syncAssistantToolCatalog(false);
+    } else if (liveAudio?.getAssistantConfig) {
+      const assistantCfg = await liveAudio.getAssistantConfig();
+      await syncAssistantToolCatalog(
+        Boolean(assistantCfg.toolsEnabledInBackground && assistantCfg.defaultSupportsFunctionCalling),
+      );
+    }
+  } catch {
+    // Non-fatal if assistant config is not initialized yet.
+  }
   enabledListeners.forEach(listener => listener(enabled));
 }
 
