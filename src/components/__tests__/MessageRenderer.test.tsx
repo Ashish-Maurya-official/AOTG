@@ -1,0 +1,229 @@
+import React from 'react';
+import TestRenderer, { act } from 'react-test-renderer';
+import { Image, Text } from 'react-native';
+import MessageRenderer from '../MessageBlocks/MessageRenderer';
+import ChatAttachmentCard from '../ChatAttachmentCard';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+jest.mock('@react-native-clipboard/clipboard', () => ({
+    setString: jest.fn(),
+}));
+
+jest.mock('react-native-svg', () => {
+    const ReactLib = require('react');
+    const mockEl = (name: string) => (props: Record<string, unknown>) =>
+        ReactLib.createElement(name, props, props.children);
+    return {
+        __esModule: true,
+        default: mockEl('Svg'),
+        Path: mockEl('Path'),
+        Circle: mockEl('Circle'),
+        Rect: mockEl('Rect'),
+        Polygon: mockEl('Polygon'),
+    };
+});
+
+jest.mock('react-native-reanimated', () => {
+    const ReactLib = require('react');
+    const { View } = require('react-native');
+    return {
+        __esModule: true,
+        default: {
+            View: (props: Record<string, unknown>) =>
+                ReactLib.createElement(View, props, props.children),
+        },
+        Easing: {
+            bezier: () => () => 0,
+            ease: () => 0,
+        },
+        cancelAnimation: jest.fn(),
+        useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+        useSharedValue: (init: number) => ({ value: init }),
+        withTiming: (toValue: number) => toValue,
+    };
+});
+
+jest.mock('../../theme/ThemeProvider', () => ({
+    useTheme: () => ({
+        mode: 'dark',
+        colors: {
+            primary: '#10A37F',
+            background: '#16171B',
+            card: '#22242B',
+            text: '#FFFFFF',
+            secondaryText: '#9A9CA5',
+            border: '#2C2E36',
+            error: '#FF453A',
+            success: '#30D158',
+        },
+    }),
+}));
+
+function collectAllText(node: TestRenderer.ReactTestRenderer): string {
+    return node.root
+        .findAllByType(Text)
+        .map((t) => {
+            const ch = t.props.children;
+            if (Array.isArray(ch)) return ch.join('');
+            return String(ch ?? '');
+        })
+        .join(' ');
+}
+
+describe('MessageRenderer & ChatAttachmentCard', () => {
+    test('renders all rich output formats including math, callouts, diff, csv, mermaid, checklist, and details', () => {
+        const markdown = [
+            '<think>Internal reasoning</think>',
+            '',
+            '# Runtime Audit',
+            '',
+            'Press <kbd>Ctrl+M</kbd> and keep budget $10 to $20 or compute $E = mc^2$.',
+            '',
+            '- [x] Audit buffer bounds',
+            '- [ ] Profile thermal headroom',
+            '',
+            '$$',
+            'T(n) = a \\cdot n \\log n + \\beta',
+            '$$',
+            '',
+            '| Metric | Value |',
+            '| :--- | ---: |',
+            '| Latency | 12 ms |',
+            '',
+            '> [!WARNING]',
+            '> Exceeding 2048 contextCap may throttle.',
+            '',
+            '```diff router.ts',
+            '-const cap = 1024;',
+            '+const cap = 2048;',
+            '```',
+            '',
+            '```csv',
+            'State,Result',
+            'Idle,Opens palette',
+            '```',
+            '',
+            '```mermaid',
+            'flowchart LR',
+            '  Input --> Router --> NPU',
+            '```',
+            '',
+            '<details>',
+            '<summary>Detailed Breakdown</summary>',
+            '',
+            '> Spec verified.',
+            '</details>',
+        ].join('\n');
+
+        const getSizeSpy = jest
+            .spyOn(Image, 'getSize')
+            .mockImplementation((_uri, success) => {
+                success?.(800, 600);
+            });
+
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+            renderer = TestRenderer.create(<MessageRenderer content={markdown} showThinking />);
+        });
+
+        const text = collectAllText(renderer);
+        expect(text).toContain('Thought process');
+        expect(text).toContain('Runtime Audit');
+        expect(text).toContain('Ctrl+M');
+        expect(text).toContain('E = mc²');
+        expect(text).toContain('Audit buffer bounds');
+        expect(text).toContain('MATH');
+        expect(text).toContain('Table · 1 row');
+        expect(text).toContain('WARNING');
+        expect(text).toContain('diff · router.ts');
+        expect(text).toContain('CSV · 1 row');
+        expect(text).toContain('FLOW');
+        expect(text).toContain('Router');
+        expect(text).toContain('Detailed Breakdown');
+
+        // Toggle CSV Table -> Raw
+        const buttons = renderer.root.findAll(
+            (n) => n.props.accessibilityRole === 'button' && typeof n.props.onPress === 'function',
+        );
+        const rawToggle = buttons.find((b) =>
+            b.findAllByType(Text).some((t) => t.props.children === 'Raw'),
+        );
+        expect(rawToggle).toBeDefined();
+        act(() => {
+            rawToggle!.props.onPress();
+        });
+        expect(collectAllText(renderer)).toContain('State,Result');
+
+        act(() => {
+            renderer.unmount();
+        });
+        getSizeSpy.mockRestore();
+    });
+
+    test('renders typed ChatAttachmentCard variants (photo, pdf, audio, videoNote)', () => {
+        const getSizeSpy = jest
+            .spyOn(Image, 'getSize')
+            .mockImplementation((_uri, success) => {
+                success?.(1200, 900);
+            });
+
+        let imgTree!: TestRenderer.ReactTestRenderer;
+        let pdfTree!: TestRenderer.ReactTestRenderer;
+        let audioTree!: TestRenderer.ReactTestRenderer;
+        let videoTree!: TestRenderer.ReactTestRenderer;
+
+        act(() => {
+            imgTree = TestRenderer.create(
+                <ChatAttachmentCard
+                    attachment={{ uri: 'file:///photo.png', name: 'IMG_0482.png', type: 'image/png' }}
+                />,
+            );
+            pdfTree = TestRenderer.create(
+                <ChatAttachmentCard
+                    attachment={{
+                        uri: 'file:///spec.pdf',
+                        name: 'architecture_spec.pdf',
+                        type: 'application/pdf',
+                        size: 2516582,
+                    }}
+                />,
+            );
+            audioTree = TestRenderer.create(
+                <ChatAttachmentCard
+                    attachment={{
+                        uri: 'file:///memo.mp3',
+                        name: 'voice_memo.mp3',
+                        type: 'audio/mpeg',
+                        duration: 18000,
+                    }}
+                />,
+            );
+            videoTree = TestRenderer.create(
+                <ChatAttachmentCard
+                    attachment={{
+                        uri: 'file:///clip.mp4',
+                        name: 'demo_clip.mp4',
+                        type: 'video/mp4',
+                        mediaType: 'videoNote',
+                        duration: 15000,
+                    }}
+                />,
+            );
+        });
+
+        expect(collectAllText(imgTree)).toContain('IMG_0482.png');
+        expect(collectAllText(pdfTree)).toContain('PDF · 2.4 MB');
+        expect(collectAllText(audioTree)).toContain('0:18');
+        expect(collectAllText(videoTree)).toContain('Video note · demo_clip.mp4');
+        expect(collectAllText(videoTree)).toContain('0:15');
+
+        act(() => {
+            imgTree.unmount();
+            pdfTree.unmount();
+            audioTree.unmount();
+            videoTree.unmount();
+        });
+        getSizeSpy.mockRestore();
+    });
+});

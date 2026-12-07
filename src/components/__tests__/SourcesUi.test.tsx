@@ -135,8 +135,8 @@ describe('Perplexity-style Sources & Live Task UI', () => {
     openSpy.mockRestore();
   });
 
-  it('displays live task flow steps and favicon strip during web search instead of raw URL lists', () => {
-    const activity: ToolActivity = {
+  it('displays only the single active step at a time during web search and thinking', () => {
+    const visitActivity: ToolActivity = {
       requestId: 'r1',
       generationId: 'g1',
       toolName: 'web_search',
@@ -151,19 +151,45 @@ describe('Perplexity-style Sources & Live Task UI', () => {
 
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
-      renderer = TestRenderer.create(<AgentToolActivity mode="chat" activityOverride={activity} />);
+      renderer = TestRenderer.create(<AgentToolActivity mode="chat" activityOverride={visitActivity} />);
     });
 
-    const renderedText = collectText(renderer);
-    expect(renderedText).toContain('Search');
-    expect(renderedText).toContain('Visit');
-    expect(renderedText).toContain('Summarize');
-    expect(renderedText).toContain('Answer');
-    expect(renderedText).toContain('Visiting websites');
-    expect(renderedText).toContain('Reading 40 of 100 websites');
-    expect(renderedText).toContain('3 verified sites');
-    expect(renderedText).not.toContain('Show all');
-    expect(renderedText).not.toContain('Global AI Benchmarks 2026');
+    const visitText = collectText(renderer);
+    expect(visitText).toContain('Searching en.wikipedia.org');
+    expect(visitText).not.toContain('Summarize');
+    expect(visitText).not.toContain('Answer');
+    expect(visitText).not.toContain('3 verified sites');
+    expect(visitText).not.toContain('Reading 40 of 100 websites');
+
+    const initialSearchActivity: ToolActivity = {
+      requestId: 'r2',
+      generationId: 'g2',
+      toolName: 'web_search',
+      stage: 'web_search',
+      statusLabel: 'Searching the web',
+      mode: 'chat',
+      state: 'running',
+      sources: [],
+    };
+    act(() => {
+      renderer.update(<AgentToolActivity mode="chat" activityOverride={initialSearchActivity} />);
+    });
+    expect(collectText(renderer)).toContain('Searching the web');
+
+    const thinkingActivity: ToolActivity = {
+      requestId: 'r3',
+      generationId: 'g3',
+      toolName: 'direct',
+      stage: 'thinking',
+      statusLabel: 'Thinking',
+      mode: 'chat',
+      state: 'running',
+      sources: [],
+    };
+    act(() => {
+      renderer.update(<AgentToolActivity mode="chat" activityOverride={thinkingActivity} />);
+    });
+    expect(collectText(renderer)).toContain('Thinking');
   });
 
   it('renders clickable citation pills only when grounded sources are supplied', () => {
@@ -198,5 +224,26 @@ describe('Perplexity-style Sources & Live Task UI', () => {
       n => n.type === Text && typeof n.props.onPress === 'function'
     );
     expect(noBadgePressables).toHaveLength(0);
+  });
+
+  it('renders compact inline Sources variant cleanly for the message action bar', () => {
+    let renderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      renderer = TestRenderer.create(
+        <GroupedSourcesBar sources={SAMPLE_SOURCES} variant="inline" />
+      );
+    });
+
+    const inlineText = collectText(renderer);
+    expect(inlineText).toContain('Sources');
+    expect(inlineText).not.toContain('reuters.com, en.wikipedia.org');
+
+    const pill = renderer.root.find(
+      n => n.props.accessibilityRole === 'button' && typeof n.props.onPress === 'function'
+    );
+    act(() => {
+      pill.props.onPress();
+    });
+    expect(collectText(renderer)).toContain('3 sources across 2 websites');
   });
 });

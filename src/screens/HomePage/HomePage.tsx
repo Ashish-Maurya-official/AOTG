@@ -22,6 +22,7 @@ import {
     StyleSheet,
     Text,
     TextInput,
+    useWindowDimensions,
     View,
     NativeSyntheticEvent,
     NativeScrollEvent,
@@ -60,7 +61,9 @@ import { FrostedToastOverlay } from '../../components/FrostedNotificationHost';
 import type { CameraMediaResult } from '../../services/cameraPickerService';
 import AgentToolActivity from '../../components/AgentToolActivity';
 import GroupedSourcesBar from '../../components/GroupedSourcesBar';
-import { TaskStageIcon } from '../../components/TaskIcons';
+import SourcesSheetModal from '../../components/SourcesSheetModal';
+import ChatAttachmentCard from '../../components/ChatAttachmentCard';
+import { CheckCircleIcon, TaskStageIcon } from '../../components/TaskIcons';
 import {
     areToolsAvailable,
     clearToolActivity,
@@ -173,28 +176,6 @@ function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): s
     return formatted.length <= maxChars ? formatted : `${formatted.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
-const ChatImage = memo(({ uri, onPress }: { uri: string; onPress: () => void }) => {
-    const [aspectRatio, setAspectRatio] = useState<number>(1);
-
-    useEffect(() => {
-        Image.getSize(uri, (w, h) => {
-            if (w && h) {
-                setAspectRatio(w / h);
-            }
-        }, () => { });
-    }, [uri]);
-
-    return (
-        <Pressable onPress={onPress}>
-            <Image
-                source={{ uri }}
-                style={[styles.chatImagePreview, { aspectRatio }]}
-                resizeMode="contain"
-            />
-        </Pressable>
-    );
-});
-
 // --- Static Constants ---
 const EXPANDED_WIDTH = width * 0.9;
 const COLLAPSED_WIDTH = width * 0.75;
@@ -231,8 +212,12 @@ interface ChatMessageItemProps {
     modelName: string;
     backendName?: string;
     colors: any;
+    isDark: boolean;
     copiedMessageId: string | null;
     isGenerating: boolean;
+    isLiveStreaming?: boolean;
+    liveHeaderStage?: TaskStageKind;
+    liveHeaderLabel?: string;
     onCopy: (id: string, text: string) => void;
     onShare: (text: string) => void;
     onRegenerate: (id: string) => void;
@@ -246,8 +231,12 @@ const ChatMessageItem = memo(({
     modelName,
     backendName,
     colors,
+    isDark,
     copiedMessageId,
     isGenerating,
+    isLiveStreaming = false,
+    liveHeaderStage,
+    liveHeaderLabel,
     onCopy,
     onShare,
     onRegenerate,
@@ -266,6 +255,14 @@ const ChatMessageItem = memo(({
     const groupedSources = useMemo(
         () => (msg.role === 'assistant' ? mergeUniqueSources(msg.toolActivity?.sources, footerSources) : []),
         [footerSources, msg.role, msg.toolActivity?.sources]
+    );
+    const hasThinkTag = useMemo(
+        () => (msg.role === 'assistant' ? /<(?:think|thinking|reasoning)\b/i.test(bodyText) : false),
+        [bodyText, msg.role]
+    );
+    const hasVisibleBody = useMemo(
+        () => (msg.role === 'assistant' ? stripThinkingTags(bodyText).trim().length > 0 : false),
+        [bodyText, msg.role]
     );
     const [sourcesSheetState, setSourcesSheetState] = useState<{ visible: boolean; citation: number | null }>({
         visible: false,
@@ -286,127 +283,230 @@ const ChatMessageItem = memo(({
     const handleShareClean = useCallback(() => {
         onShare(bodyText || msg.text);
     }, [bodyText, msg.text, onShare]);
+    const handleRegeneratePress = useCallback(() => {
+        onRegenerate(msg.id);
+    }, [msg.id, onRegenerate]);
+    const handleEditPress = useCallback(() => {
+        onEdit(msg.id, msg.text);
+    }, [msg.id, msg.text, onEdit]);
 
-    const showNonSuccessToolStatus =
-        !!msg.toolActivity &&
-        msg.toolActivity.state !== 'complete' &&
-        msg.toolActivity.state !== 'partial';
+    const surfaceTokens = useMemo(
+        () => ({
+            userBubbleBg: isDark ? 'rgba(255, 255, 255, 0.065)' : '#FFFFFF',
+            userBubbleBorder: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(17, 24, 39, 0.10)',
+            actionBtnBg: isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(17, 24, 39, 0.04)',
+            actionBtnBorder: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.09)',
+            successColor: isDark ? '#30D158' : '#34C759',
+        }),
+        [isDark],
+    );
+
+    const showToolStatus = isLiveStreaming
+        ? (!hasVisibleBody && !(showThinking && hasThinkTag))
+        : (!!msg.toolActivity && msg.toolActivity.state !== 'complete' && msg.toolActivity.state !== 'partial');
+    const showBody = isLiveStreaming
+        ? (hasVisibleBody || (!!showThinking && hasThinkTag))
+        : bodyText.trim().length > 0;
+
+    if (msg.role === 'user') {
+        const hasText = msg.text.trim().length > 0;
+        return (
+            <View style={styles.userTurnWrapper}>
+                {msg.attachment ? (
+                    <View style={hasText ? styles.userAttachmentSpacer : undefined}>
+                        <ChatAttachmentCard
+                            attachment={msg.attachment}
+                            onImagePress={onImagePress}
+                        />
+                    </View>
+                ) : null}
+
+                {hasText ? (
+                    <View
+                        style={[
+                            styles.userBubble,
+                            {
+                                backgroundColor: surfaceTokens.userBubbleBg,
+                                borderColor: surfaceTokens.userBubbleBorder,
+                            },
+                        ]}>
+                        <MessageRenderer
+                            content={msg.text}
+                            showThinking={false}
+                            onPressImage={onImagePress}
+                            textColor={colors.text}
+                        />
+                    </View>
+                ) : null}
+
+                <View style={[styles.actionBar, styles.actionBarUser]}>
+                    <Pressable
+                        onPress={handleCopyClean}
+                        hitSlop={8}
+                        style={[
+                            styles.actionCircleBtn,
+                            isCopied ? styles.actionCopiedPill : null,
+                            {
+                                backgroundColor: surfaceTokens.actionBtnBg,
+                                borderColor: isCopied ? surfaceTokens.successColor : surfaceTokens.actionBtnBorder,
+                            },
+                        ]}>
+                        {isCopied ? (
+                            <>
+                                <CheckCircleIcon size={13} color={surfaceTokens.successColor} />
+                                <Text style={[styles.actionLabel, { color: surfaceTokens.successColor }]}>Copied</Text>
+                            </>
+                        ) : (
+                            <CopyIcon size={14} color={colors.secondaryText} />
+                        )}
+                    </Pressable>
+                    <Pressable
+                        onPress={handleShareClean}
+                        hitSlop={8}
+                        style={[
+                            styles.actionCircleBtn,
+                            {
+                                backgroundColor: surfaceTokens.actionBtnBg,
+                                borderColor: surfaceTokens.actionBtnBorder,
+                            },
+                        ]}>
+                        <ShareIcon size={14} color={colors.secondaryText} />
+                    </Pressable>
+                    <Pressable
+                        onPress={handleEditPress}
+                        hitSlop={8}
+                        style={[
+                            styles.actionCircleBtn,
+                            {
+                                backgroundColor: surfaceTokens.actionBtnBg,
+                                borderColor: surfaceTokens.actionBtnBorder,
+                            },
+                        ]}>
+                        <EditIcon size={14} color={colors.secondaryText} />
+                    </Pressable>
+                </View>
+            </View>
+        );
+    }
+
+    const showHeader = !isLiveStreaming || showBody;
 
     return (
-        <View>
-            <View
-                style={[
-                    styles.messageBubble,
-                    msg.role === 'user'
-                        ? [styles.userBubble, { backgroundColor: colors.card }]
-                        : [styles.assistantBubble],
-                ]}>
-                {msg.role === 'assistant' && (
-                    <View style={styles.assistantHeader}>
-                        <View style={[styles.activeDot, { backgroundColor: colors.text }]} />
-                        <Text style={[styles.assistantModelTag, { color: colors.text }]}>
-                            {displayModelName} ({displayBackendName})
-                        </Text>
-                    </View>
-                )}
-                {msg.role === 'assistant' ? (
-                    <>
-                        {showNonSuccessToolStatus ? (
-                            <AgentToolActivity mode="chat" activityOverride={msg.toolActivity} />
-                        ) : null}
-                        {bodyText.trim().length > 0 ? (
-                            <MessageRenderer
-                                content={bodyText}
-                                showThinking={showThinking}
-                                sources={groupedSources}
-                                onPressCitation={handlePressCitation}
+        <View style={styles.assistantTurnWrapper}>
+            {showHeader ? (
+                <View style={styles.assistantHeader}>
+                    {isLiveStreaming ? (
+                        <>
+                            <TaskStageIcon
+                                stage={liveHeaderStage || 'thinking'}
+                                color={colors.text}
+                                size={14}
                             />
-                        ) : null}
-                        {groupedSources.length > 0 ? (
-                            <GroupedSourcesBar
-                                sources={groupedSources}
-                                highlightedCitationIndex={sourcesSheetState.citation}
-                                sheetVisible={sourcesSheetState.visible}
-                                onOpenSheet={handleOpenSourcesSheet}
-                                onCloseSheet={handleCloseSourcesSheet}
-                            />
-                        ) : null}
-                    </>
-                ) : (
-                    <View>
-                        {msg.attachment && (
-                            SUPPORTED_IMAGE_TYPES.includes(msg.attachment.type.toLowerCase()) ? (
-                                <ChatImage
-                                    uri={msg.attachment.uri}
-                                    onPress={() => onImagePress(msg.attachment!.uri)}
-                                />
-                            ) : (
-                                <View style={[styles.chatFileCard, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                    <FileIcon color={colors.primary} />
-                                    <View style={styles.chatFileInfo}>
-                                        <Text style={[styles.chatFileName, { color: colors.text }]} numberOfLines={1}>
-                                            {msg.attachment.name}
-                                        </Text>
-                                        {isVideoAttachmentData(msg.attachment) ? (
-                                            <Text style={[styles.chatFileSize, { color: colors.secondaryText }]}>
-                                                {msg.attachment.mediaType === 'videoNote' ? 'Video note' : 'Video'}
-                                                {msg.attachment.duration && msg.attachment.duration > 0
-                                                    ? ` · ${formatMediaDuration(msg.attachment.duration)}`
-                                                    : ''}
-                                            </Text>
-                                        ) : msg.attachment.size != null && (
-                                            <Text style={[styles.chatFileSize, { color: colors.secondaryText }]}>
-                                                {(msg.attachment.size / 1024).toFixed(0)} KB
-                                            </Text>
-                                        )}
-                                    </View>
-                                </View>
-                            )
-                        )}
-                        {msg.text.length > 0 && (
-                            <Text
-                                selectable
-                                style={[
-                                    styles.messageText,
-                                    { color: colors.text },
-                                    msg.attachment ? { marginTop: 8 } : undefined,
-                                ]}>
-                                {msg.text}
+                            <Text style={[styles.assistantModelTag, { color: colors.secondaryText }]}>
+                                {liveHeaderLabel || 'Thinking'} · {displayModelName}
                             </Text>
-                        )}
-                    </View>
-                )}
-            </View>
-
-            {/* Action Buttons */}
-            <View style={[
-                styles.actionBar,
-                msg.role === 'user' ? styles.actionBarUser : styles.actionBarAssistant,
-            ]}>
-                <Pressable onPress={handleCopyClean} hitSlop={8} style={styles.actionBtn}>
-                    <CopyIcon size={15} color={colors.secondaryText} />
-                    {isCopied && (
-                        <Text style={[styles.actionLabel, { color: colors.secondaryText }]}>Copied</Text>
+                        </>
+                    ) : (
+                        <>
+                            <View style={[styles.activeDot, { backgroundColor: colors.text }]} />
+                            <Text style={[styles.assistantModelTag, { color: colors.secondaryText }]}>
+                                {displayModelName} · {displayBackendName}
+                            </Text>
+                        </>
                     )}
-                </Pressable>
-                <Pressable onPress={handleShareClean} hitSlop={8} style={styles.actionBtn}>
-                    <ShareIcon size={15} color={colors.secondaryText} />
-                </Pressable>
-                {msg.role === 'assistant' && (
-                    <Pressable
-                        onPress={() => onRegenerate(msg.id)}
-                        hitSlop={8}
-                        style={styles.actionBtn}
-                        disabled={isGenerating}>
-                        <ReloadIcon size={15} color={isGenerating ? colors.border : colors.secondaryText} />
-                    </Pressable>
-                )}
-                {msg.role === 'user' && (
-                    <Pressable onPress={() => onEdit(msg.id, msg.text)} hitSlop={8} style={styles.actionBtn}>
-                        <EditIcon size={15} color={colors.secondaryText} />
-                    </Pressable>
-                )}
-            </View>
+                </View>
+            ) : null}
+
+            {showToolStatus ? (
+                <AgentToolActivity mode="chat" activityOverride={msg.toolActivity} />
+            ) : null}
+
+            {showBody ? (
+                <MessageRenderer
+                    content={bodyText}
+                    showThinking={showThinking}
+                    sources={groupedSources}
+                    onPressCitation={handlePressCitation}
+                    onPressImage={onImagePress}
+                    isStreaming={isLiveStreaming}
+                />
+            ) : null}
+
+            {isLiveStreaming && showBody ? (
+                <Text style={[styles.streamingCursor, { color: colors.text }]}> ▋</Text>
+            ) : null}
+
+            {isLiveStreaming && groupedSources.length > 0 ? (
+                <SourcesSheetModal
+                    visible={sourcesSheetState.visible}
+                    sources={groupedSources}
+                    highlightedCitationIndex={sourcesSheetState.citation}
+                    onClose={handleCloseSourcesSheet}
+                />
+            ) : null}
+
+            {!isLiveStreaming ? (
+                <View style={[styles.actionBar, styles.actionBarAssistant]}>
+                    <View style={styles.actionButtonsGroup}>
+                        <Pressable
+                            onPress={handleCopyClean}
+                            hitSlop={8}
+                            style={[
+                                styles.actionCircleBtn,
+                                isCopied ? styles.actionCopiedPill : null,
+                                {
+                                    backgroundColor: surfaceTokens.actionBtnBg,
+                                    borderColor: isCopied ? surfaceTokens.successColor : surfaceTokens.actionBtnBorder,
+                                },
+                            ]}>
+                            {isCopied ? (
+                                <>
+                                    <CheckCircleIcon size={13} color={surfaceTokens.successColor} />
+                                    <Text style={[styles.actionLabel, { color: surfaceTokens.successColor }]}>Copied</Text>
+                                </>
+                            ) : (
+                                <CopyIcon size={14} color={colors.secondaryText} />
+                            )}
+                        </Pressable>
+                        <Pressable
+                            onPress={handleShareClean}
+                            hitSlop={8}
+                            style={[
+                                styles.actionCircleBtn,
+                                {
+                                    backgroundColor: surfaceTokens.actionBtnBg,
+                                    borderColor: surfaceTokens.actionBtnBorder,
+                                },
+                            ]}>
+                            <ShareIcon size={14} color={colors.secondaryText} />
+                        </Pressable>
+                        <Pressable
+                            onPress={handleRegeneratePress}
+                            hitSlop={8}
+                            disabled={isGenerating}
+                            style={[
+                                styles.actionCircleBtn,
+                                {
+                                    backgroundColor: surfaceTokens.actionBtnBg,
+                                    borderColor: surfaceTokens.actionBtnBorder,
+                                },
+                            ]}>
+                            <ReloadIcon size={14} color={isGenerating ? colors.border : colors.secondaryText} />
+                        </Pressable>
+                    </View>
+
+                    {groupedSources.length > 0 ? (
+                        <GroupedSourcesBar
+                            variant="inline"
+                            sources={groupedSources}
+                            highlightedCitationIndex={sourcesSheetState.citation}
+                            sheetVisible={sourcesSheetState.visible}
+                            onOpenSheet={handleOpenSourcesSheet}
+                            onCloseSheet={handleCloseSourcesSheet}
+                        />
+                    ) : null}
+                </View>
+            ) : null}
         </View>
     );
 });
@@ -419,6 +519,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const { colors } = theme;
     const insets = useSafeAreaInsets();
     const dispatch = useDispatch();
+    const { width: windowWidth } = useWindowDimensions();
+    const isWideLayout = windowWidth >= 768;
 
     // Redux LLM Model State
     const selectedModelId = useSelector(
@@ -462,10 +564,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
     const [toolsEnabled, setToolsEnabledState] = useState(false);
     const [chatToolActivity, setChatToolActivity] = useState<ToolActivity | undefined>(undefined);
-    const [liveSourcesModal, setLiveSourcesModal] = useState<{ visible: boolean; citation: number | null }>({
-        visible: false,
-        citation: null,
-    });
+    const [streamingAssistantId, setStreamingAssistantId] = useState<string | null>(null);
     const streamedTextRef = useRef('');
     const turnToolActivityRef = useRef<ToolActivity | null>(null);
     const turnAbortControllerRef = useRef<AbortController | null>(null);
@@ -935,7 +1034,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         turnAbortControllerRef.current?.abort();
         resetStreamedText();
         streamedTextRef.current = '';
-        setLiveSourcesModal({ visible: false, citation: null });
+        setStreamingAssistantId(null);
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
@@ -962,7 +1061,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         turnAbortControllerRef.current?.abort();
         resetStreamedText();
         streamedTextRef.current = '';
-        setLiveSourcesModal({ visible: false, citation: null });
+        setStreamingAssistantId(null);
         if (isGenerating) {
             await stopGeneration().catch(() => { });
         }
@@ -1032,7 +1131,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             turnAbortControllerRef.current?.abort();
             resetStreamedText();
             streamedTextRef.current = '';
-            setLiveSourcesModal({ visible: false, citation: null });
+            setStreamingAssistantId(null);
             turnToolActivityRef.current = null;
             setChatToolActivity(undefined);
             conversationMetaRef.current = null;
@@ -1320,6 +1419,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const turnSeq = ++activeTurnSeqRef.current;
         const isSuperseded = () => activeTurnSeqRef.current !== turnSeq;
         isTurnInFlightRef.current = true;
+        setStreamingAssistantId(assistantMsgId);
         resetStreamedText();
         streamedTextRef.current = '';
 
@@ -1454,7 +1554,6 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         resetStreamedText();
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
-        setLiveSourcesModal({ visible: false, citation: null });
         turnToolActivityRef.current = null;
         dispatch(setIsGenerating(true));
 
@@ -1473,8 +1572,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     generationId: assistantMsgId,
                     toolName: 'router',
                     stage: 'thinking',
-                    statusLabel: 'Analyzing request',
-                    detail: 'Checking if live lookup is needed',
+                    statusLabel: 'Thinking',
                     mode: 'chat',
                     state: 'running',
                     sources: [],
@@ -1843,8 +1941,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     generationId: assistantMsgId,
                     toolName: 'direct',
                     stage: 'thinking',
-                    statusLabel: useThinking ? 'Thinking deeply' : 'Preparing response',
-                    ...(useThinking ? { detail: 'Reasoning step by step' } : {}),
+                    statusLabel: useThinking ? 'Thinking deeply' : 'Thinking',
                     mode: 'chat',
                     state: 'running',
                     sources: [],
@@ -1942,10 +2039,10 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 turnAbortControllerRef.current = null;
             }
             if (!isSuperseded()) {
+                setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
                 resetStreamedText();
                 streamedTextRef.current = '';
                 setChatToolActivity(undefined);
-                setLiveSourcesModal({ visible: false, citation: null });
                 dispatch(setIsGenerating(false));
             }
         }
@@ -1992,7 +2089,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         resetStreamedText();
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
-        setLiveSourcesModal({ visible: false, citation: null });
+        setStreamingAssistantId(null);
         clearToolActivity('chat');
 
         // If editing a previous message, truncate from that point
@@ -2082,6 +2179,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 };
                 if (activeSessionIdRef.current === currentSession?.id) {
                     setMessages((prev) => [...prev, msg]);
+                    if (!customId) {
+                        setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
+                    }
                 }
                 if (currentSession) {
                     currentSession.messages = [...currentSession.messages, msg];
@@ -2114,10 +2214,34 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
     // --- Message Action Handlers ---
 
+    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (copyTimerRef.current) {
+                clearTimeout(copyTimerRef.current);
+            }
+        };
+    }, []);
+
     const handleCopyMessage = useCallback((msgId: string, text: string) => {
         Clipboard.setString(text);
+        try {
+            ReactNativeHapticFeedback.trigger('selection', {
+                enableVibrateFallback: true,
+                ignoreAndroidSystemSettings: false,
+            });
+        } catch {
+            // Haptics are optional
+        }
         setCopiedMessageId(msgId);
-        setTimeout(() => setCopiedMessageId(null), 2000);
+        if (copyTimerRef.current) {
+            clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = setTimeout(() => {
+            setCopiedMessageId(null);
+            copyTimerRef.current = null;
+        }, 2000);
     }, []);
 
     const handleShareMessage = useCallback(async (text: string) => {
@@ -2155,7 +2279,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         resetStreamedText();
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
-        setLiveSourcesModal({ visible: false, citation: null });
+        setStreamingAssistantId(null);
         clearToolActivity('chat');
 
         try {
@@ -2190,6 +2314,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 };
                 if (activeSessionIdRef.current === regenerateSessionId) {
                     setMessages((prev) => [...prev, msg]);
+                    if (!customId) {
+                        setStreamingAssistantId((prev) => (prev === newAssistantId ? null : prev));
+                    }
                 }
                 if (persistedSession) {
                     persistedSession.messages = [...persistedSession.messages, msg];
@@ -2367,22 +2494,16 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         [plusMenuItemIdleStyle, plusMenuItemPressedStyle]
     );
 
-    const handlePressLiveCitation = useCallback((citationNumber: number) => {
-        setLiveSourcesModal({ visible: true, citation: citationNumber });
-    }, []);
-    const handleOpenLiveSourcesSheet = useCallback(() => {
-        setLiveSourcesModal({ visible: true, citation: null });
-    }, []);
-    const handleCloseLiveSourcesSheet = useCallback(() => {
-        setLiveSourcesModal(prev => (prev.visible ? { visible: false, citation: null } : prev));
-    }, []);
-
-    const liveHasVisibleBody = useMemo(
-        () => stripThinkingTags(streamedText).trim().length > 0,
+    const liveStreamingSplit = useMemo(
+        () => splitSourceFooter(streamedText),
         [streamedText]
     );
+    const liveHasVisibleBody = useMemo(
+        () => stripThinkingTags(liveStreamingSplit.bodyText).trim().length > 0,
+        [liveStreamingSplit.bodyText]
+    );
     const liveHasThinkTag = useMemo(
-        () => /<think>/i.test(streamedText),
+        () => /<(?:think|thinking|reasoning)\b/i.test(streamedText),
         [streamedText]
     );
     const liveHeaderStage: TaskStageKind = liveHasVisibleBody
@@ -2395,12 +2516,32 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         : liveHasThinkTag
             ? 'Thinking deeply'
             : (chatToolActivity?.statusLabel || STREAMING_STAGE_LABELS[liveHeaderStage]);
-    const liveStreamingSources = chatToolActivity?.sources ?? [];
-    const showPreAnswerTaskCard = !liveHasVisibleBody && !(useThinking && liveHasThinkTag);
-    const showLiveGroupedSources =
-        (liveHasVisibleBody || (useThinking && liveHasThinkTag)) && liveStreamingSources.length > 0;
 
-    const hasMessages = messages.length > 0 || isGenerating;
+    const liveAssistantMessage: ChatMessage | null = useMemo(() => {
+        if (!streamingAssistantId && !isGenerating) return null;
+        return {
+            id: streamingAssistantId || 'streaming-active',
+            role: 'assistant',
+            text: streamedText,
+            modelName: selectedModel.name,
+            backend: currentBackendName,
+            ...(chatToolActivity ? { toolActivity: chatToolActivity } : {}),
+        };
+    }, [chatToolActivity, currentBackendName, isGenerating, selectedModel.name, streamedText, streamingAssistantId]);
+
+    const liveTurnId = useMemo(() => {
+        if (!liveAssistantMessage) return null;
+        return messages.some((m) => m.id === liveAssistantMessage.id)
+            ? null
+            : liveAssistantMessage.id;
+    }, [liveAssistantMessage, messages]);
+
+    const displayMessages = useMemo(() => {
+        if (!liveTurnId || !liveAssistantMessage) return messages;
+        return [...messages, liveAssistantMessage];
+    }, [liveAssistantMessage, liveTurnId, messages]);
+
+    const hasMessages = displayMessages.length > 0;
 
     // --- Assign shortcut refs ---
     handleSendRef.current = handleSend;
@@ -2529,73 +2670,37 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                 scrollEventThrottle={16}
                                 onContentSizeChange={handleContentSizeChange}
                                 style={styles.chatScroll}
-                                contentContainerStyle={[styles.chatScrollContent, { paddingTop: insets.top + 60, paddingBottom: insets.bottom + 80 }]}
+                                contentContainerStyle={[
+                                    styles.chatScrollContent,
+                                    isWideLayout ? styles.chatScrollContentTablet : null,
+                                    { paddingTop: insets.top + 60, paddingBottom: insets.bottom + 84 },
+                                ]}
                                 showsVerticalScrollIndicator={false}
                                 keyboardShouldPersistTaps="handled">
-                                {messages.map((msg) => (
-                                    <ChatMessageItem
-                                        key={msg.id}
-                                        msg={msg}
-                                        modelName={selectedModel.name}
-                                        backendName={currentBackendName}
-                                        colors={colors}
-                                        copiedMessageId={copiedMessageId}
-                                        isGenerating={isGenerating}
-                                        onCopy={handleCopyMessage}
-                                        onShare={handleShareMessage}
-                                        onRegenerate={handleRegenerateMessage}
-                                        onEdit={handleEditMessage}
-                                        onImagePress={setFullscreenImage}
-                                        showThinking={useThinking}
-                                    />
-                                ))}
-
-                                {/* Live Streaming Token Preview */}
-                                {isGenerating && (
-                                    <View
-                                        style={[
-                                            styles.messageBubble,
-                                            styles.assistantBubble,
-                                        ]}>
-                                        <View style={styles.assistantHeader}>
-                                            <TaskStageIcon
-                                                stage={liveHeaderStage}
-                                                color={colors.primary}
-                                                size={14}
-                                            />
-                                            <Text
-                                                style={[
-                                                    styles.assistantModelTag,
-                                                    { color: colors.text },
-                                                ]}>
-                                                {liveHeaderLabel} · {selectedModel.name}
-                                            </Text>
-                                        </View>
-                                        {showPreAnswerTaskCard ? (
-                                            <AgentToolActivity mode="chat" activityOverride={chatToolActivity} />
-                                        ) : null}
-                                        {(liveHasVisibleBody || (useThinking && liveHasThinkTag)) ? (
-                                            <>
-                                                <MessageRenderer
-                                                    content={streamedText}
-                                                    showThinking={useThinking}
-                                                    sources={liveStreamingSources}
-                                                    onPressCitation={handlePressLiveCitation}
-                                                />
-                                                <Text style={[styles.streamingCursor, { color: colors.text }]}> ▋</Text>
-                                            </>
-                                        ) : null}
-                                        {showLiveGroupedSources ? (
-                                            <GroupedSourcesBar
-                                                sources={liveStreamingSources}
-                                                highlightedCitationIndex={liveSourcesModal.citation}
-                                                sheetVisible={liveSourcesModal.visible}
-                                                onOpenSheet={handleOpenLiveSourcesSheet}
-                                                onCloseSheet={handleCloseLiveSourcesSheet}
-                                            />
-                                        ) : null}
-                                    </View>
-                                )}
+                                {displayMessages.map((msg) => {
+                                    const isStreamingTurn = msg.id === liveTurnId;
+                                    return (
+                                        <ChatMessageItem
+                                            key={msg.id}
+                                            msg={msg}
+                                            modelName={selectedModel.name}
+                                            backendName={currentBackendName}
+                                            colors={colors}
+                                            isDark={isDark}
+                                            copiedMessageId={copiedMessageId}
+                                            isGenerating={isGenerating}
+                                            isLiveStreaming={isStreamingTurn}
+                                            liveHeaderStage={isStreamingTurn ? liveHeaderStage : undefined}
+                                            liveHeaderLabel={isStreamingTurn ? liveHeaderLabel : undefined}
+                                            onCopy={handleCopyMessage}
+                                            onShare={handleShareMessage}
+                                            onRegenerate={handleRegenerateMessage}
+                                            onEdit={handleEditMessage}
+                                            onImagePress={setFullscreenImage}
+                                            showThinking={useThinking}
+                                        />
+                                    );
+                                })}
                             </ScrollView>
                             <LinearGradient
                                 colors={[
@@ -3113,36 +3218,46 @@ const styles = StyleSheet.create({
     },
     chatScroll: {
         flex: 1,
-        paddingHorizontal: '3.5%',
+        paddingHorizontal: 16,
     },
     chatScrollContent: {
-        // paddingVertical: 16,
-        gap: 12,
+        gap: 18,
     },
-    messageBubble: {
-        paddingVertical: 14,
-        paddingHorizontal: '3.5%',
-        borderRadius: 18,
+    chatScrollContentTablet: {
+        width: '100%',
+        maxWidth: 760,
+        alignSelf: 'center',
+    },
+    userTurnWrapper: {
+        alignItems: 'flex-end',
+        width: '100%',
+    },
+    userAttachmentSpacer: {
+        marginBottom: 8,
     },
     userBubble: {
         alignSelf: 'flex-end',
-        borderBottomRightRadius: 4,
-        maxWidth: '88%',
+        maxWidth: '86%',
+        borderRadius: 20,
+        borderBottomRightRadius: 6,
+        borderWidth: 1,
+        paddingHorizontal: 15,
+        paddingVertical: 11,
     },
-    assistantBubble: {
-        alignSelf: 'center',
-        borderBottomLeftRadius: 4,
+    assistantTurnWrapper: {
+        alignSelf: 'stretch',
         width: '100%',
+        paddingHorizontal: 2,
     },
     assistantHeader: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
-        marginBottom: 6,
+        gap: 7,
+        marginBottom: 8,
     },
     assistantModelTag: {
-        fontSize: 11,
-        fontWeight: '700',
+        fontSize: 12,
+        fontWeight: '600',
         letterSpacing: 0.2,
     },
     activeDot: {
@@ -3150,34 +3265,43 @@ const styles = StyleSheet.create({
         height: 6,
         borderRadius: 3,
     },
-    messageText: {
-        fontSize: 15,
-        lineHeight: 22,
-    },
     // --- Message Action Bar ---
     actionBar: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 16,
-        paddingHorizontal: 4,
-        paddingTop: 6,
+        flexWrap: 'wrap',
+        gap: 8,
+        paddingTop: 10,
         paddingBottom: 2,
     },
     actionBarAssistant: {
-        justifyContent: 'flex-start',
+        justifyContent: 'space-between',
+    },
+    actionButtonsGroup: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
     },
     actionBarUser: {
         justifyContent: 'flex-end',
     },
-    actionBtn: {
+    actionCircleBtn: {
+        width: 32,
+        height: 32,
+        borderRadius: 16,
+        borderWidth: 1,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 4,
-        padding: 4,
+        justifyContent: 'center',
+    },
+    actionCopiedPill: {
+        width: 'auto',
+        paddingHorizontal: 10,
+        gap: 5,
     },
     actionLabel: {
         fontSize: 11,
-        fontWeight: '500',
+        fontWeight: '600',
     },
     // Bottom Bar Styles
     bottomBar: {
@@ -3477,32 +3601,6 @@ const styles = StyleSheet.create({
         fontSize: 15,
         fontWeight: '500',
     },
-    // --- Chat Attachment Rendering ---
-    chatImagePreview: {
-        width: width * 0.6,
-        borderRadius: 12,
-        alignSelf: 'flex-start',
-    },
-    chatFileCard: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-        borderRadius: 10,
-        borderWidth: 1,
-        gap: 10,
-    },
-    chatFileInfo: {
-        flex: 1,
-    },
-    chatFileName: {
-        fontSize: 13,
-        fontWeight: '600',
-    },
-    chatFileSize: {
-        fontSize: 11,
-        marginTop: 2,
-    },
     // --- Upload Icon ---
     uploadIconContainer: {
         width: 20,
@@ -3608,7 +3706,9 @@ const styles = StyleSheet.create({
         height: 36,
         justifyContent: 'center',
         alignItems: 'center',
-        backgroundColor: 'rgba(20, 20, 0, 20.1)',
+        backgroundColor: 'rgba(20, 20, 24, 0.72)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.16)',
         borderRadius: 18,
     },
     fullscreenCloseText: {

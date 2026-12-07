@@ -1,91 +1,68 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform } from 'react-native';
-import Clipboard from '@react-native-clipboard/clipboard';
-import { useTheme } from '../../theme/ThemeProvider';
+import React, { memo, useCallback, useMemo } from 'react';
+import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import BlockHeader from './BlockHeader';
+import { useCopiedState } from './useCopiedState';
 
 interface TerminalBlockProps {
     content: string;
+    language?: string;
 }
 
-const TerminalBlock: React.FC<TerminalBlockProps> = ({ content }) => {
-    const { colors } = useTheme();
-    const [copied, setCopied] = useState(false);
+const TerminalBlock: React.FC<TerminalBlockProps> = memo(({ content, language }) => {
+    const { copied, copy } = useCopiedState();
 
-    const handleCopy = () => {
-        Clipboard.setString(content);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-    };
+    const handleCopy = useCallback(() => {
+        copy(content);
+    }, [content, copy]);
+
+    const label = useMemo(() => (language ? `terminal · ${language}` : 'terminal'), [language]);
+    const formattedPrompt = useMemo(() => {
+        const trimmed = content.trimStart();
+        if (trimmed.startsWith('$ ') || trimmed.startsWith('# ')) {
+            return content;
+        }
+        return `$ ${content}`;
+    }, [content]);
 
     return (
-        <View style={[styles.container, { backgroundColor: '#1A1B26', borderColor: colors.border }]}>
-            <View style={[styles.header, { backgroundColor: '#24283B' }]}>
-                <View style={styles.macButtons}>
-                    <View style={[styles.dot, { backgroundColor: '#FF5F56' }]} />
-                    <View style={[styles.dot, { backgroundColor: '#FFBD2E' }]} />
-                    <View style={[styles.dot, { backgroundColor: '#27C93F' }]} />
-                </View>
-                <Text style={styles.languageText}>terminal</Text>
-                <Pressable onPress={handleCopy} hitSlop={10} style={styles.copyBtn}>
-                    <Text style={styles.copyText}>{copied ? 'Copied!' : 'Copy'}</Text>
-                </Pressable>
-            </View>
-            <View style={styles.contentContainer}>
-                <Text selectable style={styles.codeText}>$ {content}</Text>
-            </View>
+        <View style={styles.container}>
+            <BlockHeader
+                label={label}
+                surface="dark"
+                showTrafficLights
+                copied={copied}
+                onCopy={handleCopy}
+            />
+            <ScrollView
+                horizontal
+                nestedScrollEnabled
+                showsHorizontalScrollIndicator={true}
+                contentContainerStyle={styles.contentContainer}>
+                <Text selectable style={styles.codeText}>
+                    {formattedPrompt}
+                </Text>
+            </ScrollView>
         </View>
     );
-};
+});
 
 const styles = StyleSheet.create({
     container: {
         marginVertical: 8,
-        borderRadius: 8,
+        borderRadius: 20,
         borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.10)',
+        backgroundColor: '#14161D',
         overflow: 'hidden',
     },
-    header: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
-    },
-    macButtons: {
-        flexDirection: 'row',
-        gap: 6,
-        alignItems: 'center',
-        width: 50,
-    },
-    dot: {
-        width: 10,
-        height: 10,
-        borderRadius: 5,
-    },
-    languageText: {
-        color: '#A9B1D6',
-        fontSize: 12,
-        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-        flex: 1,
-        textAlign: 'center',
-    },
-    copyBtn: {
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        backgroundColor: '#414868',
-        borderRadius: 4,
-    },
-    copyText: {
-        color: '#C0CAF5',
-        fontSize: 10,
-        fontWeight: 'bold',
-    },
     contentContainer: {
-        padding: 12,
+        padding: 14,
+        minWidth: '100%',
     },
     codeText: {
-        color: '#C0CAF5',
+        color: '#D1FAE5',
         fontSize: 13,
+        lineHeight: 20,
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     },
 });

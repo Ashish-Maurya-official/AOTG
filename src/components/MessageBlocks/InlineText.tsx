@@ -1,45 +1,51 @@
-import React, { useCallback } from 'react';
+import React, { memo, useCallback, useMemo } from 'react';
 import { Text, StyleSheet, Linking, Platform } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
 import { useTheme } from '../../theme/ThemeProvider';
+import { formatMathText, isValidInlineDollarMath } from '../../utils/mathText';
 
-const formatMathText = (content: string): string => {
-    return content
-        .replace(/\\rightarrow/g, '→')
-        .replace(/\\leftarrow/g, '←')
-        .replace(/\\le(q)?\b/g, '≤')
-        .replace(/\\ge(q)?\b/g, '≥')
-        .replace(/\\ne(q)?\b/g, '≠')
-        .replace(/\\approx/g, '≈')
-        .replace(/\\times/g, '×')
-        .replace(/\\cdot/g, '·')
-        .replace(/\\pm/g, '±')
-        .replace(/\\infty/g, '∞')
-        .replace(/\\sqrt/g, '√')
-        .replace(/\\(log|ln|max|min|sin|cos|tan)\b/g, '$1');
-};
+export { formatMathText, isValidInlineDollarMath };
+
+const INLINE_TOKEN_REGEX =
+    /(!\[[^\]\n]*\]\((?:[^()\s]+|\([^()\s]*\))+\)|\[[^\]\n]+\]\((?:[^()\s]+|\([^()\s]*\))+\)|<kbd>[^<\n]+<\/kbd>|~~[^\n~]+~~|\*\*[^\n]+\*\*|(?<=^|[\s([{"'])__[^\s_](?:[^\n]*?[^\s_])?__(?=$|[\s.,;:!?)\]}"'])|\*[^\n*]+\*|(?<=^|[\s([{"'])_[^\s_](?:[^\n]*?[^\s_])?_(?=$|[\s.,;:!?)\]}"'])|==[^\n=]+==|`[^`\n]+`|\\\([^\n]+?\\\)|(?<!\\|\w)\$(?!\s)[^\n$]+?(?<!\s)\$(?!\d)|https?:\/\/\S+|www\.\S+)/gi;
 
 export interface InlineTextProps {
     text: string;
     sources?: EvidenceSource[];
     onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
+    onPressImage?: (uri: string) => void;
 }
 
-export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) => {
+export const InlineText = memo(({ text, sources, onPressCitation, onPressImage }: InlineTextProps) => {
     const { colors, mode } = useTheme();
+    const isDark = mode === 'dark';
 
-    // Warm yellowish / amber color for formulas, identical to GPT / Gemini math highlighting
-    const formulaColor = mode === 'dark' ? '#FBBF24' : '#D97706';
-    const linkColor = mode === 'dark' ? '#58A6FF' : '#0969DA';
-    const citationBg = mode === 'dark' ? 'rgba(16, 163, 127, 0.22)' : 'rgba(16, 163, 127, 0.14)';
-    const citationBadgeStyle = React.useMemo(
-        () => [styles.citationBadge, { backgroundColor: citationBg, color: colors.primary }],
-        [citationBg, colors.primary]
+    const formulaColor = isDark ? '#FBBF24' : '#B45309';
+    const linkColor = isDark ? '#58A6FF' : '#0969DA';
+    const citationBg = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(17, 24, 39, 0.09)';
+    const inlineCodeBg = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.07)';
+    const highlightBg = isDark ? 'rgba(250, 204, 21, 0.22)' : 'rgba(250, 204, 21, 0.34)';
+    const kbdBg = isDark ? '#272932' : '#E5E7EB';
+
+    const citationBadgeStyle = useMemo(
+        () => [styles.citationBadge, { backgroundColor: citationBg, color: colors.text }],
+        [citationBg, colors.text],
+    );
+    const inlineCodeStyle = useMemo(
+        () => [styles.inlineCode, { backgroundColor: inlineCodeBg, color: colors.text }],
+        [inlineCodeBg, colors.text],
+    );
+    const kbdStyle = useMemo(
+        () => [styles.kbdChip, { backgroundColor: kbdBg, color: colors.text }],
+        [kbdBg, colors.text],
+    );
+    const highlightStyle = useMemo(
+        () => [styles.highlightText, { backgroundColor: highlightBg, color: colors.text }],
+        [highlightBg, colors.text],
     );
 
     const handleOpenUrl = useCallback((rawUrl: string) => {
         let url = rawUrl.trim();
-        // Ensure scheme is present so Android can resolve browser activity
         if (!/^https?:\/\//i.test(url) && !/^(mailto|tel):/i.test(url)) {
             url = `https://${url}`;
         }
@@ -48,8 +54,16 @@ export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) 
         });
     }, []);
 
+    const normalizedText = useMemo(
+        () => text.replace(/<br\s*\/?>/gi, '\n'),
+        [text],
+    );
+
     const renderCitationAwareSegment = (segment: string, keyPrefix: string | number) => {
-        const cleanSegment = segment.replace(/\\rightarrow/g, '→').replace(/\\leftarrow/g, '←');
+        const cleanSegment = segment
+            .replace(/\\\$/g, '$')
+            .replace(/\\rightarrow/g, '→')
+            .replace(/\\leftarrow/g, '←');
         if (!sources?.length) {
             return <Text key={keyPrefix}>{cleanSegment}</Text>;
         }
@@ -64,8 +78,8 @@ export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) 
                     if (!groupMatch) {
                         return <Text key={`${keyPrefix}-${subIdx}`}>{subPart}</Text>;
                     }
-                    const nums = groupMatch[1].split(',').map(n => parseInt(n.trim(), 10));
-                    if (nums.some(n => !Number.isInteger(n) || n < 1 || n > sources.length)) {
+                    const nums = groupMatch[1].split(',').map((n) => parseInt(n.trim(), 10));
+                    if (nums.some((n) => !Number.isInteger(n) || n < 1 || n > sources.length)) {
                         return <Text key={`${keyPrefix}-${subIdx}`}>{subPart}</Text>;
                     }
                     return (
@@ -91,77 +105,143 @@ export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) 
         );
     };
 
-    // Order matters: markdown links first (before $/* inside titles), then inline formatting and bare URLs
-    const parts = text.split(/(\[[^\]\n]+\]\((?:[^()\s]+|\([^()\s]*\))+\)|~~.*?~~|\*\*.*?\*\*|\*[^\*]+\*|`.*?`|\$[\s\S]*?\$|https?:\/\/\S+|www\.\S+)/g);
+    const parts = normalizedText.split(INLINE_TOKEN_REGEX);
 
     return (
         <>
             {parts.map((part, index) => {
-                // Strikethrough ~~text~~
-                if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
+                if (!part) return null;
+
+                // Inline image fallback ![alt](url)
+                const imgMatch = part.match(/^!\[([^\]\n]*)\]\((.+)\)$/);
+                if (imgMatch) {
+                    const imgLabel = imgMatch[1]?.trim() ? `[Image: ${imgMatch[1].trim()}]` : '[Image]';
                     return (
-                        <Text key={index} style={{ textDecorationLine: 'line-through' }}>
+                        <Text
+                            key={index}
+                            onPress={() => (onPressImage ? onPressImage(imgMatch[2]) : handleOpenUrl(imgMatch[2]))}
+                            suppressHighlighting={false}
+                            style={[styles.link, { color: linkColor }]}>
+                            {imgLabel}
+                        </Text>
+                    );
+                }
+
+                // Keyboard keycap <kbd>Key</kbd>
+                const kbdMatch = part.match(/^<kbd>([^<\n]+)<\/kbd>$/i);
+                if (kbdMatch) {
+                    return (
+                        <Text key={index} style={kbdStyle}>
+                            {`\u200A${kbdMatch[1].trim()}\u200A`}
+                        </Text>
+                    );
+                }
+
+                // Highlight ==text==
+                if (part.startsWith('==') && part.endsWith('==') && part.length > 4) {
+                    return (
+                        <Text key={index} style={highlightStyle}>
                             {part.slice(2, -2)}
                         </Text>
                     );
                 }
-                // Bold **text** (handles nested math like **$O(\log N)$**)
-                if (part.startsWith('**') && part.endsWith('**')) {
+
+                // Strikethrough ~~text~~
+                if (part.startsWith('~~') && part.endsWith('~~') && part.length > 4) {
+                    return (
+                        <Text key={index} style={styles.strikethrough}>
+                            {part.slice(2, -2)}
+                        </Text>
+                    );
+                }
+
+                // Bold **text** or __text__ (handles nested math)
+                if (
+                    ((part.startsWith('**') && part.endsWith('**')) ||
+                        (part.startsWith('__') && part.endsWith('__'))) &&
+                    part.length > 4
+                ) {
                     const inner = part.slice(2, -2);
-                    if (inner.startsWith('$') && inner.endsWith('$') && inner.length > 2) {
+                    if (
+                        inner.startsWith('$') &&
+                        inner.endsWith('$') &&
+                        inner.length > 2 &&
+                        isValidInlineDollarMath(inner.slice(1, -1))
+                    ) {
                         const mathContent = formatMathText(inner.slice(1, -1));
                         return (
                             <Text
                                 key={index}
-                                style={[styles.formula, { color: formulaColor, fontWeight: 'bold' }]}>
+                                style={[styles.formula, styles.bold, { color: formulaColor }]}>
                                 {mathContent}
                             </Text>
                         );
                     }
                     return (
-                        <Text key={index} style={{ fontWeight: 'bold' }}>
+                        <Text key={index} style={styles.bold}>
                             {renderCitationAwareSegment(inner, `b-${index}`)}
                         </Text>
                     );
                 }
-                // Italic *text* (handles nested math like *$O(N)$*)
-                if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+
+                // Italic *text* or _text_ (handles nested math)
+                if (
+                    ((part.startsWith('*') && part.endsWith('*') && !part.startsWith('**')) ||
+                        (part.startsWith('_') && part.endsWith('_') && !part.startsWith('__'))) &&
+                    part.length > 2
+                ) {
                     const inner = part.slice(1, -1);
-                    if (inner.startsWith('$') && inner.endsWith('$') && inner.length > 2) {
+                    if (
+                        inner.startsWith('$') &&
+                        inner.endsWith('$') &&
+                        inner.length > 2 &&
+                        isValidInlineDollarMath(inner.slice(1, -1))
+                    ) {
                         const mathContent = formatMathText(inner.slice(1, -1));
                         return (
-                            <Text
-                                key={index}
-                                style={[styles.formula, { color: formulaColor }]}>
+                            <Text key={index} style={[styles.formula, { color: formulaColor }]}>
                                 {mathContent}
                             </Text>
                         );
                     }
                     return (
-                        <Text key={index} style={{ fontStyle: 'italic' }}>
+                        <Text key={index} style={styles.italic}>
                             {renderCitationAwareSegment(inner, `i-${index}`)}
                         </Text>
                     );
                 }
+
                 // Inline code `text`
-                if (part.startsWith('`') && part.endsWith('`')) {
+                if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
                     return (
-                        <Text key={index} style={[styles.inlineCode, { backgroundColor: colors.border, color: colors.text }]}>
+                        <Text key={index} style={inlineCodeStyle}>
                             {part.slice(1, -1)}
                         </Text>
                     );
                 }
-                // Inline math / formula $text$
-                if (part.startsWith('$') && part.endsWith('$')) {
-                    const mathContent = formatMathText(part.slice(1, -1));
+
+                // Inline math \(...\)
+                if (part.startsWith('\\(') && part.endsWith('\\)') && part.length > 4) {
                     return (
-                        <Text
-                            key={index}
-                            style={[styles.formula, { color: formulaColor }]}>
-                            {mathContent}
+                        <Text key={index} style={[styles.formula, { color: formulaColor }]}>
+                            {formatMathText(part.slice(2, -2).trim())}
                         </Text>
                     );
                 }
+
+                // Inline math $text$ (with currency guard)
+                if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
+                    const inner = part.slice(1, -1);
+                    if (isValidInlineDollarMath(inner)) {
+                        return (
+                            <Text key={index} style={[styles.formula, { color: formulaColor }]}>
+                                {formatMathText(inner)}
+                            </Text>
+                        );
+                    }
+                    return <Text key={index}>{part}</Text>;
+                }
+
                 // Markdown link [text](url)
                 const linkMatch = part.match(/^\[([^\]\n]+)\]\((.+)\)$/);
                 if (linkMatch) {
@@ -175,6 +255,7 @@ export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) 
                         </Text>
                     );
                 }
+
                 // Bare URL https://... or www....
                 if (/^(https?:\/\/|www\.)\S+$/i.test(part)) {
                     let url = part;
@@ -199,18 +280,37 @@ export const InlineText = ({ text, sources, onPressCitation }: InlineTextProps) 
                     );
                 }
 
-                // Clean up loose escaped latex and format inline numeric citations in normal text
                 return renderCitationAwareSegment(part, index);
             })}
         </>
     );
-};
+});
 
 const styles = StyleSheet.create({
+    bold: {
+        fontWeight: '700',
+    },
+    italic: {
+        fontStyle: 'italic',
+    },
+    strikethrough: {
+        textDecorationLine: 'line-through',
+    },
     inlineCode: {
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
         fontSize: 13,
-        paddingHorizontal: 4,
+        paddingHorizontal: 5,
+        borderRadius: 5,
+        overflow: 'hidden',
+    },
+    kbdChip: {
+        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+        fontSize: 12,
+        fontWeight: '600',
+        borderRadius: 5,
+        overflow: 'hidden',
+    },
+    highlightText: {
         borderRadius: 4,
         overflow: 'hidden',
     },
@@ -227,7 +327,7 @@ const styles = StyleSheet.create({
     citationBadge: {
         fontSize: 11,
         fontWeight: '700',
-        borderRadius: 4,
+        borderRadius: 5,
         overflow: 'hidden',
     },
 });

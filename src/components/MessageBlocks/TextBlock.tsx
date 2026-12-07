@@ -1,94 +1,167 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
 import { useTheme } from '../../theme/ThemeProvider';
 import { InlineText } from './InlineText';
 
-interface TextBlockProps {
+export interface TextBlockProps {
     content: string;
     sources?: EvidenceSource[];
     onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
+    onPressImage?: (uri: string) => void;
+    textColor?: string;
+    italic?: boolean;
 }
 
-const TextBlock: React.FC<TextBlockProps> = ({ content, sources, onPressCitation }) => {
-    const { colors } = useTheme();
+type ParsedTextSegment =
+    | { type: 'heading'; level: number; text: string }
+    | { type: 'paragraph'; text: string };
 
-    // Render a single line as nested <Text>
-    const renderLine = (line: string, idx: number, totalLines: number): React.ReactNode => {
-        const isLast = idx === totalLines - 1;
-        const lineBreak = isLast ? '' : '\n';
+const parseEditorialSegments = (raw: string): ParsedTextSegment[] => {
+    const lines = raw.split('\n');
+    const segments: ParsedTextSegment[] = [];
+    let paragraphLines: string[] = [];
 
-        if (line.trim() === '') {
-            return (
-                <Text key={`empty-${idx}`} style={[styles.text, { color: colors.text }]}>
-                    {'\n'}
-                </Text>
-            );
+    const flushParagraph = () => {
+        if (paragraphLines.length === 0) return;
+        const joined = paragraphLines.join('\n').trim();
+        if (joined.length > 0) {
+            segments.push({ type: 'paragraph', text: joined });
         }
-
-        // Headings
-        const headingMatch = line.match(/^(#{1,6})\s+(.*)/);
-        if (headingMatch) {
-            const level = headingMatch[1].length;
-            let fontSize = 20;
-            if (level === 1) fontSize = 24;
-            if (level === 2) fontSize = 22;
-            if (level === 3) fontSize = 18;
-            if (level >= 4) fontSize = 16;
-
-            return (
-                <Text key={`h-${idx}`} style={[styles.text, { fontSize, fontWeight: 'bold', letterSpacing: 0.2, color: colors.text }]}>
-                    <InlineText text={headingMatch[2]} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
-                </Text>
-            );
-        }
-
-        // Bullets (* or -)
-        const bulletMatch = line.match(/^(\s*)([\*\-])\s+(.*)/);
-        if (bulletMatch) {
-            const indent = '  '.repeat(Math.floor(bulletMatch[1].length / 2));
-            return (
-                <Text key={`b-${idx}`} style={[styles.text, { color: colors.text }]}>
-                    {indent}{'•  '}<InlineText text={bulletMatch[3]} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
-                </Text>
-            );
-        }
-
-        // Numbered list
-        const numMatch = line.match(/^(\s*)(\d+\.)\s+(.*)/);
-        if (numMatch) {
-            const indent = '  '.repeat(Math.floor(numMatch[1].length / 2));
-            return (
-                <Text key={`n-${idx}`} style={[styles.text, { color: colors.text }]}>
-                    {indent}{numMatch[2]}{'  '}<InlineText text={numMatch[3]} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
-                </Text>
-            );
-        }
-
-        // Normal text
-        return (
-            <Text key={`t-${idx}`} style={[styles.text, { color: colors.text }]}>
-                <InlineText text={line} sources={sources} onPressCitation={onPressCitation} />{lineBreak}
-            </Text>
-        );
+        paragraphLines = [];
     };
 
-    const lines = content.split('\n');
+    for (const line of lines) {
+        if (line.trim() === '') {
+            flushParagraph();
+            continue;
+        }
+        const headingMatch = line.match(/^(#{1,6})\s+(.*)/);
+        if (headingMatch) {
+            flushParagraph();
+            segments.push({
+                type: 'heading',
+                level: headingMatch[1].length,
+                text: headingMatch[2].trim(),
+            });
+            continue;
+        }
+        paragraphLines.push(line);
+    }
+
+    flushParagraph();
+    return segments;
+};
+
+const getHeadingStyle = (level: number) => {
+    if (level === 1) return styles.h1;
+    if (level === 2) return styles.h2;
+    if (level === 3) return styles.h3;
+    return styles.h4;
+};
+
+const TextBlock: React.FC<TextBlockProps> = memo(({
+    content,
+    sources,
+    onPressCitation,
+    onPressImage,
+    textColor,
+    italic = false,
+}) => {
+    const { colors } = useTheme();
+    const resolvedColor = textColor ?? colors.text;
+
+    const segments = useMemo(() => parseEditorialSegments(content), [content]);
+
+    if (segments.length === 0) {
+        return null;
+    }
 
     return (
         <View style={styles.container}>
-            {lines.map((line, idx) => renderLine(line, idx, lines.length))}
+            {segments.map((seg, idx) => {
+                if (seg.type === 'heading') {
+                    return (
+                        <Text
+                            key={`h-${idx}`}
+                            selectable
+                            style={[
+                                getHeadingStyle(seg.level),
+                                idx === 0 ? styles.firstHeading : null,
+                                { color: resolvedColor },
+                            ]}>
+                            <InlineText
+                                text={seg.text}
+                                sources={sources}
+                                onPressCitation={onPressCitation}
+                                onPressImage={onPressImage}
+                            />
+                        </Text>
+                    );
+                }
+
+                return (
+                    <Text
+                        key={`p-${idx}`}
+                        selectable
+                        style={[
+                            styles.paragraph,
+                            italic ? styles.italic : null,
+                            { color: resolvedColor },
+                        ]}>
+                        <InlineText
+                            text={seg.text}
+                            sources={sources}
+                            onPressCitation={onPressCitation}
+                            onPressImage={onPressImage}
+                        />
+                    </Text>
+                );
+            })}
         </View>
     );
-};
+});
 
 const styles = StyleSheet.create({
     container: {
         flexDirection: 'column',
+        gap: 8,
     },
-    text: {
-        fontSize: 15,
+    firstHeading: {
+        marginTop: 0,
+    },
+    h1: {
+        fontSize: 22,
+        lineHeight: 28,
+        fontWeight: '700',
+        letterSpacing: -0.2,
+        marginTop: 6,
+    },
+    h2: {
+        fontSize: 19,
+        lineHeight: 25,
+        fontWeight: '700',
+        letterSpacing: -0.1,
+        marginTop: 5,
+    },
+    h3: {
+        fontSize: 17,
+        lineHeight: 23,
+        fontWeight: '700',
+        marginTop: 3,
+    },
+    h4: {
+        fontSize: 15.5,
         lineHeight: 22,
+        fontWeight: '700',
+        marginTop: 2,
+    },
+    paragraph: {
+        fontSize: 15.5,
+        lineHeight: 23,
+    },
+    italic: {
+        fontStyle: 'italic',
     },
 });
 

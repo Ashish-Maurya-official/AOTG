@@ -1,15 +1,14 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform } from 'react-native';
-import Clipboard from '@react-native-clipboard/clipboard';
-import { useTheme } from '../../theme/ThemeProvider';
+import React, { memo, useCallback, useMemo, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import BlockHeader from './BlockHeader';
+import { useCopiedState } from './useCopiedState';
 
 interface CodeBlockProps {
     content: string;
     language?: string;
+    title?: string;
 }
 
-// Only abbreviations and names that need special formatting (symbols, casing, etc.)
-// Any language NOT in this map is auto-capitalized from its raw identifier.
 const LANGUAGE_LABELS: Record<string, string> = {
     js: 'JavaScript',
     javascript: 'JavaScript',
@@ -38,82 +37,98 @@ const LANGUAGE_LABELS: Record<string, string> = {
     text: 'Plain Text',
 };
 
-// Auto-capitalize: "kotlin" → "Kotlin", "dockerfile" → "Dockerfile"
+const ACRONYM_LANGS = new Set([
+    'sql', 'css', 'html', 'xml', 'jsx', 'tsx', 'php', 'ini', 'toml',
+    'yaml', 'json', 'scss', 'less', 'sass', 'wasm', 'cuda', 'glsl',
+    'hlsl', 'csv', 'svg', 'asm', 'nasm', 'vhdl',
+]);
+
 const getLanguageLabel = (lang: string): string => {
     if (!lang) return 'Code';
     const mapped = LANGUAGE_LABELS[lang];
     if (mapped) return mapped;
-    // Uppercase languages (acronyms): 2-4 letter all-alpha → uppercase (e.g. sql→SQL, css→CSS, html→HTML, xml→XML, jsx→JSX, tsx→TSX, php→PHP, ini→INI)
-    if (/^[a-z]{1,4}$/.test(lang) && ['sql', 'css', 'html', 'xml', 'jsx', 'tsx', 'php', 'ini', 'toml', 'yaml', 'json', 'scss', 'less', 'sass', 'wasm', 'cuda', 'glsl', 'hlsl', 'csv', 'svg', 'asm', 'nasm', 'vhdl'].includes(lang)) {
+    if (ACRONYM_LANGS.has(lang)) {
         return lang.toUpperCase();
     }
-    // Default: capitalize first letter
     return lang.charAt(0).toUpperCase() + lang.slice(1);
 };
 
-const CodeBlock: React.FC<CodeBlockProps> = ({ content, language }) => {
-    const { colors } = useTheme();
-    const [copied, setCopied] = useState(false);
+const WRAP_TOGGLE_OPTIONS = [
+    { key: 'scroll', label: 'Scroll' },
+    { key: 'wrap', label: 'Wrap' },
+];
 
-    const handleCopy = () => {
-        Clipboard.setString(content);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-    };
+const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) => {
+    const { copied, copy } = useCopiedState();
+    const [viewMode, setViewMode] = useState<'scroll' | 'wrap'>('scroll');
 
-    const displayLabel = getLanguageLabel(language || '');
+    const handleCopy = useCallback(() => {
+        copy(content);
+    }, [content, copy]);
+
+    const handleSelectToggle = useCallback((key: string) => {
+        setViewMode(key === 'wrap' ? 'wrap' : 'scroll');
+    }, []);
+
+    const headerLabel = useMemo(() => {
+        const langLabel = getLanguageLabel(language || '');
+        const lineCount = content ? content.split('\n').length : 0;
+        const base = title ? `${langLabel} · ${title}` : langLabel;
+        return lineCount > 0 ? `${base} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}` : base;
+    }, [content, language, title]);
 
     return (
-        <View style={[styles.container, { backgroundColor: '#1E1E1E', borderColor: colors.border }]}>
-            <View style={[styles.header, { backgroundColor: '#2D2D2D' }]}>
-                <Text style={styles.languageText}>{displayLabel}</Text>
-                <Pressable onPress={handleCopy} hitSlop={10} style={styles.copyBtn}>
-                    <Text style={styles.copyText}>{copied ? 'Copied!' : 'Copy'}</Text>
-                </Pressable>
-            </View>
-            <View style={styles.contentContainer}>
-                <Text selectable style={styles.codeText}>{content}</Text>
-            </View>
+        <View style={styles.container}>
+            <BlockHeader
+                label={headerLabel}
+                surface="dark"
+                copied={copied}
+                onCopy={handleCopy}
+                toggleOptions={WRAP_TOGGLE_OPTIONS}
+                selectedToggle={viewMode}
+                onSelectToggle={handleSelectToggle}
+            />
+            {viewMode === 'scroll' ? (
+                <ScrollView
+                    horizontal
+                    nestedScrollEnabled
+                    showsHorizontalScrollIndicator={true}
+                    contentContainerStyle={styles.scrollContent}>
+                    <Text selectable style={styles.codeText}>
+                        {content}
+                    </Text>
+                </ScrollView>
+            ) : (
+                <View style={styles.wrapContent}>
+                    <Text selectable style={styles.codeText}>
+                        {content}
+                    </Text>
+                </View>
+            )}
         </View>
     );
-};
+});
 
 const styles = StyleSheet.create({
     container: {
         marginVertical: 8,
-        borderRadius: 8,
+        borderRadius: 20,
         borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.10)',
+        backgroundColor: '#14161D',
         overflow: 'hidden',
     },
-    header: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 8,
+    scrollContent: {
+        padding: 14,
+        minWidth: '100%',
     },
-    languageText: {
-        color: '#A0A0A0',
-        fontSize: 12,
-        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    },
-    copyBtn: {
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-        backgroundColor: '#404040',
-        borderRadius: 4,
-    },
-    copyText: {
-        color: '#E0E0E0',
-        fontSize: 10,
-        fontWeight: 'bold',
-    },
-    contentContainer: {
-        padding: 12,
+    wrapContent: {
+        padding: 14,
     },
     codeText: {
-        color: '#D4D4D4',
+        color: '#E5E7EB',
         fontSize: 13,
+        lineHeight: 20,
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     },
 });

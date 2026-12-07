@@ -23,7 +23,7 @@ const MAX_TOTAL_HISTORY_CHARS = 700;
 
 export function stripThinkingTags(text: string): string {
   return text
-    .replace(/<think>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '')
     .replace(/<\|channel>thought[\s\S]*?(?:<channel\|>|$)/gi, '');
 }
 

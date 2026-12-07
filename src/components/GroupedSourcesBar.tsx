@@ -11,6 +11,7 @@ const isTablet = Dimensions.get('window').width >= 768;
 
 export interface GroupedSourcesBarProps {
   sources: EvidenceSource[];
+  variant?: 'default' | 'inline';
   highlightedCitationIndex?: number | null;
   sheetVisible?: boolean;
   onOpenSheet?: (citationIndex?: number) => void;
@@ -20,20 +21,26 @@ export interface GroupedSourcesBarProps {
 
 const GroupedSourcesBar = memo(({
   sources,
+  variant = 'default',
   highlightedCitationIndex,
   sheetVisible,
   onOpenSheet,
   onCloseSheet,
   onBeforeOpenUrl,
 }: GroupedSourcesBarProps) => {
-  const { colors } = useTheme();
+  const { colors, mode } = useTheme();
+  const isDark = mode === 'dark';
+  const isInline = variant === 'inline';
   const [internalVisible, setInternalVisible] = useState(false);
 
   const isControlled = typeof sheetVisible === 'boolean';
   const modalVisible = isControlled ? !!sheetVisible : internalVisible;
 
   const domainGroups = useMemo(() => groupSourcesByDomain(sources), [sources]);
-  const previewGroups = useMemo(() => domainGroups.slice(0, 4), [domainGroups]);
+  const previewGroups = useMemo(
+    () => domainGroups.slice(0, isInline ? 3 : 4),
+    [domainGroups, isInline]
+  );
 
   const handlePress = useCallback(() => {
     if (onOpenSheet) {
@@ -72,13 +79,26 @@ const GroupedSourcesBar = memo(({
   }, [domainGroups.length, sources.length]);
 
   const containerStyle = useMemo(
-    () => [
-      styles.bar,
-      isTablet ? styles.barTablet : null,
-      { backgroundColor: colors.card, borderColor: colors.border },
-    ],
-    [colors.border, colors.card]
+    () =>
+      isInline
+        ? [
+            styles.inlineBar,
+            {
+              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(17, 24, 39, 0.04)',
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.09)',
+            },
+          ]
+        : [
+            styles.bar,
+            isTablet ? styles.barTablet : null,
+            {
+              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(17, 24, 39, 0.10)',
+            },
+          ],
+    [isDark, isInline]
   );
+  const inlineLabelStyle = useMemo(() => [styles.inlineText, { color: colors.text }], [colors.text]);
   const countStyle = useMemo(() => [styles.countText, { color: colors.text }], [colors.text]);
   const domainPreviewStyle = useMemo(
     () => [styles.domainPreviewText, { color: colors.secondaryText }],
@@ -100,21 +120,29 @@ const GroupedSourcesBar = memo(({
               key={group.host}
               url={group.items[0]?.source.url || `https://${group.host}`}
               iconUrl={group.iconUrl}
-              size={20}
-              borderColor={colors.card}
+              size={isInline ? 19 : 20}
+              borderColor={isInline ? colors.background : colors.card}
               containerStyle={index > 0 ? styles.stackedIconOverlap : undefined}
             />
           ))}
         </View>
-        <View style={styles.textCol}>
-          <Text style={countStyle} numberOfLines={1}>
-            {countLabel}
+        {isInline ? (
+          <Text style={inlineLabelStyle} numberOfLines={1}>
+            Sources
           </Text>
-          <Text style={domainPreviewStyle} numberOfLines={1}>
-            {summaryText}
-          </Text>
-        </View>
-        <ExternalLinkIcon color={colors.secondaryText} size={14} />
+        ) : (
+          <>
+            <View style={styles.textCol}>
+              <Text style={countStyle} numberOfLines={1}>
+                {countLabel}
+              </Text>
+              <Text style={domainPreviewStyle} numberOfLines={1}>
+                {summaryText}
+              </Text>
+            </View>
+            <ExternalLinkIcon color={colors.secondaryText} size={14} />
+          </>
+        )}
       </Pressable>
 
       <SourcesSheetModal
@@ -134,10 +162,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     marginTop: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
     borderWidth: 1,
+  },
+  inlineBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    height: 32,
+    paddingHorizontal: 11,
+    borderRadius: 16,
+    borderWidth: 1,
+  },
+  inlineText: {
+    fontSize: 12.5,
+    fontWeight: '600',
   },
   barTablet: {
     alignSelf: 'flex-start',

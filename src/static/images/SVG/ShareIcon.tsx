@@ -1,7 +1,8 @@
 import React from 'react';
 import { Animated } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
+import Svg, { Circle, Path } from 'react-native-svg';
 
+const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 
 const ShareIcon = ({ size = 24, color = '#000' }: { size?: number; color?: any }) => {
@@ -12,22 +13,42 @@ const ShareIcon = ({ size = 24, color = '#000' }: { size?: number; color?: any }
             viewBox="0 0 24 24"
             fill="none"
         >
-            <AnimatedPath
-                d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"
+            <AnimatedCircle
+                cx={18}
+                cy={5}
+                r={3}
+                stroke={color}
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+            <AnimatedCircle
+                cx={6}
+                cy={12}
+                r={3}
+                stroke={color}
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+            />
+            <AnimatedCircle
+                cx={18}
+                cy={19}
+                r={3}
                 stroke={color}
                 strokeWidth={2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
             />
             <AnimatedPath
-                d="m16 6-4-4-4 4"
+                d="M8.59 13.51 15.42 17.49"
                 stroke={color}
                 strokeWidth={2}
                 strokeLinecap="round"
                 strokeLinejoin="round"
             />
             <AnimatedPath
-                d="M12 2v13"
+                d="M15.41 6.51 8.59 10.49"
                 stroke={color}
                 strokeWidth={2}
                 strokeLinecap="round"
