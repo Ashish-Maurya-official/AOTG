@@ -1,59 +1,69 @@
-import React, { useEffect, useRef, useMemo, useCallback, useState, memo } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {
-    View,
-    Text,
-    Animated,
-    Dimensions,
-    ScrollView,
-    Modal,
-    StyleSheet,
-    Pressable,
-    Easing,
-    Platform,
+    Alert,
+    BackHandler,
+    FlatList,
+    Image,
     NativeModules,
     PanResponder,
-    Alert,
-    Image,
+    Platform,
+    Pressable,
+    StyleSheet,
+    Text,
+    View,
+    useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useSelector, useDispatch } from 'react-redux';
+import { useDispatch, useSelector } from 'react-redux';
 import LinearGradient from 'react-native-linear-gradient';
-import Svg, { Path, Circle, Rect, G } from 'react-native-svg';
+import Reanimated, {
+    Easing,
+    cancelAnimation,
+    useAnimatedStyle,
+    useSharedValue,
+    withRepeat,
+    withSequence,
+    withSpring,
+    withTiming,
+} from 'react-native-reanimated';
+import Svg, { Circle, G, Path, Rect } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeProvider';
 import { toggleTheme } from '../store/slices/themeSlice';
 import { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
 import LLMService from '../services/llmService';
-import { PlusIcon, AgentIcon, CloseIcon } from './SharedIcons';
-import { ChatSession, loadSessions, deleteSession } from '../services/chatStorageService';
+import { AgentIcon, CloseIcon, PlusIcon } from './SharedIcons';
+import { ChatSession, deleteSession, loadSessions } from '../services/chatStorageService';
 import NativeMemory from '../native/turbo_modules/Memory/NativeMemory';
-
-// ── Tablet & Responsive Dimension Setup ─────────────────────────────
-const { width } = Dimensions.get('window');
-const isTablet = width >= 768;
-const DRAWER_WIDTH = isTablet ? 380 : Math.min(width * 0.82, 360);
+import OneUiFluidProgressBar from './OneUiFluidProgressBar';
 
 // ── Static Device Information ───────────────────────────────────────
 const getDeviceName = (): string => {
     const brand = (Platform.constants as any)?.Brand || (Platform.OS === 'ios' ? 'Apple' : '');
-    const model = (Platform.constants as any)?.Model || (Platform.OS === 'ios' ? 'iPhone' : 'Android Device');
-    const formattedBrand = brand ? `${brand.charAt(0).toUpperCase()}${brand.slice(1).toLowerCase()} ` : '';
+    const model =
+        (Platform.constants as any)?.Model ||
+        (Platform.OS === 'ios' ? 'iPhone' : 'Android Device');
+    const formattedBrand = brand
+        ? `${brand.charAt(0).toUpperCase()}${brand.slice(1).toLowerCase()} `
+        : '';
     return `${formattedBrand}${model}`;
 };
 
 const getDeviceSubtitle = (): string => {
     if (Platform.OS === 'android') {
         const release = (Platform.constants as any)?.Release || Platform.Version;
-        return `Android ${release} • Zero-Cloud`;
+        return `Android ${release} · Zero-Cloud`;
     }
-    return `iOS ${Platform.Version} • Zero-Cloud`;
+    return `iOS ${Platform.Version} · Zero-Cloud`;
 };
 
 const REAL_DEVICE_NAME = getDeviceName();
 const REAL_DEVICE_SUBTITLE = getDeviceSubtitle();
+const GLASS_SHEEN_START = { x: 0.5, y: 0 };
+const GLASS_SHEEN_END = { x: 0.5, y: 1 };
 
-// ── Vector Icons (Memoized) ──────────────────────────────────────────
+// ── Monochrome Vector Icons (Memoized) ──────────────────────────────
 
 const ShieldCheckIcon = memo(({ color, size = 13 }: { color: string; size?: number }) => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -78,13 +88,24 @@ const MemoryChipIcon = memo(({ color, size = 18 }: { color: string; size?: numbe
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
         <Rect x={4} y={4} width={16} height={16} rx={2} stroke={color} strokeWidth={2} />
         <Rect x={8} y={8} width={8} height={8} rx={1} stroke={color} strokeWidth={1.5} />
-        <Path d="M1 9h3M1 15h3M20 9h3M20 15h3M9 1v3M15 1v3M9 20v3M15 20v3" stroke={color} strokeWidth={2} strokeLinecap="round" />
+        <Path
+            d="M1 9h3M1 15h3M20 9h3M20 15h3M9 1v3M15 1v3M9 20v3M15 20v3"
+            stroke={color}
+            strokeWidth={2}
+            strokeLinecap="round"
+        />
     </Svg>
 ));
 
 const AnalyticsIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Path d="M18 20V10M12 20V4M6 20v-6" stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
+        <Path
+            d="M18 20V10M12 20V4M6 20v-6"
+            stroke={color}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        />
     </Svg>
 ));
 
@@ -95,24 +116,26 @@ const DevicePhoneIcon = memo(({ color, size = 15 }: { color: string; size?: numb
     </Svg>
 ));
 
-const ThemeSunMoonIcon = memo(({ color, isDark, size = 18 }: { color: string; isDark: boolean; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        {isDark ? (
-            <Path
-                d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
-                stroke={color}
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-            />
-        ) : (
-            <G stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
-                <Circle cx={12} cy={12} r={5} />
-                <Path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
-            </G>
-        )}
-    </Svg>
-));
+const ThemeSunMoonIcon = memo(
+    ({ color, isDark, size = 18 }: { color: string; isDark: boolean; size?: number }) => (
+        <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+            {isDark ? (
+                <Path
+                    d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"
+                    stroke={color}
+                    strokeWidth={2}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                />
+            ) : (
+                <G stroke={color} strokeWidth={2} strokeLinecap="round" strokeLinejoin="round">
+                    <Circle cx={12} cy={12} r={5} />
+                    <Path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
+                </G>
+            )}
+        </Svg>
+    ),
+);
 
 const ChatBubbleIcon = memo(({ color, size = 16 }: { color: string; size?: number }) => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -139,7 +162,7 @@ const SettingsGearIcon = memo(({ color, size = 18 }: { color: string; size?: num
     </Svg>
 ));
 
-// ── Types & Chat History Session Item ──────────────────────────────────
+// ── Types ───────────────────────────────────────────────────────────
 
 interface ChatItemData {
     id: string;
@@ -147,6 +170,10 @@ interface ChatItemData {
     time: string;
     isActive?: boolean;
 }
+
+type DrawerHistoryEntry =
+    | { kind: 'header'; id: string; title: string; badge: string }
+    | { kind: 'chat'; id: string; chat: ChatItemData };
 
 export interface DrawerMenuProps {
     isVisible: boolean;
@@ -160,8 +187,6 @@ export interface DrawerMenuProps {
     onDeleteSession?: (sessionId: string) => void;
 }
 
-// ── Real Hardware & Memory Telemetry State ──────────────────────────
-
 interface RealMemoryTelemetry {
     totalGB: number;
     usedGB: number;
@@ -173,80 +198,404 @@ interface RealMemoryTelemetry {
     maxTokens: number;
 }
 
-// ── Memoized Chat Item Row ───────────────────────────────────────────
+interface DrawerThemeStyles {
+    backdropBg: object;
+    drawerSurface: object;
+    subSurface: object;
+    pillSubtle: object;
+    pillSolid: object;
+    pillSolidText: object;
+    primaryText: object;
+    secondaryText: object;
+    chatActiveRow: object;
+    accentBar: object;
+    dotActive: object;
+    dotStandby: object;
+    footerDivider: object;
+}
+
+// ── Isolated UI-Thread Breathing Pulse Indicator ────────────────────
+
+const NeuralPulseDot = memo(
+    ({ active, dotStyle }: { active: boolean; dotStyle: object }) => {
+        const pulseSV = useSharedValue(0.45);
+
+        useEffect(() => {
+            if (!active) {
+                cancelAnimation(pulseSV);
+                pulseSV.value = 0.45;
+                return;
+            }
+            pulseSV.value = withRepeat(
+                withSequence(
+                    withTiming(1, { duration: 1000, easing: Easing.inOut(Easing.ease) }),
+                    withTiming(0.35, { duration: 1000, easing: Easing.inOut(Easing.ease) }),
+                ),
+                -1,
+                false,
+            );
+            return () => {
+                cancelAnimation(pulseSV);
+            };
+        }, [active, pulseSV]);
+
+        const pulseAnimStyle = useAnimatedStyle(
+            () => ({ opacity: pulseSV.value }),
+            [],
+        );
+
+        return <Reanimated.View style={[styles.neuralPulseDot, dotStyle, pulseAnimStyle]} />;
+    },
+);
+
+// ── Isolated Telemetry & Device Footer (Prevents 2s Parent Re-Renders) ───
+
+interface DrawerTelemetryFooterProps {
+    isPollActive: boolean;
+    isDark: boolean;
+    primaryInk: string;
+    mutedInk: string;
+    activeDisplayModelName: string;
+    activeDisplayModelSize?: string;
+    isModelActiveInMemory: boolean;
+    realHardwareLabel: string;
+    themeStyles: DrawerThemeStyles;
+    onToggleTheme: () => void;
+    onOpenSettings: () => void;
+}
+
+const DrawerTelemetryFooter = memo(
+    ({
+        isPollActive,
+        isDark,
+        primaryInk,
+        mutedInk,
+        activeDisplayModelName,
+        activeDisplayModelSize,
+        isModelActiveInMemory,
+        realHardwareLabel,
+        themeStyles,
+        onToggleTheme,
+        onOpenSettings,
+    }: DrawerTelemetryFooterProps) => {
+        const [telemetry, setTelemetry] = useState<RealMemoryTelemetry>({
+            totalGB: 8.0,
+            usedGB: 3.2,
+            availGB: 4.8,
+            usedPercentage: 40,
+            isLowMemory: false,
+            isFromNative: false,
+            tokenCount: 0,
+            maxTokens: 4096,
+        });
+
+        useEffect(() => {
+            if (!isPollActive) return;
+
+            let isCancelled = false;
+            let intervalId: ReturnType<typeof setInterval> | null = null;
+
+            const fetchRealTelemetry = async () => {
+                let totalMemBytes = 0;
+                let availMemBytes = 0;
+                let usedMemBytes = 0;
+                let isLowMem = false;
+                let fromNative = false;
+
+                try {
+                    const memInfo = NativeMemory?.getMemoryInfo
+                        ? await NativeMemory.getMemoryInfo()
+                        : await NativeModules.DeviceMemory?.getMemoryInfo?.();
+                    if (memInfo && memInfo.totalBytes > 0) {
+                        totalMemBytes = memInfo.totalBytes;
+                        availMemBytes = memInfo.availableBytes;
+                        usedMemBytes = memInfo.usedBytes;
+                        isLowMem = !!memInfo.isLowMemory;
+                        fromNative = true;
+                    }
+                } catch {
+                    // DeviceMemory not available
+                }
+
+                let tokenCount = 0;
+                let maxTokens = 4096;
+                try {
+                    const contextUsage = await LLMService.getContextUsage();
+                    if (contextUsage) {
+                        tokenCount = contextUsage.tokenCount || 0;
+                        maxTokens = contextUsage.maxTokens || 4096;
+                    }
+                } catch {
+                    // Engine not loaded
+                }
+
+                if (isCancelled) return;
+
+                if (fromNative && totalMemBytes > 0) {
+                    const totalGB = totalMemBytes / (1024 * 1024 * 1024);
+                    const availGB = availMemBytes / (1024 * 1024 * 1024);
+                    const usedGB = usedMemBytes / (1024 * 1024 * 1024);
+                    const usedPct = Math.min(100, Math.max(0, (usedMemBytes / totalMemBytes) * 100));
+
+                    setTelemetry({
+                        totalGB: Math.round(totalGB * 10) / 10,
+                        usedGB: Math.round(usedGB * 10) / 10,
+                        availGB: Math.round(availGB * 10) / 10,
+                        usedPercentage: Math.round(usedPct),
+                        isLowMemory: isLowMem,
+                        isFromNative: true,
+                        tokenCount,
+                        maxTokens,
+                    });
+                } else {
+                    const parsedModelSizeMatch = activeDisplayModelSize?.match(/([\d.]+)\s*GB/i);
+                    const modelSizeGB = parsedModelSizeMatch
+                        ? parseFloat(parsedModelSizeMatch[1])
+                        : 2.4;
+                    const baseOsGB = 1.8;
+                    const totalEstimatedGB = 8.0;
+                    const usedGB = isModelActiveInMemory ? baseOsGB + modelSizeGB : baseOsGB;
+                    const availGB = Math.max(0.5, totalEstimatedGB - usedGB);
+                    const usedPct = Math.min(100, (usedGB / totalEstimatedGB) * 100);
+
+                    setTelemetry({
+                        totalGB: totalEstimatedGB,
+                        usedGB: Math.round(usedGB * 10) / 10,
+                        availGB: Math.round(availGB * 10) / 10,
+                        usedPercentage: Math.round(usedPct),
+                        isLowMemory: false,
+                        isFromNative: false,
+                        tokenCount,
+                        maxTokens,
+                    });
+                }
+            };
+
+            fetchRealTelemetry();
+            intervalId = setInterval(fetchRealTelemetry, 2000);
+
+            return () => {
+                isCancelled = true;
+                if (intervalId) {
+                    clearInterval(intervalId);
+                }
+            };
+        }, [activeDisplayModelSize, isModelActiveInMemory, isPollActive]);
+
+        const getCircleBtnStyle = useCallback(
+            ({ pressed }: { pressed: boolean }) => [
+                styles.footerIconButton,
+                themeStyles.subSurface,
+                pressed ? styles.iconButtonPressed : null,
+            ],
+            [themeStyles.subSurface],
+        );
+
+        return (
+            <View style={[styles.footerContainer, themeStyles.footerDivider]}>
+                {/* Hardware Telemetry Glass Module */}
+                <View style={[styles.telemetryCard, themeStyles.subSurface]}>
+                    <View style={styles.telemetryHeaderRow}>
+                        <View style={styles.telemetryRamGroup}>
+                            <AnalyticsIcon color={primaryInk} size={14} />
+                            <Text numberOfLines={1} style={[styles.telemetryRamText, themeStyles.primaryText]}>
+                                RAM: {telemetry.usedGB.toFixed(1)} / {telemetry.totalGB.toFixed(1)} GB
+                            </Text>
+                        </View>
+                        <View style={[styles.availBadgePill, themeStyles.pillSubtle]}>
+                            <Text numberOfLines={1} style={[styles.telemetryAvailText, themeStyles.primaryText]}>
+                                Free: {telemetry.availGB.toFixed(1)} GB
+                            </Text>
+                        </View>
+                    </View>
+
+                    {/* One UI-inspired Fluid Monochrome Progress Bar */}
+                    <OneUiFluidProgressBar
+                        progress={telemetry.usedPercentage}
+                        active={isModelActiveInMemory}
+                        isDark={isDark}
+                        testID="drawer-ram-progress"
+                    />
+
+                    {/* Active Model Name & RAM State Badge */}
+                    <View style={styles.modelDetailRow}>
+                        <Text
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                            style={[styles.activeModelTitleText, themeStyles.primaryText]}>
+                            {activeDisplayModelName}
+                        </Text>
+                        <View
+                            style={[
+                                styles.modelLoadedStatusPill,
+                                isModelActiveInMemory ? themeStyles.pillSolid : themeStyles.pillSubtle,
+                            ]}>
+                            <Text
+                                numberOfLines={1}
+                                style={[
+                                    styles.modelLoadedStatusText,
+                                    isModelActiveInMemory
+                                        ? themeStyles.pillSolidText
+                                        : themeStyles.secondaryText,
+                                ]}>
+                                {isModelActiveInMemory ? 'ACTIVE IN RAM' : 'STANDBY'}
+                            </Text>
+                        </View>
+                    </View>
+
+                    {/* Hardware Accelerator & Zero-Egress Row */}
+                    <View style={styles.telemetrySubRow}>
+                        <View style={styles.telemetrySubItem}>
+                            <View
+                                style={[
+                                    styles.telemetryPulseDot,
+                                    isModelActiveInMemory
+                                        ? themeStyles.dotActive
+                                        : themeStyles.dotStandby,
+                                ]}
+                            />
+                            <Text
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                style={[styles.telemetrySubLabel, themeStyles.secondaryText]}>
+                                {realHardwareLabel}
+                            </Text>
+                        </View>
+                        <View style={styles.telemetryShieldWrap}>
+                            <ShieldCheckIcon color={primaryInk} size={13} />
+                            <Text numberOfLines={1} style={[styles.telemetryShieldText, themeStyles.primaryText]}>
+                                Zero-Egress
+                            </Text>
+                        </View>
+                    </View>
+                </View>
+
+                {/* Device Info & Theme / Settings Quick Controls */}
+                <View style={styles.deviceRow}>
+                    <View style={styles.deviceInfoGroup}>
+                        <View style={[styles.deviceIconCircle, themeStyles.subSurface]}>
+                            <DevicePhoneIcon color={primaryInk} size={14} />
+                        </View>
+                        <View style={styles.deviceTextCol}>
+                            <Text numberOfLines={1} style={[styles.deviceNameText, themeStyles.primaryText]}>
+                                {REAL_DEVICE_NAME}
+                            </Text>
+                            <Text numberOfLines={1} style={[styles.deviceEngineText, themeStyles.secondaryText]}>
+                                {REAL_DEVICE_SUBTITLE}
+                            </Text>
+                        </View>
+                    </View>
+
+                    <View style={styles.controlButtonsGroup}>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Toggle Theme"
+                            style={getCircleBtnStyle}
+                            onPress={onToggleTheme}>
+                            <ThemeSunMoonIcon color={primaryInk} isDark={isDark} size={16} />
+                        </Pressable>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Open Settings"
+                            style={getCircleBtnStyle}
+                            onPress={onOpenSettings}>
+                            <SettingsGearIcon color={mutedInk} size={16} />
+                        </Pressable>
+                    </View>
+                </View>
+            </View>
+        );
+    },
+);
+
+// ── Memoized Chat History Row ───────────────────────────────────────
 
 interface DrawerChatItemProps {
     item: ChatItemData;
-    colors: any;
+    primaryInk: string;
+    mutedInk: string;
+    themeStyles: DrawerThemeStyles;
     onPress: (id: string) => void;
     onDelete?: (id: string, title: string) => void;
 }
 
-const DrawerChatItem = memo(({ item, colors, onPress, onDelete }: DrawerChatItemProps) => {
-    const handlePress = useCallback(() => {
-        onPress(item.id);
-    }, [item.id, onPress]);
+const DrawerChatItem = memo(
+    ({ item, primaryInk, mutedInk, themeStyles, onPress, onDelete }: DrawerChatItemProps) => {
+        const handlePress = useCallback(() => {
+            onPress(item.id);
+        }, [item.id, onPress]);
 
-    const handleDelete = useCallback((e: any) => {
-        e?.stopPropagation?.();
-        onDelete?.(item.id, item.title);
-    }, [item.id, item.title, onDelete]);
+        const handleDelete = useCallback(
+            (e: any) => {
+                e?.stopPropagation?.();
+                onDelete?.(item.id, item.title);
+            },
+            [item.id, item.title, onDelete],
+        );
 
-    return (
-        <Pressable
-            style={({ pressed }) => [
+        const getRowStyle = useCallback(
+            ({ pressed }: { pressed: boolean }) => [
                 styles.chatItem,
-                item.isActive ? [styles.chatItemActive, { backgroundColor: colors.background, borderColor: colors.primary }] : styles.chatItemInactive,
-                pressed ? styles.chatItemPressed : undefined,
-            ]}
-            onPress={handlePress}>
-            {item.isActive && (
-                <View style={[styles.activeAccentBar, { backgroundColor: colors.primary }]} />
-            )}
-            <View style={styles.chatIconWrapper}>
-                <ChatBubbleIcon color={item.isActive ? colors.primary : colors.secondaryText} size={15} />
-            </View>
-            <Text
-                style={[
-                    styles.chatTitle,
-                    { color: item.isActive ? colors.text : colors.secondaryText },
-                    item.isActive ? styles.chatTitleActive : undefined,
-                ]}
-                numberOfLines={1}>
-                {item.title}
+                item.isActive ? themeStyles.chatActiveRow : styles.chatItemInactive,
+                pressed ? styles.chatItemPressed : null,
+            ],
+            [item.isActive, themeStyles.chatActiveRow],
+        );
+
+        return (
+            <Pressable style={getRowStyle} onPress={handlePress}>
+                {item.isActive ? <View style={[styles.activeAccentBar, themeStyles.accentBar]} /> : null}
+                <View style={styles.chatIconWrapper}>
+                    <ChatBubbleIcon color={item.isActive ? primaryInk : mutedInk} size={15} />
+                </View>
+                <Text
+                    style={[
+                        styles.chatTitle,
+                        item.isActive ? themeStyles.primaryText : themeStyles.secondaryText,
+                        item.isActive ? styles.chatTitleActive : null,
+                    ]}
+                    numberOfLines={1}
+                    ellipsizeMode="tail">
+                    {item.title}
+                </Text>
+                <Text style={[styles.chatTime, item.isActive ? themeStyles.primaryText : themeStyles.secondaryText]}>
+                    {item.time}
+                </Text>
+                {onDelete ? (
+                    <Pressable
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Delete chat ${item.title}`}
+                        onPress={handleDelete}
+                        style={styles.chatDeleteBtn}>
+                        <CloseIcon size={12} color={mutedInk} />
+                    </Pressable>
+                ) : null}
+            </Pressable>
+        );
+    },
+);
+
+const SectionHeader = memo(
+    ({ title, badge, colorStyle }: { title: string; badge: string; colorStyle: object }) => (
+        <View style={styles.sectionHeaderRow}>
+            <Text numberOfLines={1} style={[styles.sectionTitleText, colorStyle]}>
+                {title}
             </Text>
-            <Text style={[styles.chatTime, { color: item.isActive ? colors.primary : colors.secondaryText }]}>
-                {item.time}
+            <Text numberOfLines={1} style={[styles.sectionBadgeText, colorStyle]}>
+                {badge}
             </Text>
-            {onDelete && (
-                <Pressable
-                    hitSlop={8}
-                    onPress={handleDelete}
-                    style={styles.chatDeleteBtn}>
-                    <CloseIcon size={12} color={colors.secondaryText} />
-                </Pressable>
-            )}
-        </Pressable>
-    );
-});
+        </View>
+    ),
+);
 
-// ── Memoized Section Header ──────────────────────────────────────────
+// ── Main Monochrome Glass Drawer Component ──────────────────────────
 
-interface SectionHeaderProps {
-    title: string;
-    badge: string;
-    color: string;
-}
-
-const SectionHeader = memo(({ title, badge, color }: SectionHeaderProps) => (
-    <View style={styles.sectionHeaderRow}>
-        <Text style={[styles.sectionTitleText, { color }]}>{title}</Text>
-        <Text style={[styles.sectionBadgeText, { color }]}>{badge}</Text>
-    </View>
-));
-
-// ── Main Drawer Component ────────────────────────────────────────────
-
+/**
+ * Pure Black & White frosted glassmorphic navigation drawer rendered as a
+ * persistent GPU-composited Reanimated overlay to eliminate Modal Dialog
+ * spawn lag and periodic telemetry re-render jitter.
+ */
 const DrawerMenu: React.FC<DrawerMenuProps> = ({
     isVisible,
     onClose,
@@ -258,28 +607,65 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     onSelectSession,
     onDeleteSession,
 }) => {
-    const theme = useTheme();
-    const { colors, mode } = theme;
+    const { mode } = useTheme();
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
+    const { width } = useWindowDimensions();
+    const isTablet = width >= 768;
     const dispatch = useDispatch();
 
+    const drawerWidth = isTablet
+        ? Math.min(390, Math.round(width * 0.44))
+        : Math.min(Math.round(width * 0.84), 348);
+    const tabletInsetLeft = Math.max(insets.left + 12, 16);
+    const closedOffset = -(drawerWidth + (isTablet ? tabletInsetLeft : 0) + 36);
+
+    const closedOffsetRef = useRef(closedOffset);
+    closedOffsetRef.current = closedOffset;
+    const drawerWidthRef = useRef(drawerWidth);
+    drawerWidthRef.current = drawerWidth;
+
     const [sessions, setSessions] = useState<ChatSession[]>([]);
+    const [isPointerActive, setIsPointerActive] = useState(isVisible);
+    const [isOpenSettled, setIsOpenSettled] = useState(isVisible);
+
+    const isClosingRef = useRef(false);
+    const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const prevVisibleRef = useRef(isVisible);
+
+    const drawerXSV = useSharedValue(isVisible ? 0 : closedOffset);
+    const drawerScaleSV = useSharedValue(isVisible ? 1 : 0.975);
+    const backdropOpacitySV = useSharedValue(isVisible ? 1 : 0);
+    const drawerVisibilitySV = useSharedValue(isVisible ? 1 : 0);
+
+    const clearTimers = useCallback(() => {
+        if (closeTimerRef.current) {
+            clearTimeout(closeTimerRef.current);
+            closeTimerRef.current = null;
+        }
+        if (settleTimerRef.current) {
+            clearTimeout(settleTimerRef.current);
+            settleTimerRef.current = null;
+        }
+    }, []);
+
+    useEffect(() => clearTimers, [clearTimers]);
 
     useEffect(() => {
         if (isVisible) {
-            loadSessions().then(setSessions);
+            loadSessions()
+                .then(setSessions)
+                .catch(() => {});
         }
     }, [isVisible]);
 
-    // ── Real Redux State for Models & Acceleration ───────────────────
     const selectedModelId = useSelector((state: RootState) => state.llm.selectedModelId);
     const loadedModelId = useSelector((state: RootState) => state.llm.loadedModelId);
     const activeBackend = useSelector((state: RootState) => state.llm.activeBackend);
     const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
     const customModels = useSelector((state: RootState) => state.llm.customModels);
-    
-    // Granular selector: only triggers re-render if the active model's status changes
+
     const currentModelStatus = useSelector((state: RootState) => {
         const loadedId = state.llm.loadedModelId;
         const selId = state.llm.selectedModelId;
@@ -289,278 +675,152 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         return state.llm.modelStatuses[selId]?.status || 'not_downloaded';
     });
 
-    const allModels = useMemo(
-        () => [...AVAILABLE_MODELS, ...customModels],
-        [customModels]
-    );
+    const allModels = useMemo(() => [...AVAILABLE_MODELS, ...customModels], [customModels]);
 
-    // Active loaded model (if currently in memory) or selected model
     const loadedModel = useMemo(
         () => (loadedModelId ? allModels.find((m) => m.id === loadedModelId) : null),
-        [loadedModelId, allModels]
+        [loadedModelId, allModels],
     );
 
     const selectedModel = useMemo(
         () => allModels.find((m) => m.id === selectedModelId) || AVAILABLE_MODELS[0],
-        [selectedModelId, allModels]
+        [selectedModelId, allModels],
     );
 
-    // The primary model to report in telemetry (prefers the active loaded model)
     const activeDisplayModel = loadedModel || selectedModel;
-
     const isModelActiveInMemory = currentModelStatus === 'loaded';
 
-    // ── Real System Telemetry (Live RAM & Context Usage) ─────────────
-    const [telemetry, setTelemetry] = useState<RealMemoryTelemetry>({
-        totalGB: 8.0,
-        usedGB: 3.2,
-        availGB: 4.8,
-        usedPercentage: 40,
-        isLowMemory: false,
-        isFromNative: false,
-        tokenCount: 0,
-        maxTokens: 4096,
-    });
-
-    const [isOpenSettled, setIsOpenSettled] = useState(false);
-
-    // Query real RAM usage and context usage when drawer opens (only after slide-in settles)
-    useEffect(() => {
-        if (!isVisible || !isOpenSettled) return;
-
-        let isCancelled = false;
-        let intervalId: ReturnType<typeof setInterval> | null = null;
-
-        const fetchRealTelemetry = async () => {
-            let totalMemBytes = 0;
-            let availMemBytes = 0;
-            let usedMemBytes = 0;
-            let isLowMem = false;
-            let fromNative = false;
-
-            // 1. Query real Android ActivityManager RAM via custom NativeModule / TurboModule
-            try {
-                const memInfo = NativeMemory?.getMemoryInfo
-                    ? await NativeMemory.getMemoryInfo()
-                    : await NativeModules.DeviceMemory?.getMemoryInfo?.();
-                if (memInfo && memInfo.totalBytes > 0) {
-                    totalMemBytes = memInfo.totalBytes;
-                    availMemBytes = memInfo.availableBytes;
-                    usedMemBytes = memInfo.usedBytes;
-                    isLowMem = !!memInfo.isLowMemory;
-                    fromNative = true;
-                }
-            } catch {
-                // DeviceMemory not available (fallback gracefully)
-            }
-
-            // 2. Query real engine KV-cache context usage
-            let tokenCount = 0;
-            let maxTokens = 4096;
-            try {
-                const contextUsage = await LLMService.getContextUsage();
-                if (contextUsage) {
-                    tokenCount = contextUsage.tokenCount || 0;
-                    maxTokens = contextUsage.maxTokens || 4096;
-                }
-            } catch {
-                // Engine not loaded or error querying context
-            }
-
-            if (isCancelled) return;
-
-            if (fromNative && totalMemBytes > 0) {
-                const totalGB = totalMemBytes / (1024 * 1024 * 1024);
-                const availGB = availMemBytes / (1024 * 1024 * 1024);
-                const usedGB = usedMemBytes / (1024 * 1024 * 1024);
-                const usedPct = Math.min(100, Math.max(0, (usedMemBytes / totalMemBytes) * 100));
-
-                setTelemetry({
-                    totalGB: Math.round(totalGB * 10) / 10,
-                    usedGB: Math.round(usedGB * 10) / 10,
-                    availGB: Math.round(availGB * 10) / 10,
-                    usedPercentage: Math.round(usedPct),
-                    isLowMemory: isLowMem,
-                    isFromNative: true,
-                    tokenCount,
-                    maxTokens,
-                });
-            } else {
-                // Realistic calculation based on model memory footprint when native module is unavailable
-                const parsedModelSizeMatch = activeDisplayModel?.size?.match(/([\d.]+)\s*GB/i);
-                const modelSizeGB = parsedModelSizeMatch ? parseFloat(parsedModelSizeMatch[1]) : 2.4;
-                const baseOsGB = 1.8;
-                const totalEstimatedGB = 8.0;
-                const usedGB = isModelActiveInMemory ? baseOsGB + modelSizeGB : baseOsGB;
-                const availGB = Math.max(0.5, totalEstimatedGB - usedGB);
-                const usedPct = Math.min(100, (usedGB / totalEstimatedGB) * 100);
-
-                setTelemetry({
-                    totalGB: totalEstimatedGB,
-                    usedGB: Math.round(usedGB * 10) / 10,
-                    availGB: Math.round(availGB * 10) / 10,
-                    usedPercentage: Math.round(usedPct),
-                    isLowMemory: false,
-                    isFromNative: false,
-                    tokenCount,
-                    maxTokens,
-                });
-            }
-        };
-
-        fetchRealTelemetry();
-        intervalId = setInterval(fetchRealTelemetry, 2000);
-
-        return () => {
-            isCancelled = true;
-            if (intervalId) {
-                clearInterval(intervalId);
-            }
-        };
-    }, [isVisible, isOpenSettled, isModelActiveInMemory, activeDisplayModel]);
-
-    // Animations & Modal Visibility Lifecycle
-    const [modalVisible, setModalVisible] = useState(isVisible);
-    const isClosingRef = useRef(false);
-    const slideAnim = useRef(new Animated.Value(-DRAWER_WIDTH)).current;
-    const fadeAnim = useRef(new Animated.Value(0)).current;
-    const pulseAnim = useRef(new Animated.Value(0.4)).current;
-
-    // Smooth, 60fps Open Animation (Fluid deceleration curve)
     const openDrawer = useCallback(() => {
+        clearTimers();
         isClosingRef.current = false;
         setIsOpenSettled(false);
-        slideAnim.setValue(-DRAWER_WIDTH);
-        fadeAnim.setValue(0);
+        setIsPointerActive(true);
 
-        ReactNativeHapticFeedback.trigger('impactLight', {
-            enableVibrateFallback: true,
-            ignoreAndroidSystemSettings: false,
+        try {
+            ReactNativeHapticFeedback.trigger('impactLight', {
+                enableVibrateFallback: true,
+                ignoreAndroidSystemSettings: false,
+            });
+        } catch {
+            // Haptics unavailable
+        }
+
+        drawerVisibilitySV.value = 1;
+        drawerXSV.value = closedOffsetRef.current;
+        drawerScaleSV.value = 0.975;
+        backdropOpacitySV.value = withTiming(1, {
+            duration: 240,
+            easing: Easing.out(Easing.cubic),
+        });
+        drawerXSV.value = withSpring(0, {
+            damping: 26,
+            stiffness: 300,
+            mass: 0.85,
+        });
+        drawerScaleSV.value = withSpring(1, {
+            damping: 24,
+            stiffness: 280,
+            mass: 0.85,
         });
 
-        Animated.parallel([
-            Animated.timing(slideAnim, {
-                toValue: 0,
-                duration: 280,
-                easing: Easing.bezier(0.16, 1, 0.3, 1),
-                useNativeDriver: true,
-            }),
-            Animated.timing(fadeAnim, {
-                toValue: 1,
-                duration: 250,
+        settleTimerRef.current = setTimeout(() => {
+            setIsOpenSettled(true);
+        }, 230);
+    }, [backdropOpacitySV, clearTimers, drawerScaleSV, drawerVisibilitySV, drawerXSV]);
+
+    const closeDrawer = useCallback(
+        (callback?: () => void) => {
+            if (isClosingRef.current) return;
+            isClosingRef.current = true;
+            clearTimers();
+            setIsOpenSettled(false);
+
+            backdropOpacitySV.value = withTiming(0, {
+                duration: 190,
                 easing: Easing.out(Easing.quad),
-                useNativeDriver: true,
-            }),
-        ]).start((result) => {
-            if (result.finished) {
-                setIsOpenSettled(true);
-            }
-        });
-    }, [slideAnim, fadeAnim]);
-
-    // Smooth, 60fps Close Animation (Accelerated exit curve)
-    const closeDrawer = useCallback((callback?: () => void) => {
-        if (isClosingRef.current) return;
-        isClosingRef.current = true;
-        setIsOpenSettled(false);
-
-        Animated.parallel([
-            Animated.timing(slideAnim, {
-                toValue: -DRAWER_WIDTH,
-                duration: 220,
-                easing: Easing.bezier(0.4, 0, 1, 1),
-                useNativeDriver: true,
-            }),
-            Animated.timing(fadeAnim, {
-                toValue: 0,
+            });
+            drawerXSV.value = withTiming(closedOffsetRef.current, {
+                duration: 210,
+                easing: Easing.bezier(0.32, 0, 0.85, 0.5),
+            });
+            drawerScaleSV.value = withTiming(0.975, {
                 duration: 200,
                 easing: Easing.out(Easing.quad),
-                useNativeDriver: true,
-            }),
-        ]).start(() => {
-            setModalVisible(false);
-            isClosingRef.current = false;
-            onClose();
-            callback?.();
-        });
-    }, [slideAnim, fadeAnim, onClose]);
+            });
 
-    // Synchronize parent isVisible with smooth open/close lifecycle
+            closeTimerRef.current = setTimeout(() => {
+                drawerVisibilitySV.value = 0;
+                setIsPointerActive(false);
+                isClosingRef.current = false;
+                onClose();
+                callback?.();
+            }, 215);
+        },
+        [backdropOpacitySV, clearTimers, drawerScaleSV, drawerVisibilitySV, drawerXSV, onClose],
+    );
+
+    const closeDrawerRef = useRef(closeDrawer);
+    closeDrawerRef.current = closeDrawer;
+
     useEffect(() => {
-        if (isVisible) {
-            setModalVisible(true);
+        if (isVisible && !prevVisibleRef.current) {
             openDrawer();
-        } else if (modalVisible && !isClosingRef.current) {
+        } else if (!isVisible && prevVisibleRef.current && !isClosingRef.current) {
             closeDrawer();
         }
-    }, [isVisible, openDrawer, closeDrawer, modalVisible]);
+        prevVisibleRef.current = isVisible;
+    }, [closeDrawer, isVisible, openDrawer]);
 
-    // PanResponder for natural swipe-to-close gesture
+    useEffect(() => {
+        if (!isVisible && !isClosingRef.current) {
+            drawerXSV.value = closedOffset;
+        }
+    }, [closedOffset, drawerXSV, isVisible]);
+
+    useEffect(() => {
+        if (!isVisible) return;
+        const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+            closeDrawerRef.current();
+            return true;
+        });
+        return () => sub.remove();
+    }, [isVisible]);
+
     const panResponder = useRef(
         PanResponder.create({
             onStartShouldSetPanResponder: () => false,
-            onMoveShouldSetPanResponder: (_, gestureState) => {
-                // Only capture deliberate horizontal leftward swipes, preserving vertical list scrolling
-                return gestureState.dx < -8 && Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.5;
-            },
+            onMoveShouldSetPanResponder: (_, gestureState) =>
+                gestureState.dx < -8 &&
+                Math.abs(gestureState.dx) > Math.abs(gestureState.dy) * 1.5,
             onPanResponderMove: (_, gestureState) => {
                 if (gestureState.dx < 0) {
-                    const clampedX = Math.max(-DRAWER_WIDTH, gestureState.dx);
-                    slideAnim.setValue(clampedX);
-                    const progress = 1 + clampedX / DRAWER_WIDTH;
-                    fadeAnim.setValue(Math.max(0, Math.min(1, progress)));
+                    const clampedX = Math.max(closedOffsetRef.current, gestureState.dx);
+                    drawerXSV.value = clampedX;
+                    const ratio = 1 + clampedX / Math.max(1, drawerWidthRef.current);
+                    backdropOpacitySV.value = Math.max(0, Math.min(1, ratio));
                 }
             },
             onPanResponderRelease: (_, gestureState) => {
-                if (gestureState.dx < -DRAWER_WIDTH * 0.25 || gestureState.vx < -0.5) {
-                    closeDrawer();
+                if (
+                    gestureState.dx < -drawerWidthRef.current * 0.25 ||
+                    gestureState.vx < -0.5
+                ) {
+                    closeDrawerRef.current();
                 } else {
-                    Animated.parallel([
-                        Animated.spring(slideAnim, {
-                            toValue: 0,
-                            tension: 68,
-                            friction: 11,
-                            useNativeDriver: true,
-                        }),
-                        Animated.timing(fadeAnim, {
-                            toValue: 1,
-                            duration: 150,
-                            useNativeDriver: true,
-                        }),
-                    ]).start();
+                    drawerXSV.value = withSpring(0, {
+                        damping: 26,
+                        stiffness: 300,
+                        mass: 0.85,
+                    });
+                    backdropOpacitySV.value = withTiming(1, {
+                        duration: 160,
+                        easing: Easing.out(Easing.cubic),
+                    });
                 }
             },
-        })
+        }),
     ).current;
 
-    // Continuous subtle neural breathing pulse for the on-device badge (only when open)
-    useEffect(() => {
-        if (!isOpenSettled) {
-            pulseAnim.setValue(0.4);
-            return;
-        }
-
-        const pulseLoop = Animated.loop(
-            Animated.sequence([
-                Animated.timing(pulseAnim, {
-                    toValue: 1,
-                    duration: 1000,
-                    easing: Easing.inOut(Easing.ease),
-                    useNativeDriver: true,
-                }),
-                Animated.timing(pulseAnim, {
-                    toValue: 0.35,
-                    duration: 1000,
-                    easing: Easing.inOut(Easing.ease),
-                    useNativeDriver: true,
-                }),
-            ])
-        );
-        pulseLoop.start();
-        return () => pulseLoop.stop();
-    }, [isOpenSettled, pulseAnim]);
-
-    // Action handlers (memoized with useCallback)
     const handleClose = useCallback(() => {
         closeDrawer();
     }, [closeDrawer]);
@@ -584,38 +844,48 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     }, [closeDrawer, onOpenModelSelector]);
 
     const handleToggleTheme = useCallback(() => {
-        ReactNativeHapticFeedback.trigger('impactLight', {
-            enableVibrateFallback: true,
-            ignoreAndroidSystemSettings: false,
-        });
+        try {
+            ReactNativeHapticFeedback.trigger('impactLight', {
+                enableVibrateFallback: true,
+                ignoreAndroidSystemSettings: false,
+            });
+        } catch {
+            // Haptics unavailable
+        }
         dispatch(toggleTheme(isDark ? 'light' : 'dark'));
     }, [dispatch, isDark]);
 
-    const handleSelectChat = useCallback((id: string) => {
-        closeDrawer(() => {
-            onSelectSession?.(id);
-        });
-    }, [closeDrawer, onSelectSession]);
+    const handleSelectChat = useCallback(
+        (id: string) => {
+            closeDrawer(() => {
+                onSelectSession?.(id);
+            });
+        },
+        [closeDrawer, onSelectSession],
+    );
 
-    const handleDeleteChat = useCallback((id: string, title: string) => {
-        Alert.alert(
-            'Delete Conversation',
-            `Are you sure you want to delete "${title}"?`,
-            [
-                { text: 'Cancel', style: 'cancel' },
-                {
-                    text: 'Delete',
-                    style: 'destructive',
-                    onPress: async () => {
-                        await deleteSession(id);
-                        onDeleteSession?.(id);
-                        const updated = await loadSessions();
-                        setSessions(updated);
+    const handleDeleteChat = useCallback(
+        (id: string, title: string) => {
+            Alert.alert(
+                'Delete Conversation',
+                `Are you sure you want to delete "${title}"?`,
+                [
+                    { text: 'Cancel', style: 'cancel' },
+                    {
+                        text: 'Delete',
+                        style: 'destructive',
+                        onPress: async () => {
+                            await deleteSession(id);
+                            onDeleteSession?.(id);
+                            const updated = await loadSessions();
+                            setSessions(updated);
+                        },
                     },
-                },
-            ]
-        );
-    }, [onDeleteSession]);
+                ],
+            );
+        },
+        [onDeleteSession],
+    );
 
     const handleOpenSettings = useCallback(() => {
         closeDrawer(() => {
@@ -623,9 +893,13 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         });
     }, [closeDrawer, onOpenSettings]);
 
-    const { todayChats, previousChats } = useMemo(() => {
+    const historyEntries = useMemo<DrawerHistoryEntry[]>(() => {
         const now = new Date();
-        const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const startOfToday = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+        ).getTime();
 
         const formatTime = (timestamp: number): string => {
             const diffMs = Math.max(0, Date.now() - timestamp);
@@ -654,10 +928,32 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             }
         });
 
-        return { todayChats: today, previousChats: previous };
+        const entries: DrawerHistoryEntry[] = [];
+        if (today.length > 0) {
+            entries.push({
+                kind: 'header',
+                id: 'section-today',
+                title: 'TODAY',
+                badge: `${today.length} SESSIONS`,
+            });
+            today.forEach((chat) =>
+                entries.push({ kind: 'chat', id: chat.id, chat }),
+            );
+        }
+        if (previous.length > 0) {
+            entries.push({
+                kind: 'header',
+                id: 'section-previous',
+                title: 'PREVIOUS 7 DAYS',
+                badge: `${previous.length} SESSIONS`,
+            });
+            previous.forEach((chat) =>
+                entries.push({ kind: 'chat', id: chat.id, chat }),
+            );
+        }
+        return entries;
     }, [sessions, activeSessionId]);
 
-    // ── Real Derived Backend Label & Status ───────────────────────────
     const realBackendTag = useMemo(() => {
         if (isModelActiveInMemory) {
             return activeBackend || 'GPU';
@@ -667,15 +963,14 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
     const realHardwareLabel = useMemo(() => {
         if (!isModelActiveInMemory) {
-            return `Engine Standby • ${preferredBackend}`;
+            return `Engine Standby · ${preferredBackend}`;
         }
         if (activeBackend === 'NPU') return 'NPU Acceleration Active';
-        if (activeBackend === 'GPU') return 'GPU Acceleration (LiteRT)';
+        if (activeBackend === 'GPU') return 'GPU Acceleration Active';
         if (activeBackend === 'CPU') return 'CPU Multi-Thread Active';
         return `${activeBackend} Hardware Active`;
     }, [isModelActiveInMemory, activeBackend, preferredBackend]);
 
-    // Derived display tag for navigation model button
     const modelStatusBadge = useMemo(() => {
         if (currentModelStatus === 'loaded') return `${activeBackend || 'GPU'} Active`;
         if (currentModelStatus === 'loading') return 'Loading...';
@@ -684,358 +979,415 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         return activeDisplayModel?.size || 'On-Device';
     }, [currentModelStatus, activeBackend, activeDisplayModel]);
 
+    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+    const mutedInk = isDark ? '#A1A1AA' : '#52525B';
+    const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
+
+    const glassSheenColors = useMemo(
+        () =>
+            isDark
+                ? ['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.0)']
+                : ['rgba(255, 255, 255, 0.9)', 'rgba(255, 255, 255, 0.0)'],
+        [isDark],
+    );
+
+    const themeStyles = useMemo<DrawerThemeStyles>(() => {
+        const panelBg = isDark ? 'rgba(18, 19, 23, 0.95)' : 'rgba(246, 246, 248, 0.97)';
+        const panelBorder = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.12)';
+        const subSurfaceBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)';
+        const subtlePillBg = isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(0, 0, 0, 0.055)';
+        const subtleBorder = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.11)';
+        const solidBg = isDark ? '#FFFFFF' : '#111111';
+
+        return StyleSheet.create({
+            backdropBg: {
+                backgroundColor: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.4)',
+            },
+            drawerSurface: {
+                backgroundColor: panelBg,
+                borderColor: panelBorder,
+            },
+            subSurface: {
+                backgroundColor: subSurfaceBg,
+                borderColor: subtleBorder,
+            },
+            pillSubtle: {
+                backgroundColor: subtlePillBg,
+                borderColor: subtleBorder,
+            },
+            pillSolid: {
+                backgroundColor: solidBg,
+                borderColor: solidBg,
+            },
+            pillSolidText: {
+                color: invertedInk,
+            },
+            primaryText: {
+                color: primaryInk,
+            },
+            secondaryText: {
+                color: mutedInk,
+            },
+            chatActiveRow: {
+                backgroundColor: isDark
+                    ? 'rgba(255, 255, 255, 0.085)'
+                    : 'rgba(255, 255, 255, 0.92)',
+                borderColor: isDark
+                    ? 'rgba(255, 255, 255, 0.34)'
+                    : 'rgba(9, 10, 13, 0.28)',
+                borderWidth: 1,
+            },
+            accentBar: {
+                backgroundColor: primaryInk,
+            },
+            dotActive: {
+                backgroundColor: primaryInk,
+            },
+            dotStandby: {
+                backgroundColor: mutedInk,
+            },
+            footerDivider: {
+                borderTopColor: isDark
+                    ? 'rgba(255, 255, 255, 0.1)'
+                    : 'rgba(0, 0, 0, 0.09)',
+            },
+        });
+    }, [invertedInk, isDark, mutedInk, primaryInk]);
+
+    const responsivePanelStyle = useMemo(
+        () =>
+            StyleSheet.create({
+                geometry: isTablet
+                    ? {
+                          width: drawerWidth,
+                          top: Math.max(insets.top + 10, 14),
+                          bottom: Math.max(insets.bottom + 10, 14),
+                          left: tabletInsetLeft,
+                          borderRadius: 28,
+                          borderWidth: 1,
+                          paddingTop: 14,
+                          paddingBottom: 14,
+                      }
+                    : {
+                          width: drawerWidth,
+                          top: 0,
+                          bottom: 0,
+                          left: 0,
+                          borderTopRightRadius: 26,
+                          borderBottomRightRadius: 26,
+                          borderRightWidth: 1,
+                          paddingTop: Math.max(insets.top + 10, 16),
+                          paddingBottom: Math.max(insets.bottom + 8, 14),
+                      },
+            }),
+        [drawerWidth, insets.bottom, insets.top, isTablet, tabletInsetLeft],
+    );
+
+    const backdropAnimStyle = useAnimatedStyle(
+        () => ({
+            opacity: backdropOpacitySV.value,
+        }),
+        [],
+    );
+
+    const drawerAnimStyle = useAnimatedStyle(
+        () => ({
+            opacity: drawerVisibilitySV.value,
+            transform: [
+                { translateX: drawerXSV.value },
+                { scale: drawerScaleSV.value },
+            ],
+        }),
+        [],
+    );
+
+    const getCloseButtonStyle = useCallback(
+        ({ pressed }: { pressed: boolean }) => [
+            styles.closeButton,
+            themeStyles.subSurface,
+            pressed ? styles.iconButtonPressed : null,
+        ],
+        [themeStyles.subSurface],
+    );
+
+    const getNewChatButtonStyle = useCallback(
+        ({ pressed }: { pressed: boolean }) => [
+            styles.newChatPillBtn,
+            themeStyles.pillSolid,
+            pressed ? styles.newChatPressed : null,
+        ],
+        [themeStyles.pillSolid],
+    );
+
+    const getNavLinkStyle = useCallback(
+        ({ pressed }: { pressed: boolean }) => [
+            styles.navLinkItem,
+            themeStyles.subSurface,
+            pressed ? styles.navLinkPressed : null,
+        ],
+        [themeStyles.subSurface],
+    );
+
+    const keyExtractor = useCallback((entry: DrawerHistoryEntry) => entry.id, []);
+
+    const renderHistoryItem = useCallback(
+        ({ item }: { item: DrawerHistoryEntry }) => {
+            if (item.kind === 'header') {
+                return (
+                    <SectionHeader
+                        title={item.title}
+                        badge={item.badge}
+                        colorStyle={themeStyles.secondaryText}
+                    />
+                );
+            }
+            return (
+                <DrawerChatItem
+                    item={item.chat}
+                    primaryInk={primaryInk}
+                    mutedInk={mutedInk}
+                    themeStyles={themeStyles}
+                    onPress={handleSelectChat}
+                    onDelete={handleDeleteChat}
+                />
+            );
+        },
+        [handleDeleteChat, handleSelectChat, mutedInk, primaryInk, themeStyles],
+    );
+
+    const emptyHistoryComponent = useMemo(
+        () => (
+            <View style={styles.emptyContainer}>
+                <Text style={[styles.emptyHistoryText, themeStyles.secondaryText]}>
+                    No conversations yet. Start a chat to see history.
+                </Text>
+            </View>
+        ),
+        [themeStyles.secondaryText],
+    );
+
     return (
-        <Modal
-            visible={modalVisible}
-            transparent
-            animationType="none"
-            statusBarTranslucent={true}
-            onRequestClose={handleClose}>
-            <View style={styles.overlay}>
-                {/* Backdrop with fade animation */}
-                <Animated.View style={[styles.backdrop, { opacity: fadeAnim }]}>
-                    <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} />
-                </Animated.View>
+        <View
+            testID="drawer-menu-root"
+            pointerEvents={isPointerActive ? 'auto' : 'none'}
+            accessibilityElementsHidden={!isVisible}
+            importantForAccessibility={isVisible ? 'yes' : 'no-hide-descendants'}
+            style={styles.rootOverlay}>
+            {/* Dimmed Frosted Backdrop */}
+            <Reanimated.View
+                style={[styles.backdrop, themeStyles.backdropBg, backdropAnimStyle]}>
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Close Navigation Drawer"
+                    style={styles.backdropPressable}
+                    onPress={handleClose}
+                />
+            </Reanimated.View>
 
-                {/* Main Drawer Sliding Sheet */}
-                <Animated.View
-                    {...panResponder.panHandlers}
-                    style={[
-                        styles.drawer,
-                        {
-                            width: DRAWER_WIDTH,
-                            backgroundColor: colors.card,
-                            borderRightColor: colors.border,
-                            transform: [{ translateX: slideAnim }],
-                            paddingTop: insets.top + 8,
-                            paddingBottom: Math.max(insets.bottom, 12),
-                        },
-                    ]}>
-                    {/* ── Top Header & Branding ── */}
-                    <View style={styles.headerContainer}>
-                        <View style={styles.brandRow}>
-                            {/* Glowing Obsidian Neural Shield Badge */}
-                            <View style={[styles.neuralBadge, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                <Image
-                                    source={require('../static/images/aotg_logo_128.png')}
-                                    style={styles.brandLogoImage}
-                                    resizeMode="contain"
-                                />
-                                <Animated.View
-                                    style={[
-                                        styles.neuralPulseDot,
-                                        { backgroundColor: colors.primary, opacity: pulseAnim },
-                                    ]}
-                                />
-                            </View>
+            {/* Sliding Monochrome Frosted Glass Drawer */}
+            <Reanimated.View
+                testID="drawer-menu-panel"
+                {...panResponder.panHandlers}
+                style={[
+                    styles.drawer,
+                    themeStyles.drawerSurface,
+                    responsivePanelStyle.geometry,
+                    drawerAnimStyle,
+                ]}>
+                <LinearGradient
+                    colors={glassSheenColors}
+                    start={GLASS_SHEEN_START}
+                    end={GLASS_SHEEN_END}
+                    pointerEvents="none"
+                    style={styles.glassTopSheen}
+                />
 
-                            {/* Brand Title & Real Status Tag */}
-                            <View style={styles.brandTextCol}>
-                                <View style={styles.brandTitleRow}>
-                                    <Text style={[styles.brandTitle, { color: colors.primary }]}>AOTG</Text>
-                                    <View style={[styles.versionPill, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                        <Text style={[styles.versionText, { color: colors.primary }]}>
-                                            {realBackendTag}
-                                        </Text>
-                                    </View>
-                                </View>
-                                <Text style={[styles.brandSubtitle, { color: colors.secondaryText }]}>AI ON THE GO</Text>
-                            </View>
-
-                            {/* Close Dismiss Button */}
-                            <Pressable
-                                style={({ pressed }) => [
-                                    styles.closeButton,
-                                    { backgroundColor: colors.background, borderColor: colors.border },
-                                    pressed ? styles.iconButtonPressed : undefined,
-                                ]}
-                                onPress={handleClose}>
-                                <CloseIcon color={colors.secondaryText} size={16} />
-                            </Pressable>
+                {/* Top Header & Navigation */}
+                <View style={styles.headerContainer}>
+                    <View style={styles.brandRow}>
+                        <View style={[styles.neuralBadge, themeStyles.subSurface]}>
+                            <Image
+                                source={require('../static/images/aotg_logo_128.png')}
+                                style={styles.brandLogoImage}
+                                resizeMode="contain"
+                            />
+                            <NeuralPulseDot
+                                active={isOpenSettled}
+                                dotStyle={
+                                    isModelActiveInMemory
+                                        ? themeStyles.dotActive
+                                        : themeStyles.dotStandby
+                                }
+                            />
                         </View>
 
-                        {/* On-Device Privacy Status Banner */}
-                        <View style={[styles.statusBanner, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                            <View style={styles.statusBannerLeft}>
-                                <View
-                                    style={[
-                                        styles.statusIndicatorDot,
-                                        { backgroundColor: isModelActiveInMemory ? colors.primary : colors.secondaryText },
-                                    ]}
-                                />
-                                <Text
-                                    style={[
-                                        styles.statusTextPrimary,
-                                        { color: isModelActiveInMemory ? colors.primary : colors.secondaryText },
-                                    ]}>
-                                    {isModelActiveInMemory ? `Engine: ${activeBackend || 'Local'}` : 'Engine: Standby'}
+                        <View style={styles.brandTextCol}>
+                            <View style={styles.brandTitleRow}>
+                                <Text numberOfLines={1} style={[styles.brandTitle, themeStyles.primaryText]}>
+                                    AOTG
                                 </Text>
+                                <View style={[styles.versionPill, themeStyles.pillSubtle]}>
+                                    <Text numberOfLines={1} style={[styles.versionText, themeStyles.primaryText]}>
+                                        {realBackendTag}
+                                    </Text>
+                                </View>
                             </View>
-                            <Text style={[styles.statusTextSecondary, { color: colors.secondaryText }]}>
-                                100% OFFLINE
+                            <Text numberOfLines={1} style={[styles.brandSubtitle, themeStyles.secondaryText]}>
+                                AI ON THE GO
                             </Text>
                         </View>
 
-                        {/* Primary Action: New Chat Button (Vibrant Emerald Gradient) */}
                         <Pressable
-                            style={({ pressed }) => [
-                                styles.newChatPressable,
-                                pressed ? styles.newChatPressed : undefined,
-                            ]}
-                            onPress={handleNewChatPress}>
-                            <LinearGradient
-                                colors={['#10B981', '#06D6A0']}
-                                start={{ x: 0, y: 0 }}
-                                end={{ x: 1, y: 0 }}
-                                style={styles.newChatGradient}>
-                                <PlusIcon color="#090A0F" />
-                                <Text style={styles.newChatButtonText}>New Chat</Text>
-                            </LinearGradient>
+                            accessibilityRole="button"
+                            accessibilityLabel="Dismiss Drawer"
+                            style={getCloseButtonStyle}
+                            onPress={handleClose}>
+                            <CloseIcon color={mutedInk} size={15} />
+                        </Pressable>
+                    </View>
+
+                    {/* Offline Engine Status Strip */}
+                    <View style={[styles.statusBanner, themeStyles.subSurface]}>
+                        <View style={styles.statusBannerLeft}>
+                            <View
+                                style={[
+                                    styles.statusIndicatorDot,
+                                    isModelActiveInMemory
+                                        ? themeStyles.dotActive
+                                        : themeStyles.dotStandby,
+                                ]}
+                            />
+                            <Text
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                style={[styles.statusTextPrimary, themeStyles.primaryText]}>
+                                {isModelActiveInMemory
+                                    ? `Engine: ${activeBackend || 'Local'}`
+                                    : 'Engine: Standby'}
+                            </Text>
+                        </View>
+                        <Text numberOfLines={1} style={[styles.statusTextSecondary, themeStyles.secondaryText]}>
+                            100% OFFLINE
+                        </Text>
+                    </View>
+
+                    {/* Inverted Pure B&W New Chat Pill */}
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="New Chat"
+                        style={getNewChatButtonStyle}
+                        onPress={handleNewChatPress}>
+                        <PlusIcon color={invertedInk} />
+                        <Text style={[styles.newChatButtonText, themeStyles.pillSolidText]}>
+                            New Chat
+                        </Text>
+                    </Pressable>
+
+                    {/* Compact Navigation Links */}
+                    <View style={styles.navLinksContainer}>
+                        <Pressable style={getNavLinkStyle} onPress={handleAgentPress}>
+                            <View style={styles.navLinkLeft}>
+                                <AgentIcon color={primaryInk} size={18} />
+                                <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
+                                    Agent Mode
+                                </Text>
+                            </View>
+                            <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
+                                <Text numberOfLines={1} style={[styles.navBadgeText, themeStyles.primaryText]}>
+                                    AUTONOMOUS
+                                </Text>
+                            </View>
                         </Pressable>
 
-                        {/* Functional Navigation Links */}
-                        <View style={styles.navLinksContainer}>
-                            {/* Agent Mode */}
-                            <Pressable
-                                style={({ pressed }) => [
-                                    styles.navLinkItem,
-                                    { borderColor: colors.border },
-                                    pressed ? [styles.navLinkPressed, { backgroundColor: colors.background }] : undefined,
-                                ]}
-                                onPress={handleAgentPress}>
-                                <View style={styles.navLinkLeft}>
-                                    <AgentIcon color="#3CDDC7" size={18} />
-                                    <Text style={[styles.navLinkLabel, { color: colors.text }]}>Agent Mode</Text>
-                                </View>
-                                <View style={[styles.navBadgePill, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                    <Text style={styles.autonomousBadgeText}>AUTONOMOUS</Text>
-                                </View>
-                            </Pressable>
-
-                            {/* Models & Local Hardware NPU */}
-                            <Pressable
-                                style={({ pressed }) => [
-                                    styles.navLinkItem,
-                                    { borderColor: colors.border },
-                                    pressed ? [styles.navLinkPressed, { backgroundColor: colors.background }] : undefined,
-                                ]}
-                                onPress={handleModelSelectorPress}>
-                                <View style={styles.navLinkLeft}>
-                                    <MemoryChipIcon color={colors.primary} size={18} />
-                                    <Text style={[styles.navLinkLabel, { color: colors.text }]}>Models & Local NPU</Text>
-                                </View>
-                                <View style={[styles.navBadgePill, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                    <Text
-                                        style={[
-                                            styles.modelStatusBadgeText,
-                                            { color: isModelActiveInMemory ? colors.primary : colors.secondaryText },
-                                        ]}>
-                                        {modelStatusBadge}
-                                    </Text>
-                                </View>
-                            </Pressable>
-                        </View>
-                    </View>
-
-                    {/* ── Center: Grouped Chat History ── */}
-                    <ScrollView
-                        style={styles.historyScrollView}
-                        contentContainerStyle={styles.historyContentContainer}
-                        showsVerticalScrollIndicator={false}>
-                        {sessions.length === 0 ? (
-                            <View style={styles.emptyContainer}>
-                                <Text style={[styles.emptyHistoryText, { color: colors.secondaryText }]}>
-                                    No conversations yet. Start a chat to see history.
+                        <Pressable style={getNavLinkStyle} onPress={handleModelSelectorPress}>
+                            <View style={styles.navLinkLeft}>
+                                <MemoryChipIcon color={primaryInk} size={18} />
+                                <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
+                                    Models & Local NPU
                                 </Text>
                             </View>
-                        ) : (
-                            <>
-                                {todayChats.length > 0 && (
-                                    <>
-                                        <SectionHeader
-                                            title="TODAY"
-                                            badge={`${todayChats.length} SESSIONS`}
-                                            color={colors.secondaryText}
-                                        />
-                                        {todayChats.map((chat) => (
-                                            <DrawerChatItem
-                                                key={chat.id}
-                                                item={chat}
-                                                colors={colors}
-                                                onPress={handleSelectChat}
-                                                onDelete={handleDeleteChat}
-                                            />
-                                        ))}
-                                    </>
-                                )}
-
-                                {previousChats.length > 0 && (
-                                    <>
-                                        <SectionHeader
-                                            title="PREVIOUS 7 DAYS"
-                                            badge={`${previousChats.length} SESSIONS`}
-                                            color={colors.secondaryText}
-                                        />
-                                        {previousChats.map((chat) => (
-                                            <DrawerChatItem
-                                                key={chat.id}
-                                                item={chat}
-                                                colors={colors}
-                                                onPress={handleSelectChat}
-                                                onDelete={handleDeleteChat}
-                                            />
-                                        ))}
-                                    </>
-                                )}
-                            </>
-                        )}
-                    </ScrollView>
-
-                    {/* ── Bottom Section: Real Telemetry & Hardware Footer ── */}
-                    <View style={[styles.footerContainer, { borderTopColor: colors.border }]}>
-                        {/* Hardware Telemetry Module */}
-                        <View style={[styles.telemetryCard, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                            {/* Real RAM Usage & Availability Row */}
-                            <View style={styles.telemetryHeaderRow}>
-                                <View style={styles.telemetryRamGroup}>
-                                    <AnalyticsIcon color={colors.primary} size={14} />
-                                    <Text style={[styles.telemetryRamText, { color: colors.text }]}>
-                                        RAM: {telemetry.usedGB.toFixed(1)} / {telemetry.totalGB.toFixed(1)} GB
-                                    </Text>
-                                </View>
-                                <View style={[styles.availBadgePill, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                                    <Text style={[styles.telemetryAvailText, { color: colors.primary }]}>
-                                        Free: {telemetry.availGB.toFixed(1)} GB
-                                    </Text>
-                                </View>
-                            </View>
-
-                            {/* Real RAM Usage Progress Bar */}
-                            <View style={[styles.telemetryBarTrack, { backgroundColor: colors.card }]}>
-                                <LinearGradient
-                                    colors={['#10B981', '#3CDDC7']}
-                                    start={{ x: 0, y: 0 }}
-                                    end={{ x: 1, y: 0 }}
-                                    style={[styles.telemetryBarFill, { width: `${telemetry.usedPercentage}%` }]}
-                                />
-                            </View>
-
-                            {/* Active Model Name & Status Pill */}
-                            <View style={styles.modelDetailRow}>
-                                <Text style={[styles.activeModelTitleText, { color: colors.text }]} numberOfLines={1}>
-                                    {activeDisplayModel?.name || 'Local LLM'}
-                                </Text>
-                                <View
+                            <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
+                                <Text
+                                    numberOfLines={1}
                                     style={[
-                                        styles.modelLoadedStatusPill,
-                                        {
-                                            backgroundColor: isModelActiveInMemory ? colors.primary + '20' : colors.card,
-                                            borderColor: isModelActiveInMemory ? colors.primary : colors.border,
-                                        },
+                                        styles.navBadgeText,
+                                        isModelActiveInMemory
+                                            ? themeStyles.primaryText
+                                            : themeStyles.secondaryText,
                                     ]}>
-                                    <Text
-                                        style={[
-                                            styles.modelLoadedStatusText,
-                                            { color: isModelActiveInMemory ? colors.primary : colors.secondaryText },
-                                        ]}>
-                                        {isModelActiveInMemory ? 'ACTIVE IN RAM' : 'STANDBY'}
-                                    </Text>
-                                </View>
+                                    {modelStatusBadge}
+                                </Text>
                             </View>
-
-                            {/* Sub-row: Real Active Hardware Accelerator & Zero-Egress */}
-                            <View style={styles.telemetrySubRow}>
-                                <View style={styles.telemetrySubItem}>
-                                    <View
-                                        style={[
-                                            styles.telemetryPulseDot,
-                                            isModelActiveInMemory ? styles.telemetryPulseActive : styles.telemetryPulseStandby,
-                                        ]}
-                                    />
-                                    <Text style={[styles.telemetrySubLabel, { color: colors.secondaryText }]}>
-                                        {realHardwareLabel}
-                                    </Text>
-                                </View>
-                                <View style={styles.telemetrySubItem}>
-                                    <ShieldCheckIcon color={colors.primary} size={13} />
-                                    <Text style={[styles.telemetryShieldText, { color: colors.primary }]}>
-                                        Zero-Egress
-                                    </Text>
-                                </View>
-                            </View>
-                        </View>
-
-                        {/* Real Device Info & Quick Control Buttons */}
-                        <View style={styles.deviceRow}>
-                            <View style={styles.deviceInfoGroup}>
-                                <View style={[styles.deviceIconCircle, { backgroundColor: colors.background, borderColor: colors.border }]}>
-                                    <DevicePhoneIcon color={colors.text} size={14} />
-                                </View>
-                                <View style={styles.deviceTextCol}>
-                                    <Text style={[styles.deviceNameText, { color: colors.text }]} numberOfLines={1}>
-                                        {REAL_DEVICE_NAME}
-                                    </Text>
-                                    <Text style={[styles.deviceEngineText, { color: colors.secondaryText }]}>
-                                        {REAL_DEVICE_SUBTITLE}
-                                    </Text>
-                                </View>
-                            </View>
-
-                            {/* Controls: Theme Toggle & Settings */}
-                            <View style={styles.controlButtonsGroup}>
-                                <Pressable
-                                    style={({ pressed }) => [
-                                        styles.footerIconButton,
-                                        { backgroundColor: colors.background, borderColor: colors.border },
-                                        pressed ? styles.iconButtonPressed : undefined,
-                                    ]}
-                                    onPress={handleToggleTheme}>
-                                    <ThemeSunMoonIcon color={colors.text} isDark={isDark} size={17} />
-                                </Pressable>
-                                <Pressable
-                                    style={({ pressed }) => [
-                                        styles.footerIconButton,
-                                        { backgroundColor: colors.background, borderColor: colors.border },
-                                        pressed ? styles.iconButtonPressed : undefined,
-                                    ]}
-                                    onPress={handleOpenSettings}>
-                                    <SettingsGearIcon color={colors.text} size={17} />
-                                </Pressable>
-                            </View>
-                        </View>
+                        </Pressable>
                     </View>
-                </Animated.View>
-            </View>
-        </Modal>
+                </View>
+
+                {/* Virtualized Grouped Session History */}
+                <FlatList
+                    testID="drawer-history-list"
+                    style={styles.historyList}
+                    contentContainerStyle={styles.historyContentContainer}
+                    data={historyEntries}
+                    keyExtractor={keyExtractor}
+                    renderItem={renderHistoryItem}
+                    ListEmptyComponent={emptyHistoryComponent}
+                    showsVerticalScrollIndicator={false}
+                    initialNumToRender={10}
+                    maxToRenderPerBatch={10}
+                    windowSize={5}
+                />
+
+                {/* Isolated Telemetry & Device Controls Footer */}
+                <DrawerTelemetryFooter
+                    isPollActive={isVisible && isOpenSettled}
+                    isDark={isDark}
+                    primaryInk={primaryInk}
+                    mutedInk={mutedInk}
+                    activeDisplayModelName={activeDisplayModel?.name || 'Local LLM'}
+                    activeDisplayModelSize={activeDisplayModel?.size}
+                    isModelActiveInMemory={isModelActiveInMemory}
+                    realHardwareLabel={realHardwareLabel}
+                    themeStyles={themeStyles}
+                    onToggleTheme={handleToggleTheme}
+                    onOpenSettings={handleOpenSettings}
+                />
+            </Reanimated.View>
+        </View>
     );
 };
 
 // ── Styles ────────────────────────────────────────────────────────────
 
 const styles = StyleSheet.create({
-    overlay: {
+    rootOverlay: {
         ...StyleSheet.absoluteFill,
-        zIndex: 1000,
-        elevation: 100,
+        zIndex: 99999,
+        elevation: 32,
+        overflow: 'hidden',
     },
     backdrop: {
         ...StyleSheet.absoluteFill,
-        backgroundColor: 'rgba(0,0,0,0.65)',
+    },
+    backdropPressable: {
+        flex: 1,
     },
     drawer: {
         position: 'absolute',
-        top: 0,
-        bottom: 0,
-        left: 0,
-        elevation: 24,
-        shadowColor: '#000',
-        shadowOffset: { width: 6, height: 0 },
-        shadowOpacity: 0.25,
-        shadowRadius: 24,
-        borderRightWidth: 1,
+        overflow: 'hidden',
         justifyContent: 'space-between',
+        shadowColor: '#000',
+        shadowOffset: { width: 8, height: 0 },
+        shadowOpacity: 0.34,
+        shadowRadius: 24,
+        elevation: 24,
     },
-    // Top Section
+    glassTopSheen: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
+        height: 110,
+    },
     headerContainer: {
         paddingHorizontal: 16,
         paddingBottom: 4,
@@ -1044,33 +1396,35 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 12,
+        gap: 10,
+        marginBottom: 10,
     },
     neuralBadge: {
-        width: 42,
-        height: 42,
+        width: 40,
+        height: 40,
         borderRadius: 12,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
         position: 'relative',
+        flexShrink: 0,
     },
     brandLogoImage: {
-        width: 32,
-        height: 32,
-        borderRadius: 8,
+        width: 28,
+        height: 28,
+        borderRadius: 7,
     },
     neuralPulseDot: {
         position: 'absolute',
         top: 3,
         right: 3,
-        width: 7,
-        height: 7,
-        borderRadius: 3.5,
+        width: 6,
+        height: 6,
+        borderRadius: 3,
     },
     brandTextCol: {
         flex: 1,
-        marginLeft: 12,
+        minWidth: 0,
     },
     brandTitleRow: {
         flexDirection: 'row',
@@ -1078,189 +1432,187 @@ const styles = StyleSheet.create({
         gap: 6,
     },
     brandTitle: {
-        fontSize: 19,
+        fontSize: 18,
         fontWeight: '800',
         letterSpacing: 0.2,
     },
     versionPill: {
-        paddingHorizontal: 6,
+        paddingHorizontal: 7,
         paddingVertical: 2,
-        borderRadius: 5,
+        borderRadius: 999,
         borderWidth: 1,
+        flexShrink: 1,
     },
     versionText: {
         fontSize: 9,
         fontWeight: '700',
-        letterSpacing: 0.4,
+        letterSpacing: 0.3,
     },
     brandSubtitle: {
-        fontSize: 10,
+        fontSize: 9.5,
         fontWeight: '600',
         letterSpacing: 0.8,
         marginTop: 1,
     },
     closeButton: {
-        width: 32,
-        height: 32,
-        borderRadius: 8,
+        width: 34,
+        height: 34,
+        borderRadius: 17,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
+        flexShrink: 0,
     },
     iconButtonPressed: {
-        opacity: 0.7,
+        opacity: 0.72,
         transform: [{ scale: 0.95 }],
     },
-    // Status Banner
     statusBanner: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: 8,
         paddingHorizontal: 12,
         paddingVertical: 7,
-        borderRadius: 8,
+        borderRadius: 12,
         borderWidth: 1,
-        marginBottom: 12,
+        marginBottom: 10,
     },
     statusBannerLeft: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 7,
+        flex: 1,
+        minWidth: 0,
     },
     statusIndicatorDot: {
         width: 6,
         height: 6,
         borderRadius: 3,
+        flexShrink: 0,
     },
     statusTextPrimary: {
         fontSize: 11,
         fontWeight: '700',
-        letterSpacing: 0.2,
+        flexShrink: 1,
     },
     statusTextSecondary: {
-        fontSize: 10,
+        fontSize: 9.5,
         fontWeight: '600',
-        letterSpacing: 0.5,
+        letterSpacing: 0.4,
+        flexShrink: 0,
     },
-    // New Chat Primary Button
-    newChatPressable: {
-        borderRadius: 10,
-        overflow: 'hidden',
-        marginBottom: 10,
-    },
-    newChatPressed: {
-        opacity: 0.9,
-        transform: [{ scale: 0.98 }],
-    },
-    newChatGradient: {
+    newChatPillBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        paddingVertical: 11,
-        paddingHorizontal: 16,
         gap: 8,
+        minHeight: 42,
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingHorizontal: 16,
+        marginBottom: 10,
+    },
+    newChatPressed: {
+        opacity: 0.85,
+        transform: [{ scale: 0.985 }],
     },
     newChatButtonText: {
-        fontSize: 15,
+        fontSize: 14.5,
         fontWeight: '700',
-        color: '#090A0F',
-        letterSpacing: 0.2,
+        letterSpacing: 0.1,
     },
-    // Nav Links
     navLinksContainer: {
-        gap: 4,
+        gap: 6,
     },
     navLinkItem: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        paddingHorizontal: 10,
-        paddingVertical: 9,
-        borderRadius: 8,
+        gap: 8,
+        paddingHorizontal: 11,
+        paddingVertical: 10,
+        borderRadius: 14,
         borderWidth: 1,
     },
     navLinkPressed: {
-        opacity: 0.85,
+        opacity: 0.75,
     },
     navLinkLeft: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 10,
+        gap: 9,
+        flex: 1,
+        minWidth: 0,
     },
     navLinkLabel: {
         fontSize: 13,
         fontWeight: '600',
+        flexShrink: 1,
     },
     navBadgePill: {
-        paddingHorizontal: 7,
-        paddingVertical: 2,
-        borderRadius: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
         borderWidth: 1,
+        flexShrink: 0,
     },
-    autonomousBadgeText: {
+    navBadgeText: {
         fontSize: 9,
         fontWeight: '700',
-        color: '#3CDDC7',
-        letterSpacing: 0.5,
+        letterSpacing: 0.4,
     },
-    modelStatusBadgeText: {
-        fontSize: 9,
-        fontWeight: '700',
-        letterSpacing: 0.3,
-    },
-    // History Section
-    historyScrollView: {
+    historyList: {
         flex: 1,
         marginTop: 6,
     },
     historyContentContainer: {
         paddingHorizontal: 16,
-        paddingBottom: 8,
+        paddingBottom: 10,
     },
     sectionHeaderRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: 8,
         paddingTop: 10,
-        paddingBottom: 4,
+        paddingBottom: 5,
         paddingHorizontal: 2,
     },
     sectionTitleText: {
         fontSize: 10,
         fontWeight: '700',
         letterSpacing: 0.8,
+        flexShrink: 1,
     },
     sectionBadgeText: {
         fontSize: 9,
         fontWeight: '600',
-        opacity: 0.7,
+        opacity: 0.75,
         letterSpacing: 0.4,
+        flexShrink: 0,
     },
-    // Chat Item
     chatItem: {
         flexDirection: 'row',
         alignItems: 'center',
         paddingVertical: 9,
         paddingHorizontal: 10,
-        borderRadius: 8,
-        marginBottom: 3,
+        borderRadius: 12,
+        marginBottom: 4,
         position: 'relative',
-    },
-    chatItemActive: {
-        borderWidth: 1,
     },
     chatItemInactive: {
         borderWidth: 1,
         borderColor: 'transparent',
     },
     chatItemPressed: {
-        opacity: 0.7,
+        opacity: 0.72,
     },
     activeAccentBar: {
         position: 'absolute',
         left: 0,
-        top: 6,
-        bottom: 6,
+        top: 7,
+        bottom: 7,
         width: 3,
         borderTopRightRadius: 2,
         borderBottomRightRadius: 2,
@@ -1268,10 +1620,12 @@ const styles = StyleSheet.create({
     chatIconWrapper: {
         marginRight: 9,
         marginLeft: 2,
+        flexShrink: 0,
     },
     chatTitle: {
         fontSize: 13,
         flex: 1,
+        minWidth: 0,
         fontWeight: '500',
     },
     chatTitleActive: {
@@ -1281,130 +1635,153 @@ const styles = StyleSheet.create({
         fontSize: 11,
         fontWeight: '600',
         marginLeft: 8,
+        flexShrink: 0,
     },
-    // Bottom Telemetry & Footer
+    chatDeleteBtn: {
+        width: 24,
+        height: 24,
+        borderRadius: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+        marginLeft: 4,
+        flexShrink: 0,
+    },
+    emptyContainer: {
+        paddingVertical: 32,
+        paddingHorizontal: 18,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    emptyHistoryText: {
+        fontSize: 12.5,
+        textAlign: 'center',
+        lineHeight: 18,
+    },
     footerContainer: {
         paddingHorizontal: 16,
         paddingTop: 10,
         borderTopWidth: StyleSheet.hairlineWidth,
     },
     telemetryCard: {
-        padding: 10,
-        borderRadius: 10,
+        padding: 11,
+        borderRadius: 16,
         borderWidth: 1,
         marginBottom: 10,
+        gap: 7,
     },
     telemetryHeaderRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 6,
+        gap: 8,
     },
     telemetryRamGroup: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 5,
+        gap: 6,
+        flex: 1,
+        minWidth: 0,
     },
     telemetryRamText: {
         fontSize: 11,
         fontWeight: '700',
+        flexShrink: 1,
     },
     availBadgePill: {
-        paddingHorizontal: 6,
-        paddingVertical: 1.5,
-        borderRadius: 4,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
         borderWidth: 1,
+        flexShrink: 0,
     },
     telemetryAvailText: {
         fontSize: 10,
         fontWeight: '700',
     },
-    telemetryBarTrack: {
-        height: 4,
-        borderRadius: 2,
-        overflow: 'hidden',
-        marginBottom: 7,
-    },
-    telemetryBarFill: {
-        height: '100%',
-        borderRadius: 2,
-    },
     modelDetailRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 6,
         gap: 8,
     },
     activeModelTitleText: {
-        fontSize: 11,
+        fontSize: 11.5,
         fontWeight: '600',
         flex: 1,
+        minWidth: 0,
     },
     modelLoadedStatusPill: {
-        paddingHorizontal: 6,
-        paddingVertical: 1.5,
-        borderRadius: 4,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
         borderWidth: 1,
+        flexShrink: 0,
     },
     modelLoadedStatusText: {
-        fontSize: 8,
+        fontSize: 8.5,
         fontWeight: '700',
-        letterSpacing: 0.5,
+        letterSpacing: 0.4,
     },
     telemetrySubRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: 8,
     },
     telemetrySubItem: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 5,
+        flex: 1,
+        minWidth: 0,
     },
     telemetryPulseDot: {
         width: 5,
         height: 5,
         borderRadius: 2.5,
-    },
-    telemetryPulseActive: {
-        backgroundColor: '#3CDDC7',
-    },
-    telemetryPulseStandby: {
-        backgroundColor: '#9A9CA5',
+        flexShrink: 0,
     },
     telemetrySubLabel: {
         fontSize: 10,
         fontWeight: '500',
+        flexShrink: 1,
+    },
+    telemetryShieldWrap: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        flexShrink: 0,
     },
     telemetryShieldText: {
         fontSize: 10,
         fontWeight: '700',
     },
-    // Device row
     deviceRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: 8,
     },
     deviceInfoGroup: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
         flex: 1,
-        marginRight: 8,
+        minWidth: 0,
     },
     deviceIconCircle: {
-        width: 28,
-        height: 28,
-        borderRadius: 14,
+        width: 30,
+        height: 30,
+        borderRadius: 15,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
+        flexShrink: 0,
     },
     deviceTextCol: {
         flexDirection: 'column',
         flex: 1,
+        minWidth: 0,
     },
     deviceNameText: {
         fontSize: 11,
@@ -1412,42 +1789,24 @@ const styles = StyleSheet.create({
         lineHeight: 14,
     },
     deviceEngineText: {
-        fontSize: 8,
+        fontSize: 8.5,
         fontWeight: '600',
-        letterSpacing: 0.6,
-        lineHeight: 10,
+        letterSpacing: 0.5,
+        lineHeight: 11,
     },
     controlButtonsGroup: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 6,
+        gap: 7,
+        flexShrink: 0,
     },
     footerIconButton: {
-        width: 32,
-        height: 32,
-        borderRadius: 8,
+        width: 34,
+        height: 34,
+        borderRadius: 17,
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
-    },
-    chatDeleteBtn: {
-        width: 22,
-        height: 22,
-        borderRadius: 11,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginLeft: 6,
-    },
-    emptyContainer: {
-        paddingVertical: 36,
-        paddingHorizontal: 20,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    emptyHistoryText: {
-        fontSize: 13,
-        textAlign: 'center',
-        lineHeight: 18,
     },
 });
 
