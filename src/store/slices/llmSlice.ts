@@ -2421,6 +2421,7 @@ interface LLMState {
   selectedModelId: string;
   loadedModelId: string | null;
   loadingModelId: string | null;
+  loadingBackend: BackendType | null;
   preferredBackend: BackendType;
   activeBackend: string | null;
   modelStatuses: Record<string, ModelState>;
@@ -2448,6 +2449,7 @@ const initialState: LLMState = {
   selectedModelId: 'gemma-4-e2b-it-litert-lm',
   loadedModelId: null,
   loadingModelId: null,
+  loadingBackend: null,
   preferredBackend: 'AUTO',
   activeBackend: null,
   modelStatuses: initialModelStatuses,
@@ -2673,9 +2675,16 @@ const llmSlice = createSlice({
         }
       }
     },
-    startLoadingModel: (state, action: PayloadAction<string>) => {
-      const modelId = action.payload;
+    startLoadingModel: (
+      state,
+      action: PayloadAction<string | { modelId: string; backend?: BackendType }>
+    ) => {
+      const modelId =
+        typeof action.payload === 'string' ? action.payload : action.payload.modelId;
+      const backend =
+        typeof action.payload === 'string' ? null : (action.payload.backend ?? null);
       state.loadingModelId = modelId;
+      state.loadingBackend = backend;
       if (state.modelStatuses[modelId]) {
         state.modelStatuses[modelId].status = 'loading';
         state.modelStatuses[modelId].error = null;
@@ -2690,6 +2699,7 @@ const llmSlice = createSlice({
       const { modelId, error } = action.payload;
       if (state.loadingModelId === modelId) {
         state.loadingModelId = null;
+        state.loadingBackend = null;
       }
       if (state.modelStatuses[modelId]) {
         state.modelStatuses[modelId].status = 'downloaded';
@@ -2716,6 +2726,7 @@ const llmSlice = createSlice({
         }
       }
       state.loadingModelId = null;
+      state.loadingBackend = null;
       state.selectedModelId = modelId;
       state.loadedModelId = modelId;
       if (backend) {
@@ -2738,6 +2749,7 @@ const llmSlice = createSlice({
       };
       if (state.loadingModelId === modelId) {
         state.loadingModelId = null;
+        state.loadingBackend = null;
       }
       if (state.loadedModelId === modelId) {
         state.loadedModelId = null;
@@ -2798,6 +2810,7 @@ const llmSlice = createSlice({
       delete state.modelStatuses[modelId];
       if (state.loadingModelId === modelId) {
         state.loadingModelId = null;
+        state.loadingBackend = null;
       }
       if (state.loadedModelId === modelId) {
         state.loadedModelId = null;

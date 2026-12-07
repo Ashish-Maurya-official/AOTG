@@ -27,6 +27,7 @@ import CpuIcon from '../static/images/SVG/CpuIcon';
 import GpuIcon from '../static/images/SVG/GpuIcon';
 import NpuIcon from '../static/images/SVG/NpuIcon';
 import ModelFamilyIcon from './ModelFamilyIcon';
+import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 interface CustomModelConfigModalProps {
     visible: boolean;
@@ -603,6 +604,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
                     </View>
                 </Reanimated.View>
             </View>
+            <FrostedToastOverlay active={visible} />
         </Modal>
     );
 };

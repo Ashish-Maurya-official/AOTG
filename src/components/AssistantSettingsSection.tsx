@@ -21,6 +21,7 @@ import Reanimated, {
   withSpring,
 } from 'react-native-reanimated';
 import MonochromeSegmentedPills from './MonochromeSegmentedPills';
+import { FrostedToastOverlay } from './FrostedNotificationHost';
 import { useDispatch, useSelector } from 'react-redux';
 import { useTheme } from '../theme/ThemeProvider';
 import { RootState } from '../store/store';
@@ -1355,6 +1356,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             </ScrollView>
           </Reanimated.View>
         </View>
+        <FrostedToastOverlay active={isModelPickerOpen} />
       </Modal>
 
       {/* Voice Picker Modal */}
@@ -1406,6 +1408,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             </ScrollView>
           </Reanimated.View>
         </View>
+        <FrostedToastOverlay active={isVoicePickerOpen} />
       </Modal>
     </View>
   );

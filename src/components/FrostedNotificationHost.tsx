@@ -24,18 +24,22 @@ import Reanimated, {
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeProvider';
 import {
+    ActiveToastState,
     DialogNotificationPayload,
     NotificationEvent,
     NotificationTone,
-    ToastNotificationPayload,
+    TOAST_DISMISS_ANIM_MS,
+    activateToastOverlay,
+    allocateToastOverlayId,
+    dismissAppToast,
     subscribeNotifications,
+    subscribeToastOverlay,
 } from '../services/appNotificationService';
 
 const GLASS_SHEEN_START = { x: 0.5, y: 0 };
 const GLASS_SHEEN_END = { x: 0.5, y: 1 };
 const TOAST_ENTER_SPRING = { damping: 20, stiffness: 260, mass: 0.85 };
 const DIALOG_ENTER_SPRING = { damping: 21, stiffness: 280, mass: 0.88 };
-const DISMISS_ANIM_MS = 170;
 
 const ToneGlyph = memo(({ tone, color, size = 16 }: { tone: NotificationTone; color: string; size?: number }) => {
     if (tone === 'success') {
@@ -88,13 +92,19 @@ const CloseGlyph = memo(({ color, size = 14 }: { color: string; size?: number })
     </Svg>
 ));
 
-interface ThemeStyleMap {
+const DARK_GLASS_SHEEN = ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.0)'];
+const LIGHT_GLASS_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0.0)'];
+
+interface ToastThemeStyleMap {
     toastCard: object;
     toastIconWell: object;
     toastTitle: object;
     toastMessage: object;
     countdownTrack: object;
     countdownFill: object;
+}
+
+interface DialogThemeStyleMap {
     dialogScrim: object;
     dialogCard: object;
     dialogIconHalo: object;
@@ -112,7 +122,7 @@ interface DialogActionButtonProps {
     button: AlertButton;
     isPrimary: boolean;
     isFullWidth: boolean;
-    themeStyles: ThemeStyleMap;
+    themeStyles: DialogThemeStyleMap;
     onTrigger: (button: AlertButton) => void;
 }
 
@@ -161,23 +171,299 @@ const DialogActionButton = memo(({
     );
 });
 
-const FrostedNotificationHost: React.FC = () => {
+export interface FrostedToastOverlayProps {
+    active?: boolean;
+    isRoot?: boolean;
+}
+
+/**
+ * Renders the active toast banner inside the topmost registered window layer
+ * so alerts appear above open native Modal dialogs as well as screen headers.
+ */
+export const FrostedToastOverlay = memo(({
+    active = true,
+    isRoot = false,
+}: FrostedToastOverlayProps) => {
     const { mode } = useTheme();
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
     const { width: windowWidth } = useWindowDimensions();
     const isTablet = windowWidth >= 768;
 
-    const [activeToast, setActiveToast] = useState<ToastNotificationPayload | null>(null);
-    const [activeDialog, setActiveDialog] = useState<DialogNotificationPayload | null>(null);
+    const [overlayId] = useState(allocateToastOverlayId);
+    const [toastState, setToastState] = useState<ActiveToastState | null>(null);
 
-    const autoHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const wasTargetRef = useRef(false);
+    const lastAnimatedToastIdRef = useRef<number | null>(null);
+    const hasDismissAnimatedIdRef = useRef<number | null>(null);
 
     const toastTranslateY = useSharedValue(-96);
     const toastOpacity = useSharedValue(0);
     const toastScale = useSharedValue(0.95);
     const countdownProgress = useSharedValue(1);
+
+    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+    const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
+    const glassSheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
+
+    const cancelToastAnimations = useCallback(() => {
+        cancelAnimation(toastTranslateY);
+        cancelAnimation(toastOpacity);
+        cancelAnimation(toastScale);
+        cancelAnimation(countdownProgress);
+    }, [countdownProgress, toastOpacity, toastScale, toastTranslateY]);
+
+    useEffect(() => cancelToastAnimations, [cancelToastAnimations]);
+
+    useEffect(() => {
+        if (!active) {
+            setToastState(null);
+            return undefined;
+        }
+        const unsubscribe = subscribeToastOverlay(setToastState);
+        const deactivate = activateToastOverlay(overlayId, isRoot);
+        return () => {
+            unsubscribe();
+            deactivate();
+        };
+    }, [active, isRoot, overlayId]);
+
+    const visibleToast =
+        active && toastState !== null && toastState.targetOverlayId === overlayId
+            ? toastState.payload
+            : null;
+    const isVisibleTarget = visibleToast !== null;
+
+    useEffect(() => {
+        if (!isVisibleTarget || !toastState) {
+            if (wasTargetRef.current) {
+                cancelToastAnimations();
+                wasTargetRef.current = false;
+                lastAnimatedToastIdRef.current = null;
+                hasDismissAnimatedIdRef.current = null;
+            }
+            return;
+        }
+
+        if (toastState.isDismissing) {
+            if (!wasTargetRef.current) {
+                cancelToastAnimations();
+                toastTranslateY.value = -96;
+                toastOpacity.value = 0;
+                toastScale.value = 0.95;
+                countdownProgress.value = 0;
+            } else if (hasDismissAnimatedIdRef.current !== toastState.payload.id) {
+                hasDismissAnimatedIdRef.current = toastState.payload.id;
+                cancelAnimation(countdownProgress);
+                toastTranslateY.value = withTiming(-96, { duration: TOAST_DISMISS_ANIM_MS });
+                toastOpacity.value = withTiming(0, { duration: TOAST_DISMISS_ANIM_MS });
+                toastScale.value = withTiming(0.95, { duration: TOAST_DISMISS_ANIM_MS });
+            }
+            wasTargetRef.current = true;
+            return;
+        }
+
+        const isSameActiveToast =
+            wasTargetRef.current && lastAnimatedToastIdRef.current === toastState.payload.id;
+        wasTargetRef.current = true;
+        if (isSameActiveToast) {
+            return;
+        }
+
+        lastAnimatedToastIdRef.current = toastState.payload.id;
+        hasDismissAnimatedIdRef.current = null;
+
+        const now = Date.now();
+        const elapsedMs = Math.max(0, now - toastState.startedAt);
+        const remainingMs = Math.max(0, toastState.expiresAt - now);
+        const progressFraction =
+            toastState.payload.durationMs > 0
+                ? Math.min(1, Math.max(0, remainingMs / toastState.payload.durationMs))
+                : 0;
+
+        cancelToastAnimations();
+        if (elapsedMs < 120) {
+            toastTranslateY.value = -96;
+            toastOpacity.value = 0;
+            toastScale.value = 0.95;
+            countdownProgress.value = 1;
+
+            toastTranslateY.value = withSpring(0, TOAST_ENTER_SPRING);
+            toastOpacity.value = withTiming(1, { duration: 180 });
+            toastScale.value = withSpring(1, TOAST_ENTER_SPRING);
+        } else {
+            toastTranslateY.value = 0;
+            toastOpacity.value = 1;
+            toastScale.value = 1;
+            countdownProgress.value = progressFraction;
+        }
+
+        if (remainingMs > 0) {
+            countdownProgress.value = withTiming(0, {
+                duration: remainingMs,
+                easing: Easing.linear,
+            });
+        } else {
+            countdownProgress.value = 0;
+        }
+    }, [
+        cancelToastAnimations,
+        countdownProgress,
+        isVisibleTarget,
+        toastOpacity,
+        toastScale,
+        toastState,
+        toastTranslateY,
+    ]);
+
+    const panResponder = useMemo(
+        () =>
+            PanResponder.create({
+                onMoveShouldSetPanResponder: (_, gesture) =>
+                    Math.abs(gesture.dy) > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
+                onPanResponderMove: (_, gesture) => {
+                    if (gesture.dy < 0) {
+                        toastTranslateY.value = gesture.dy;
+                    }
+                },
+                onPanResponderRelease: (_, gesture) => {
+                    if (gesture.dy < -24 || gesture.vy < -0.35) {
+                        dismissAppToast();
+                    } else {
+                        toastTranslateY.value = withSpring(0, TOAST_ENTER_SPRING);
+                    }
+                },
+                onPanResponderTerminate: () => {
+                    toastTranslateY.value = withSpring(0, TOAST_ENTER_SPRING);
+                },
+            }),
+        [toastTranslateY],
+    );
+
+    const toastAnimatedStyle = useAnimatedStyle(() => ({
+        opacity: toastOpacity.value,
+        transform: [{ translateY: toastTranslateY.value }, { scale: toastScale.value }],
+    }));
+
+    const countdownAnimatedStyle = useAnimatedStyle(() => ({
+        transform: [{ scaleX: countdownProgress.value }],
+    }));
+
+    const toastContainerStyle = useMemo(
+        () => ({
+            top: Math.max(insets.top + 8, 16),
+            paddingHorizontal: isTablet ? 24 : 14,
+        }),
+        [insets.top, isTablet],
+    );
+
+    const toastWidthStyle = useMemo(
+        () => ({
+            maxWidth: isTablet ? 460 : Math.max(240, windowWidth - 28),
+        }),
+        [isTablet, windowWidth],
+    );
+
+    const themeStyles = useMemo<ToastThemeStyleMap>(
+        () =>
+            StyleSheet.create({
+                toastCard: {
+                    backgroundColor: isDark ? 'rgba(18, 19, 23, 0.94)' : 'rgba(250, 250, 252, 0.96)',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(9, 10, 13, 0.15)',
+                },
+                toastIconWell: {
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(9, 10, 13, 0.06)',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(9, 10, 13, 0.12)',
+                },
+                toastTitle: {
+                    color: primaryInk,
+                },
+                toastMessage: {
+                    color: secondaryInk,
+                },
+                countdownTrack: {
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(9, 10, 13, 0.10)',
+                },
+                countdownFill: {
+                    backgroundColor: primaryInk,
+                },
+            }),
+        [isDark, primaryInk, secondaryInk],
+    );
+
+    if (!visibleToast) {
+        return null;
+    }
+
+    return (
+        <View pointerEvents="box-none" style={[styles.toastOuter, toastContainerStyle]}>
+            <Reanimated.View
+                testID="frosted-toast-card"
+                {...panResponder.panHandlers}
+                style={[
+                    styles.toastCard,
+                    themeStyles.toastCard,
+                    toastWidthStyle,
+                    toastAnimatedStyle,
+                ]}>
+                <LinearGradient
+                    pointerEvents="none"
+                    colors={glassSheenColors}
+                    start={GLASS_SHEEN_START}
+                    end={GLASS_SHEEN_END}
+                    style={StyleSheet.absoluteFill}
+                />
+                <View style={styles.toastRow}>
+                    <View style={[styles.toastIconWell, themeStyles.toastIconWell]}>
+                        <ToneGlyph tone={visibleToast.tone} color={primaryInk} size={16} />
+                    </View>
+                    <View style={styles.toastTextCol}>
+                        <Text
+                            style={[styles.toastTitle, themeStyles.toastTitle]}
+                            numberOfLines={1}
+                            ellipsizeMode="tail">
+                            {visibleToast.title}
+                        </Text>
+                        {visibleToast.message ? (
+                            <Text
+                                style={[styles.toastMessage, themeStyles.toastMessage]}
+                                numberOfLines={2}
+                                ellipsizeMode="tail">
+                                {visibleToast.message}
+                            </Text>
+                        ) : null}
+                    </View>
+                    <Pressable
+                        testID="frosted-toast-close"
+                        style={styles.toastCloseBtn}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Dismiss notification"
+                        onPress={dismissAppToast}>
+                        <CloseGlyph color={secondaryInk} size={14} />
+                    </Pressable>
+                </View>
+                <View style={[styles.countdownTrack, themeStyles.countdownTrack]}>
+                    <Reanimated.View
+                        style={[
+                            styles.countdownFill,
+                            themeStyles.countdownFill,
+                            countdownAnimatedStyle,
+                        ]}
+                    />
+                </View>
+            </Reanimated.View>
+        </View>
+    );
+});
+
+const FrostedNotificationHost: React.FC = () => {
+    const { mode } = useTheme();
+    const isDark = mode === 'dark';
+    const { width: windowWidth } = useWindowDimensions();
+    const isTablet = windowWidth >= 768;
+
+    const [activeDialog, setActiveDialog] = useState<DialogNotificationPayload | null>(null);
 
     const dialogScale = useSharedValue(0.92);
     const dialogOpacity = useSharedValue(0);
@@ -185,47 +471,11 @@ const FrostedNotificationHost: React.FC = () => {
     const primaryInk = isDark ? '#FFFFFF' : '#09090B';
     const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
     const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
-
-    const glassSheenColors = useMemo(
-        () =>
-            isDark
-                ? ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.0)']
-                : ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0.0)'],
-        [isDark],
-    );
-
-    const clearToastTimers = useCallback(() => {
-        if (autoHideTimerRef.current) {
-            clearTimeout(autoHideTimerRef.current);
-            autoHideTimerRef.current = null;
-        }
-        if (exitTimerRef.current) {
-            clearTimeout(exitTimerRef.current);
-            exitTimerRef.current = null;
-        }
-    }, []);
-
-    const dismissToast = useCallback(() => {
-        clearToastTimers();
-        cancelAnimation(countdownProgress);
-        toastTranslateY.value = withTiming(-96, { duration: DISMISS_ANIM_MS });
-        toastOpacity.value = withTiming(0, { duration: DISMISS_ANIM_MS });
-        toastScale.value = withTiming(0.95, { duration: DISMISS_ANIM_MS });
-
-        exitTimerRef.current = setTimeout(() => {
-            exitTimerRef.current = null;
-            setActiveToast(null);
-        }, DISMISS_ANIM_MS);
-    }, [clearToastTimers, countdownProgress, toastOpacity, toastScale, toastTranslateY]);
-
-    const dismissToastRef = useRef(dismissToast);
-    dismissToastRef.current = dismissToast;
+    const glassSheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
 
     useEffect(() => {
         const unsubscribe = subscribeNotifications((event: NotificationEvent) => {
             if (event.kind === 'toast') {
-                clearToastTimers();
-                setActiveToast(event.payload);
                 try {
                     ReactNativeHapticFeedback.trigger(
                         event.payload.tone === 'error' ? 'notificationWarning' : 'impactLight',
@@ -249,55 +499,10 @@ const FrostedNotificationHost: React.FC = () => {
 
         return () => {
             unsubscribe();
-            clearToastTimers();
-            cancelAnimation(toastTranslateY);
-            cancelAnimation(toastOpacity);
-            cancelAnimation(toastScale);
-            cancelAnimation(countdownProgress);
             cancelAnimation(dialogScale);
             cancelAnimation(dialogOpacity);
         };
-    }, [
-        clearToastTimers,
-        countdownProgress,
-        dialogOpacity,
-        dialogScale,
-        toastOpacity,
-        toastScale,
-        toastTranslateY,
-    ]);
-
-    useEffect(() => {
-        if (!activeToast) {
-            return;
-        }
-
-        clearToastTimers();
-        toastTranslateY.value = -96;
-        toastOpacity.value = 0;
-        toastScale.value = 0.95;
-        countdownProgress.value = 1;
-
-        toastTranslateY.value = withSpring(0, TOAST_ENTER_SPRING);
-        toastOpacity.value = withTiming(1, { duration: 180 });
-        toastScale.value = withSpring(1, TOAST_ENTER_SPRING);
-        countdownProgress.value = withTiming(0, {
-            duration: activeToast.durationMs,
-            easing: Easing.linear,
-        });
-
-        autoHideTimerRef.current = setTimeout(() => {
-            autoHideTimerRef.current = null;
-            dismissToastRef.current();
-        }, activeToast.durationMs);
-    }, [
-        activeToast,
-        clearToastTimers,
-        countdownProgress,
-        toastOpacity,
-        toastScale,
-        toastTranslateY,
-    ]);
+    }, [dialogOpacity, dialogScale]);
 
     useEffect(() => {
         if (!activeDialog) {
@@ -309,58 +514,10 @@ const FrostedNotificationHost: React.FC = () => {
         dialogOpacity.value = withTiming(1, { duration: 180 });
     }, [activeDialog, dialogOpacity, dialogScale]);
 
-    const panResponder = useMemo(
-        () =>
-            PanResponder.create({
-                onMoveShouldSetPanResponder: (_, gesture) =>
-                    Math.abs(gesture.dy) > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
-                onPanResponderMove: (_, gesture) => {
-                    if (gesture.dy < 0) {
-                        toastTranslateY.value = gesture.dy;
-                    }
-                },
-                onPanResponderRelease: (_, gesture) => {
-                    if (gesture.dy < -24 || gesture.vy < -0.35) {
-                        dismissToastRef.current();
-                    } else {
-                        toastTranslateY.value = withSpring(0, TOAST_ENTER_SPRING);
-                    }
-                },
-                onPanResponderTerminate: () => {
-                    toastTranslateY.value = withSpring(0, TOAST_ENTER_SPRING);
-                },
-            }),
-        [toastTranslateY],
-    );
-
-    const toastAnimatedStyle = useAnimatedStyle(() => ({
-        opacity: toastOpacity.value,
-        transform: [{ translateY: toastTranslateY.value }, { scale: toastScale.value }],
-    }));
-
-    const countdownAnimatedStyle = useAnimatedStyle(() => ({
-        transform: [{ scaleX: countdownProgress.value }],
-    }));
-
     const dialogAnimatedStyle = useAnimatedStyle(() => ({
         opacity: dialogOpacity.value,
         transform: [{ scale: dialogScale.value }],
     }));
-
-    const toastContainerStyle = useMemo(
-        () => ({
-            top: Math.max(insets.top + 8, 16),
-            paddingHorizontal: isTablet ? 24 : 14,
-        }),
-        [insets.top, isTablet],
-    );
-
-    const toastWidthStyle = useMemo(
-        () => ({
-            maxWidth: isTablet ? 460 : Math.max(240, windowWidth - 28),
-        }),
-        [isTablet, windowWidth],
-    );
 
     const dialogWidthStyle = useMemo(
         () => ({
@@ -376,29 +533,9 @@ const FrostedNotificationHost: React.FC = () => {
         [isTablet],
     );
 
-    const themeStyles = useMemo<ThemeStyleMap>(
+    const themeStyles = useMemo<DialogThemeStyleMap>(
         () =>
             StyleSheet.create({
-                toastCard: {
-                    backgroundColor: isDark ? 'rgba(18, 19, 23, 0.94)' : 'rgba(250, 250, 252, 0.96)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(9, 10, 13, 0.15)',
-                },
-                toastIconWell: {
-                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(9, 10, 13, 0.06)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(9, 10, 13, 0.12)',
-                },
-                toastTitle: {
-                    color: primaryInk,
-                },
-                toastMessage: {
-                    color: secondaryInk,
-                },
-                countdownTrack: {
-                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(9, 10, 13, 0.10)',
-                },
-                countdownFill: {
-                    backgroundColor: primaryInk,
-                },
                 dialogScrim: {
                     backgroundColor: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.42)',
                 },
@@ -490,66 +627,7 @@ const FrostedNotificationHost: React.FC = () => {
 
     return (
         <>
-            {activeToast ? (
-                <View pointerEvents="box-none" style={[styles.toastOuter, toastContainerStyle]}>
-                    <Reanimated.View
-                        testID="frosted-toast-card"
-                        {...panResponder.panHandlers}
-                        style={[
-                            styles.toastCard,
-                            themeStyles.toastCard,
-                            toastWidthStyle,
-                            toastAnimatedStyle,
-                        ]}>
-                        <LinearGradient
-                            pointerEvents="none"
-                            colors={glassSheenColors}
-                            start={GLASS_SHEEN_START}
-                            end={GLASS_SHEEN_END}
-                            style={StyleSheet.absoluteFill}
-                        />
-                        <View style={styles.toastRow}>
-                            <View style={[styles.toastIconWell, themeStyles.toastIconWell]}>
-                                <ToneGlyph tone={activeToast.tone} color={primaryInk} size={16} />
-                            </View>
-                            <View style={styles.toastTextCol}>
-                                <Text
-                                    style={[styles.toastTitle, themeStyles.toastTitle]}
-                                    numberOfLines={1}
-                                    ellipsizeMode="tail">
-                                    {activeToast.title}
-                                </Text>
-                                {activeToast.message ? (
-                                    <Text
-                                        style={[styles.toastMessage, themeStyles.toastMessage]}
-                                        numberOfLines={2}
-                                        ellipsizeMode="tail">
-                                        {activeToast.message}
-                                    </Text>
-                                ) : null}
-                            </View>
-                            <Pressable
-                                testID="frosted-toast-close"
-                                style={styles.toastCloseBtn}
-                                hitSlop={8}
-                                accessibilityRole="button"
-                                accessibilityLabel="Dismiss notification"
-                                onPress={dismissToast}>
-                                <CloseGlyph color={secondaryInk} size={14} />
-                            </Pressable>
-                        </View>
-                        <View style={[styles.countdownTrack, themeStyles.countdownTrack]}>
-                            <Reanimated.View
-                                style={[
-                                    styles.countdownFill,
-                                    themeStyles.countdownFill,
-                                    countdownAnimatedStyle,
-                                ]}
-                            />
-                        </View>
-                    </Reanimated.View>
-                </View>
-            ) : null}
+            <FrostedToastOverlay isRoot />
 
             <Modal
                 visible={activeDialog !== null}
@@ -617,6 +695,7 @@ const FrostedNotificationHost: React.FC = () => {
                         </Reanimated.View>
                     ) : null}
                 </View>
+                <FrostedToastOverlay active={activeDialog !== null} />
             </Modal>
         </>
     );
@@ -628,8 +707,8 @@ const styles = StyleSheet.create({
         left: 0,
         right: 0,
         alignItems: 'center',
-        zIndex: 9999,
-        elevation: 24,
+        zIndex: 200000,
+        elevation: 48,
     },
     toastCard: {
         width: '100%',

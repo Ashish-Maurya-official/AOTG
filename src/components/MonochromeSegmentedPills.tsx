@@ -1,6 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  I18nManager,
   LayoutChangeEvent,
+  PixelRatio,
   Pressable,
   StyleSheet,
   Text,
@@ -18,6 +20,25 @@ const SPRING_CONFIG = {
   stiffness: 260,
   mass: 0.8,
 };
+
+function getThumbGeometry(
+  innerWidth: number,
+  count: number,
+  index: number,
+): { x: number; width: number } {
+  if (innerWidth <= 0 || count <= 0) {
+    return { x: 0, width: 0 };
+  }
+  const scale = PixelRatio.get() || 1;
+  const clampedIndex = Math.min(Math.max(0, index), count - 1);
+  const visualIndex = I18nManager.isRTL ? count - 1 - clampedIndex : clampedIndex;
+  const start = Math.round(((visualIndex * innerWidth) / count) * scale) / scale;
+  const end = Math.round((((visualIndex + 1) * innerWidth) / count) * scale) / scale;
+  return {
+    x: start,
+    width: Math.max(0, end - start),
+  };
+}
 
 export interface PillOption<T extends string | number> {
   key: T;
@@ -93,10 +114,11 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
   accessibilityLabel,
 }: MonochromeSegmentedPillsProps<T>) {
   const [hasMeasured, setHasMeasured] = useState(false);
-  const innerWidthSV = useSharedValue(0);
+  const innerWidthRef = useRef(0);
   const thumbXSV = useSharedValue(0);
+  const thumbWidthSV = useSharedValue(0);
   const countRef = useRef(options.length);
-  countRef.current = Math.max(1, options.length);
+  countRef.current = options.length;
 
   const selectedIndex = useMemo(() => {
     const idx = options.findIndex(opt => opt.key === selectedKey);
@@ -105,37 +127,41 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
   const selectedIndexRef = useRef(selectedIndex);
   selectedIndexRef.current = selectedIndex;
 
-  const handleLayout = useCallback(
+  const handleInnerLayout = useCallback(
     (e: LayoutChangeEvent) => {
-      const innerWidth = Math.max(0, e.nativeEvent.layout.width - TRACK_PADDING * 2);
-      if (innerWidth <= 0) return;
-      const cellWidth = innerWidth / countRef.current;
-      innerWidthSV.value = innerWidth;
-      thumbXSV.value = selectedIndexRef.current * cellWidth;
-      if (!hasMeasured) {
-        setHasMeasured(true);
-      }
+      const innerWidth = e.nativeEvent.layout.width;
+      if (innerWidth <= 0 || innerWidthRef.current === innerWidth) return;
+      innerWidthRef.current = innerWidth;
+      const { x, width } = getThumbGeometry(
+        innerWidth,
+        countRef.current,
+        selectedIndexRef.current,
+      );
+      thumbXSV.value = x;
+      thumbWidthSV.value = width;
+      setHasMeasured(prev => (prev ? prev : true));
     },
-    [hasMeasured, innerWidthSV, thumbXSV],
+    [thumbWidthSV, thumbXSV],
   );
 
   useEffect(() => {
-    if (!hasMeasured || innerWidthSV.value <= 0) return;
-    const cellWidth = innerWidthSV.value / Math.max(1, options.length);
-    thumbXSV.value = withSpring(selectedIndex * cellWidth, SPRING_CONFIG);
-  }, [hasMeasured, innerWidthSV, options.length, selectedIndex, thumbXSV]);
+    if (!hasMeasured || innerWidthRef.current <= 0) return;
+    const { x, width } = getThumbGeometry(
+      innerWidthRef.current,
+      options.length,
+      selectedIndex,
+    );
+    thumbWidthSV.value = width;
+    thumbXSV.value = withSpring(x, SPRING_CONFIG);
+  }, [hasMeasured, options.length, selectedIndex, thumbWidthSV, thumbXSV]);
 
   const thumbAnimatedStyle = useAnimatedStyle(() => {
-    const cellWidth =
-      innerWidthSV.value > 0
-        ? innerWidthSV.value / Math.max(1, options.length)
-        : 0;
     return {
-      width: cellWidth,
-      opacity: cellWidth > 0 ? 1 : 0,
+      width: thumbWidthSV.value,
+      opacity: thumbWidthSV.value > 0 ? 1 : 0,
       transform: [{ translateX: thumbXSV.value }],
     };
-  }, [options.length]);
+  }, [thumbWidthSV, thumbXSV]);
 
   const themeStyles = useMemo(
     () =>
@@ -166,30 +192,31 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
 
   return (
     <View
-      onLayout={handleLayout}
       accessibilityRole="radiogroup"
       accessibilityLabel={accessibilityLabel}
       style={[styles.track, themeStyles.track]}>
-      <Reanimated.View
-        pointerEvents="none"
-        style={[
-          styles.slidingThumb,
-          themeStyles.activeThumb,
-          thumbAnimatedStyle,
-        ]}
-      />
-      {options.map(option => (
-        <PillItem
-          key={String(option.key)}
-          option={option}
-          selected={option.key === selectedKey}
-          showStaticPill={!hasMeasured}
-          onSelect={onSelect}
-          fallbackPillStyle={themeStyles.activeThumb}
-          activeTextStyle={themeStyles.activeText}
-          inactiveTextStyle={themeStyles.inactiveText}
+      <View onLayout={handleInnerLayout} style={styles.trackInner}>
+        <Reanimated.View
+          pointerEvents="none"
+          style={[
+            styles.slidingThumb,
+            themeStyles.activeThumb,
+            thumbAnimatedStyle,
+          ]}
         />
-      ))}
+        {options.map(option => (
+          <PillItem
+            key={String(option.key)}
+            option={option}
+            selected={option.key === selectedKey}
+            showStaticPill={!hasMeasured}
+            onSelect={onSelect}
+            fallbackPillStyle={themeStyles.activeThumb}
+            activeTextStyle={themeStyles.activeText}
+            inactiveTextStyle={themeStyles.inactiveText}
+          />
+        ))}
+      </View>
     </View>
   );
 }
@@ -202,18 +229,20 @@ export default MonochromeSegmentedPills;
 
 const styles = StyleSheet.create({
   track: {
-    flexDirection: 'row',
-    position: 'relative',
     borderRadius: 999,
     borderWidth: 1,
     padding: TRACK_PADDING,
     overflow: 'hidden',
   },
+  trackInner: {
+    flexDirection: 'row',
+    position: 'relative',
+  },
   slidingThumb: {
     position: 'absolute',
-    top: TRACK_PADDING,
-    bottom: TRACK_PADDING,
-    left: TRACK_PADDING,
+    top: 0,
+    bottom: 0,
+    left: 0,
     borderRadius: 999,
     borderWidth: 1,
     shadowColor: '#000',

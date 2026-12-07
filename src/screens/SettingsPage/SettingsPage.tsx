@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from '
 import {
     AppState,
     Dimensions,
+    LayoutChangeEvent,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -17,10 +18,11 @@ import LinearGradient from 'react-native-linear-gradient';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import Reanimated, {
     Easing,
+    Extrapolation,
+    cancelAnimation,
     interpolate,
     useAnimatedStyle,
     useSharedValue,
-    withSpring,
     withTiming,
 } from 'react-native-reanimated';
 import { useTheme } from '../../theme/ThemeProvider';
@@ -108,6 +110,8 @@ const TONE_OPTIONS: { key: ResponseTone; label: string }[] = [
 
 const AMBIENT_START = { x: 0.5, y: 0 };
 const AMBIENT_END = { x: 0.5, y: 1 };
+const ACCORDION_DURATION_MS = 240;
+const ACCORDION_EASING = Easing.bezier(0.22, 1, 0.36, 1);
 
 const ChevronGlyph = memo(({ color, size = 18 }: { color: string; size?: number }) => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -165,9 +169,8 @@ interface GlassCategorySectionProps {
     id: CategoryId;
     title: string;
     summaryPill: string;
-    expanded: boolean;
+    defaultExpanded?: boolean;
     isDark: boolean;
-    onToggle: (id: CategoryId) => void;
     cardStyle: object;
     cardExpandedStyle: object;
     iconBoxStyle: object;
@@ -183,9 +186,8 @@ const GlassCategorySection = memo(
         id,
         title,
         summaryPill,
-        expanded,
+        defaultExpanded = false,
         isDark,
-        onToggle,
         cardStyle,
         cardExpandedStyle,
         iconBoxStyle,
@@ -195,47 +197,62 @@ const GlassCategorySection = memo(
         dividerStyle,
         children,
     }: GlassCategorySectionProps) => {
-        const chevronSV = useSharedValue(expanded ? 1 : 0);
-        const dropSV = useSharedValue(expanded ? 1 : 0);
+        const [expanded, setExpanded] = useState(defaultExpanded);
+        const expandedRef = useRef(defaultExpanded);
+        const progressSV = useSharedValue(defaultExpanded ? 1 : 0);
+        const contentHeightSV = useSharedValue(0);
+        const contentHeightRef = useRef(0);
 
         useEffect(() => {
-            chevronSV.value = withTiming(expanded ? 1 : 0, {
-                duration: 220,
-                easing: Easing.out(Easing.cubic),
-            });
-            if (expanded) {
-                dropSV.value = 0;
-                dropSV.value = withSpring(1, {
-                    damping: 22,
-                    stiffness: 250,
-                    mass: 0.85,
-                });
-            } else {
-                dropSV.value = 0;
-            }
-        }, [chevronSV, dropSV, expanded]);
+            return () => {
+                cancelAnimation(progressSV);
+            };
+        }, [progressSV]);
+
+        const handleBodyLayout = useCallback(
+            (event: LayoutChangeEvent) => {
+                const nextHeight = event.nativeEvent.layout.height;
+                if (nextHeight > 0 && Math.abs(contentHeightRef.current - nextHeight) > 0.5) {
+                    contentHeightRef.current = nextHeight;
+                    contentHeightSV.value = nextHeight;
+                }
+            },
+            [contentHeightSV],
+        );
 
         const chevronAnimStyle = useAnimatedStyle(
             () => ({
-                transform: [{ rotate: `${Math.round(chevronSV.value * 180)}deg` }],
+                transform: [{ rotate: `${Math.round(progressSV.value * 180)}deg` }],
             }),
-            [],
+            [progressSV],
         );
 
-        const dropAnimStyle = useAnimatedStyle(
+        const badgeAnimStyle = useAnimatedStyle(
             () => ({
-                opacity: dropSV.value,
-                transform: [
-                    { translateY: interpolate(dropSV.value, [0, 1], [-10, 0]) },
-                    { scale: interpolate(dropSV.value, [0, 1], [0.985, 1]) },
-                ],
+                opacity: interpolate(progressSV.value, [0, 0.45], [1, 0], Extrapolation.CLAMP),
             }),
-            [],
+            [progressSV],
         );
+
+        const clipAnimStyle = useAnimatedStyle(() => {
+            const h = contentHeightSV.value;
+            if (h <= 0) {
+                return { height: 0 };
+            }
+            return {
+                height: Math.max(0, progressSV.value * h),
+            };
+        }, [contentHeightSV, progressSV]);
 
         const handlePress = useCallback(() => {
-            onToggle(id);
-        }, [id, onToggle]);
+            const next = !expandedRef.current;
+            expandedRef.current = next;
+            progressSV.value = withTiming(next ? 1 : 0, {
+                duration: ACCORDION_DURATION_MS,
+                easing: ACCORDION_EASING,
+            });
+            setExpanded(next);
+        }, [progressSV]);
 
         const getHeaderStyle = useCallback(
             ({ pressed }: { pressed: boolean }) => [
@@ -273,27 +290,30 @@ const GlassCategorySection = memo(
                     </View>
 
                     <View style={styles.accordionHeaderRight}>
-                        {!expanded ? (
-                            <View style={[styles.summaryBadge, pillStyle]}>
-                                <Text numberOfLines={1} style={[styles.summaryBadgeText, pillTextStyle]}>
-                                    {summaryPill}
-                                </Text>
-                            </View>
-                        ) : null}
+                        <Reanimated.View
+                            pointerEvents="none"
+                            style={[styles.summaryBadge, pillStyle, badgeAnimStyle]}>
+                            <Text numberOfLines={1} style={[styles.summaryBadgeText, pillTextStyle]}>
+                                {summaryPill}
+                            </Text>
+                        </Reanimated.View>
                         <Reanimated.View style={chevronAnimStyle}>
                             <ChevronGlyph color={iconColor} size={18} />
                         </Reanimated.View>
                     </View>
                 </Pressable>
 
-                {expanded ? (
-                    <Reanimated.View
-                        testID={`settings-category-body-${id}`}
-                        style={[styles.accordionBody, dropAnimStyle]}>
+                <Reanimated.View
+                    testID={`settings-category-body-${id}`}
+                    pointerEvents={expanded ? 'auto' : 'none'}
+                    accessibilityElementsHidden={!expanded}
+                    importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
+                    style={[styles.accordionClip, clipAnimStyle]}>
+                    <View onLayout={handleBodyLayout} style={styles.accordionBody}>
                         <View style={[styles.accordionDivider, dividerStyle]} />
                         {children}
-                    </Reanimated.View>
-                ) : null}
+                    </View>
+                </Reanimated.View>
             </View>
         );
     },
@@ -477,18 +497,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     const [modelsDirectory, setModelsDirectory] = useState('');
     const [copiedPath, setCopiedPath] = useState(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    const [expandedCategories, setExpandedCategories] = useState<Record<CategoryId, boolean>>({
-        appearance: false,
-        engine: true,
-        voice: false,
-        agent: false,
-        storage: false,
-    });
-
-    const handleToggleCategory = useCallback((id: CategoryId) => {
-        setExpandedCategories(prev => ({ ...prev, [id]: !prev[id] }));
-    }, []);
 
     useEffect(() => {
         let cancelled = false;
@@ -848,9 +856,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         id="appearance"
                         title="Appearance"
                         summaryPill={appearanceSummaryPill}
-                        expanded={expandedCategories.appearance}
                         isDark={isDark}
-                        onToggle={handleToggleCategory}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
@@ -878,9 +884,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         id="engine"
                         title="AI Engine & Inference"
                         summaryPill={engineSummaryPill}
-                        expanded={expandedCategories.engine}
+                        defaultExpanded
                         isDark={isDark}
-                        onToggle={handleToggleCategory}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
@@ -1002,9 +1007,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         id="voice"
                         title="Voice & Hands-Free Assistant"
                         summaryPill={voiceSummaryPill}
-                        expanded={expandedCategories.voice}
                         isDark={isDark}
-                        onToggle={handleToggleCategory}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
@@ -1020,9 +1023,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         id="agent"
                         title="Online Tools & Device Agent"
                         summaryPill={agentSummaryPill}
-                        expanded={expandedCategories.agent}
                         isDark={isDark}
-                        onToggle={handleToggleCategory}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
@@ -1087,9 +1088,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         id="storage"
                         title="Storage, Data & Privacy"
                         summaryPill={totalDownloadedSizeGB}
-                        expanded={expandedCategories.storage}
                         isDark={isDark}
-                        onToggle={handleToggleCategory}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
@@ -1270,7 +1269,14 @@ const styles = StyleSheet.create({
         fontWeight: '700',
         letterSpacing: 0.4,
     },
+    accordionClip: {
+        overflow: 'hidden',
+    },
     accordionBody: {
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        right: 0,
         paddingHorizontal: 16,
         paddingBottom: 16,
     },

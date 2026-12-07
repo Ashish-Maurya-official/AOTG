@@ -56,6 +56,7 @@ import {
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
 import CameraPickerModal from '../../components/CameraPickerModal';
+import { FrostedToastOverlay } from '../../components/FrostedNotificationHost';
 import type { CameraMediaResult } from '../../services/cameraPickerService';
 import AgentToolActivity from '../../components/AgentToolActivity';
 import GroupedSourcesBar from '../../components/GroupedSourcesBar';
@@ -75,7 +76,11 @@ import PermissionModal from '../../components/PermissionModal';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
 import liveAudioService from '../../services/liveAudioService';
-import LLMService, { estimateTokens, RESPONSE_RESERVE_TOKENS } from '../../services/llmService';
+import LLMService, {
+    estimateTokens,
+    resolveBackendChain,
+    RESPONSE_RESERVE_TOKENS,
+} from '../../services/llmService';
 import {
     extractLastTwoChats,
     formatCurrentTimestamp,
@@ -1397,9 +1402,15 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
 
             isAutoLoadingRef.current = true;
-            dispatch(startLoadingModel(selectedModel.id));
+            const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
+            const targetBackend =
+                resolveBackendChain(
+                    modelPath,
+                    preferredBackend,
+                    selectedModel.supportedBackends,
+                )[0] || 'CPU';
+            dispatch(startLoadingModel({ modelId: selectedModel.id, backend: targetBackend }));
             try {
-                const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
                 const result = await loadModel(
                     modelPath,
                     preferredBackend,
@@ -2969,6 +2980,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         </Zoom>
                     )}
                 </View>
+                <FrostedToastOverlay active={!!fullscreenImage} />
             </Modal>
         </View>
     );

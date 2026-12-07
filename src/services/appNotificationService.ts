@@ -31,10 +31,28 @@ export type NotificationEvent =
     | { kind: 'toast'; payload: ToastNotificationPayload }
     | { kind: 'dialog'; payload: DialogNotificationPayload };
 
+export const TOAST_DISMISS_ANIM_MS = 170;
+
+export interface ActiveToastState {
+    payload: ToastNotificationPayload;
+    startedAt: number;
+    expiresAt: number;
+    isDismissing: boolean;
+    targetOverlayId: number | null;
+}
+
 type NotificationListener = (event: NotificationEvent) => void;
+type ToastOverlayListener = (state: ActiveToastState | null) => void;
 
 const listeners = new Set<NotificationListener>();
+const toastOverlayListeners = new Set<ToastOverlayListener>();
 let nextNotificationId = 0;
+let nextToastOverlayId = 0;
+let rootOverlayId: number | null = null;
+let modalOverlayIds: number[] = [];
+let activeToastState: ActiveToastState | null = null;
+let toastAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
+let toastDismissTimer: ReturnType<typeof setTimeout> | null = null;
 
 const ERROR_PATTERN =
     /\b(error|failed|failure|denied|invalid|unavailable|cannot|unable|exceeded|full|corrupt|crash|mismatch)\b/i;
@@ -71,7 +89,89 @@ export const subscribeNotifications = (listener: NotificationListener): (() => v
     };
 };
 
-export const hasNotificationHostListener = (): boolean => listeners.size > 0;
+export const allocateToastOverlayId = (): number => ++nextToastOverlayId;
+
+const getTargetOverlayId = (): number | null => {
+    if (modalOverlayIds.length > 0) {
+        return modalOverlayIds[modalOverlayIds.length - 1];
+    }
+    return rootOverlayId;
+};
+
+const clearToastTimers = (): void => {
+    if (toastAutoHideTimer) {
+        clearTimeout(toastAutoHideTimer);
+        toastAutoHideTimer = null;
+    }
+    if (toastDismissTimer) {
+        clearTimeout(toastDismissTimer);
+        toastDismissTimer = null;
+    }
+};
+
+const notifyToastOverlayListeners = (): void => {
+    if (activeToastState) {
+        const targetOverlayId = getTargetOverlayId();
+        if (activeToastState.targetOverlayId !== targetOverlayId) {
+            activeToastState = {
+                ...activeToastState,
+                targetOverlayId,
+            };
+        }
+    }
+    toastOverlayListeners.forEach((listener) => {
+        listener(activeToastState);
+    });
+};
+
+export const activateToastOverlay = (overlayId: number, isRoot = false): (() => void) => {
+    if (isRoot) {
+        rootOverlayId = overlayId;
+    } else {
+        modalOverlayIds = [...modalOverlayIds.filter((id) => id !== overlayId), overlayId];
+    }
+    notifyToastOverlayListeners();
+
+    return () => {
+        if (isRoot) {
+            if (rootOverlayId === overlayId) {
+                rootOverlayId = null;
+            }
+        } else {
+            modalOverlayIds = modalOverlayIds.filter((id) => id !== overlayId);
+        }
+        notifyToastOverlayListeners();
+    };
+};
+
+export const subscribeToastOverlay = (listener: ToastOverlayListener): (() => void) => {
+    toastOverlayListeners.add(listener);
+    listener(activeToastState);
+    return () => {
+        toastOverlayListeners.delete(listener);
+    };
+};
+
+export const dismissAppToast = (): void => {
+    if (!activeToastState || activeToastState.isDismissing) {
+        return;
+    }
+    clearToastTimers();
+    activeToastState = {
+        ...activeToastState,
+        isDismissing: true,
+    };
+    notifyToastOverlayListeners();
+
+    toastDismissTimer = setTimeout(() => {
+        toastDismissTimer = null;
+        activeToastState = null;
+        notifyToastOverlayListeners();
+    }, TOAST_DISMISS_ANIM_MS);
+};
+
+export const hasNotificationHostListener = (): boolean =>
+    listeners.size > 0 || toastOverlayListeners.size > 0;
 
 const emitNotification = (event: NotificationEvent): void => {
     listeners.forEach((listener) => {
@@ -80,23 +180,40 @@ const emitNotification = (event: NotificationEvent): void => {
 };
 
 export const showAppToast = (options: ToastNotificationOptions): void => {
-    if (listeners.size === 0) {
+    if (!hasNotificationHostListener()) {
         Alert.alert(options.title, options.message);
         return;
     }
 
     const messageLength = options.message?.length ?? 0;
     const defaultDuration = messageLength > 72 ? 4200 : 3200;
+    const payload: ToastNotificationPayload = {
+        id: ++nextNotificationId,
+        title: options.title,
+        message: options.message,
+        tone: options.tone ?? inferNotificationTone(options.title, options.message),
+        durationMs: options.durationMs ?? defaultDuration,
+    };
+
+    clearToastTimers();
+    const now = Date.now();
+    activeToastState = {
+        payload,
+        startedAt: now,
+        expiresAt: now + payload.durationMs,
+        isDismissing: false,
+        targetOverlayId: getTargetOverlayId(),
+    };
+    notifyToastOverlayListeners();
+
+    toastAutoHideTimer = setTimeout(() => {
+        toastAutoHideTimer = null;
+        dismissAppToast();
+    }, payload.durationMs);
 
     emitNotification({
         kind: 'toast',
-        payload: {
-            id: ++nextNotificationId,
-            title: options.title,
-            message: options.message,
-            tone: options.tone ?? inferNotificationTone(options.title, options.message),
-            durationMs: options.durationMs ?? defaultDuration,
-        },
+        payload,
     });
 };
 
@@ -106,7 +223,7 @@ export const notifyAlert = (
     buttons?: AlertButton[],
     options?: AlertOptions,
 ): void => {
-    if (listeners.size === 0) {
+    if (!hasNotificationHostListener()) {
         if (options !== undefined) {
             Alert.alert(title, message, buttons, options);
         } else if (buttons !== undefined) {

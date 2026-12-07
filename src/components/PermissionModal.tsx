@@ -23,6 +23,7 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeProvider';
 import DriveIcon from '../static/images/SVG/DriveIcon';
+import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 const GLASS_SHEEN_START = { x: 0.5, y: 0 };
 const GLASS_SHEEN_END = { x: 0.5, y: 1 };
@@ -262,6 +263,7 @@ const PermissionModal: React.FC<PermissionModalProps> = ({
                     </View>
                 </Reanimated.View>
             </View>
+            <FrostedToastOverlay active={visible} />
         </Modal>
     );
 };

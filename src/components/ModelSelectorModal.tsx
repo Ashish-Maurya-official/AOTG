@@ -39,6 +39,8 @@ import { prepareModelTools } from '../agentCore/toolRuntime';
 import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
 import ModelFamilyIcon from './ModelFamilyIcon';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
+import OrbProgressBar from './OrbProgressBar';
+import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 import {
     AVAILABLE_MODELS,
@@ -67,6 +69,7 @@ import PermissionModal from './PermissionModal';
 import CustomModelConfigModal from './CustomModelConfigModal';
 import LLMService, {
     DownloadErrorEvent,
+    resolveBackendChain,
 } from '../services/llmService';
 import {
     loadExternalModelPaths,
@@ -139,25 +142,6 @@ const CloseGlyph = memo(({ color, size = 16 }: { color: string; size?: number })
     </Svg>
 ));
 
-/** Human-readable backend fallback chain — dynamically based on model capabilities */
-const backendChainLabel = (backend: string, model: ModelInfo): string => {
-    if (backend === 'AUTO') {
-        return model.supportedBackends.join(' → ');
-    }
-    const chain: string[] = [];
-    if (model.supportedBackends.includes(backend as BackendType)) {
-        chain.push(backend);
-    }
-    if (backend === 'NPU') {
-        if (model.supportedBackends.includes('GPU')) chain.push('GPU');
-        if (model.supportedBackends.includes('CPU')) chain.push('CPU');
-    } else if (backend === 'GPU') {
-        if (model.supportedBackends.includes('CPU')) chain.push('CPU');
-    }
-    if (chain.length === 0) return model.supportedBackends.join(' → ') || 'CPU';
-    return chain.join(' → ');
-};
-
 const formatBytes = (bytes: number): string => {
     if (bytes <= 0) return '0 B';
     const mb = bytes / (1024 * 1024);
@@ -197,6 +181,7 @@ interface MonochromeSheetTheme {
     cardIdle: object;
     cardLoaded: object;
     pillSubtle: object;
+    lifecycleBoxLoaded: object;
     pillSolid: object;
     pillSolidText: object;
     primaryText: object;
@@ -275,6 +260,7 @@ interface ModelItemProps {
     onExport: (model: ModelInfo) => void;
     onConfigure: (model: ModelInfo) => void;
     preferredBackend: string;
+    loadingBackend: BackendType | null;
     isUnloading: boolean;
     isCustomModel: boolean;
     exportProgress?: number | null;
@@ -302,6 +288,7 @@ const ModelItem = memo(
         onExport,
         onConfigure,
         preferredBackend,
+        loadingBackend,
         isUnloading,
         isCustomModel,
         exportProgress = null,
@@ -774,59 +761,106 @@ const ModelItem = memo(
 
                     {/* Status 4: Loading */}
                     {isLoading ? (
-                        <View style={[styles.loadingBanner, themeStyles.pillSubtle]}>
-                            <LoaderIcon color={primaryInk} size={18} />
-                            <Text numberOfLines={1} style={[styles.outlineActionText, themeStyles.primaryText]}>
-                                Trying {backendChainLabel(preferredBackend, model)}...
-                            </Text>
+                        <View style={[styles.lifecycleProgressBox, themeStyles.pillSubtle]}>
+                            <View style={styles.lifecycleHeaderRow}>
+                                <Text
+                                    numberOfLines={1}
+                                    style={[styles.lifecycleTitleText, themeStyles.primaryText]}>
+                                    Loading
+                                </Text>
+                                <Text
+                                    numberOfLines={1}
+                                    style={[styles.lifecycleMetaText, themeStyles.secondaryText]}>
+                                    {loadingBackend ||
+                                        resolveBackendChain(
+                                            modelState.localPath || model.fileName,
+                                            preferredBackend as BackendType,
+                                            model.supportedBackends,
+                                        )[0] ||
+                                        'CPU'}
+                                </Text>
+                            </View>
+                            <OrbProgressBar
+                                active
+                                mode="loading"
+                                isDark={isDark}
+                                cardVariant="idle"
+                                accessibilityLabel={`Loading ${model.name}`}
+                                testID={`model-orb-loading-${model.id}`}
+                            />
                         </View>
                     ) : null}
 
                     {/* Status 5: Loaded (Active) */}
                     {isLoaded ? (
                         <View style={styles.loadedActionGroup}>
-                            <View style={styles.footerActionRow}>
-                                <Pressable
-                                    onPress={onUnload}
-                                    disabled={isUnloading || isOtherLoading}
-                                    accessibilityRole="button"
-                                    style={getLoadedPrimaryBtnStyle}>
-                                    {isUnloading ? (
-                                        <View style={styles.unloadingRow}>
-                                            <LoaderIcon color={invertedInk} size={17} />
-                                            <Text numberOfLines={1} style={[styles.primaryActionText, themeStyles.pillSolidText]}>
-                                                Unloading…
+                            {isUnloading ? (
+                                <View
+                                    style={[
+                                        styles.lifecycleProgressBox,
+                                        themeStyles.lifecycleBoxLoaded,
+                                    ]}>
+                                    <View style={styles.lifecycleHeaderRow}>
+                                        <Text
+                                            numberOfLines={1}
+                                            style={[styles.lifecycleTitleText, themeStyles.primaryText]}>
+                                            Unloading
+                                        </Text>
+                                        {activeBackend ? (
+                                            <Text
+                                                numberOfLines={1}
+                                                style={[
+                                                    styles.lifecycleMetaText,
+                                                    themeStyles.secondaryText,
+                                                ]}>
+                                                {activeBackend}
                                             </Text>
-                                        </View>
-                                    ) : (
+                                        ) : null}
+                                    </View>
+                                    <OrbProgressBar
+                                        active
+                                        mode="unloading"
+                                        isDark={isDark}
+                                        cardVariant="loaded"
+                                        accessibilityLabel={`Unloading ${model.name}`}
+                                        testID={`model-orb-unloading-${model.id}`}
+                                    />
+                                </View>
+                            ) : (
+                                <View style={styles.footerActionRow}>
+                                    <Pressable
+                                        onPress={onUnload}
+                                        disabled={isOtherLoading}
+                                        accessibilityRole="button"
+                                        style={getLoadedPrimaryBtnStyle}>
                                         <Text numberOfLines={1} style={[styles.primaryActionText, themeStyles.pillSolidText]}>
                                             Unload
                                         </Text>
-                                    )}
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleExportPress}
-                                    disabled={isUnloading || isExporting}
-                                    hitSlop={8}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={`Export ${model.name}`}
-                                    style={getExportActionStyle}>
-                                    {isExporting ? (
-                                        <LoaderIcon color={primaryInk} size={17} />
-                                    ) : (
-                                        <ShareIcon color={primaryInk} size={17} />
-                                    )}
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleDeletePress}
-                                    disabled={isUnloading || isOtherLoading}
-                                    hitSlop={8}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={`Delete ${model.name}`}
-                                    style={getCircleActionStyle}>
-                                    <DeleteIcon color={mutedInk} size={17} />
-                                </Pressable>
-                            </View>
+                                    </Pressable>
+                                    <Pressable
+                                        onPress={handleExportPress}
+                                        disabled={isExporting}
+                                        hitSlop={8}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Export ${model.name}`}
+                                        style={getExportActionStyle}>
+                                        {isExporting ? (
+                                            <LoaderIcon color={primaryInk} size={17} />
+                                        ) : (
+                                            <ShareIcon color={primaryInk} size={17} />
+                                        )}
+                                    </Pressable>
+                                    <Pressable
+                                        onPress={handleDeletePress}
+                                        disabled={isOtherLoading}
+                                        hitSlop={8}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={`Delete ${model.name}`}
+                                        style={getCircleActionStyle}>
+                                        <DeleteIcon color={mutedInk} size={17} />
+                                    </Pressable>
+                                </View>
+                            )}
 
                             {needsReload && !isUnloading ? (
                                 <Pressable
@@ -1004,6 +1038,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const activeBackend = useSelector((state: RootState) => state.llm.activeBackend);
     const loadedModelId = useSelector((state: RootState) => state.llm.loadedModelId);
     const loadingModelId = useSelector((state: RootState) => state.llm.loadingModelId);
+    const loadingBackend = useSelector((state: RootState) => state.llm.loadingBackend);
     const customModels = useSelector((state: RootState) => state.llm.customModels);
     const contextCap = useSelector((state: RootState) => state.llm.inferencePrefs.contextCap);
 
@@ -1732,9 +1767,15 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     }
                 }
 
-                dispatch(startLoadingModel(model.id));
+                const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
+                const targetBackend =
+                    resolveBackendChain(
+                        modelPath,
+                        preferredBackend,
+                        model.supportedBackends,
+                    )[0] || 'CPU';
+                dispatch(startLoadingModel({ modelId: model.id, backend: targetBackend }));
                 try {
-                    const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
                     const result = await LLMService.initialize(
                         modelPath,
                         preferredBackend,
@@ -1936,6 +1977,14 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 backgroundColor: subtleBg,
                 borderColor: subtleBorder,
             },
+            lifecycleBoxLoaded: {
+                backgroundColor: isDark
+                    ? 'rgba(255, 255, 255, 0.08)'
+                    : 'rgba(9, 10, 13, 0.055)',
+                borderColor: isDark
+                    ? 'rgba(255, 255, 255, 0.24)'
+                    : 'rgba(9, 10, 13, 0.18)',
+            },
             pillSolid: {
                 backgroundColor: solidBg,
                 borderColor: solidBg,
@@ -2062,6 +2111,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     onExport={handleExportModel}
                     onConfigure={setConfiguringModel}
                     preferredBackend={preferredBackend}
+                    loadingBackend={item.id === loadingModelId ? loadingBackend : null}
                     isUnloading={unloadingModelId === item.id}
                     isCustomModel={customModelIds.has(item.id)}
                     exportProgress={exportState?.modelId === item.id ? exportState.progress : null}
@@ -2088,6 +2138,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             handleDelete,
             handleExportModel,
             preferredBackend,
+            loadingBackend,
             unloadingModelId,
             customModelIds,
             exportState,
@@ -2308,6 +2359,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 onClose={handleCloseConfigModal}
                 onSave={handleSaveModelConfig}
             />
+
+            <FrostedToastOverlay active={visible} />
         </Modal>
     );
 };
@@ -2689,20 +2742,31 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         paddingHorizontal: 12,
     },
-    loadingBanner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 8,
-        minHeight: 40,
-        paddingHorizontal: 14,
-        borderRadius: 999,
+    lifecycleProgressBox: {
+        borderRadius: 14,
         borderWidth: 1,
+        paddingHorizontal: 12,
+        paddingTop: 9,
+        paddingBottom: 7,
+        gap: 4,
     },
-    unloadingRow: {
+    lifecycleHeaderRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 7,
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    lifecycleTitleText: {
+        fontSize: 12.5,
+        fontWeight: '600',
+        flexShrink: 0,
+    },
+    lifecycleMetaText: {
+        fontSize: 11,
+        fontWeight: '500',
+        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+        flexShrink: 1,
+        textAlign: 'right',
     },
     exportProgressWrap: {
         marginTop: 8,

@@ -39,6 +39,7 @@ import LiveIcon from '../static/images/SVG/LiveIcon';
 import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
 import { InlineText } from './MessageBlocks/InlineText';
+import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 export interface LiveTalkModalProps {
   liveTalk: LiveTalkSliceState;
@@ -2075,6 +2076,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
               </View>
             </View>
           </View>
+          <FrostedToastOverlay active={liveTalk.isVisible && isVoiceStudioOpen} />
         </Modal>
 
         {/* Sub-Modal 2: Audio Output Route Picker Sheet */}
@@ -2164,7 +2166,9 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
               </View>
             </View>
           </View>
+          <FrostedToastOverlay active={liveTalk.isVisible && isRouteSheetOpen} />
         </Modal>
+        <FrostedToastOverlay active={liveTalk.isVisible} />
       </Modal>
     );
   }

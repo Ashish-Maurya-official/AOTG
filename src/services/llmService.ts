@@ -125,6 +125,55 @@ export interface ExportProgressEvent {
 
 export type BackendType = 'AUTO' | 'NPU' | 'GPU' | 'CPU';
 
+/**
+ * Resolves the ordered hardware backend attempt chain for a model path,
+ * preserving fallback priority based on model packaging and supported backends.
+ */
+export function resolveBackendChain(
+  modelPath: string,
+  backend: BackendType = 'AUTO',
+  supportedBackends: BackendType[] = ['CPU', 'GPU'],
+): BackendType[] {
+  const chainSet = new Set<BackendType>();
+  const lowerPath = modelPath.toLowerCase();
+  const isGpuPackaged =
+    lowerPath.includes('-gpu.') || lowerPath.includes('_gpu.') || lowerPath.endsWith('gpu.litertlm');
+  const isNpuPackaged =
+    !isGpuPackaged && (lowerPath.includes('-npu.') || lowerPath.includes('_npu.'));
+
+  if (backend === 'AUTO') {
+    // GPU-packaged .litertlm bundles stall/fail during NPU delegate probing;
+    // prefer NPU on AUTO only for explicitly NPU-packaged or NPU-only models.
+    if (isNpuPackaged || (supportedBackends.length === 1 && supportedBackends.includes('NPU'))) {
+      if (supportedBackends.includes('NPU')) chainSet.add('NPU');
+    }
+    if (supportedBackends.includes('GPU')) chainSet.add('GPU');
+    if (supportedBackends.includes('CPU')) chainSet.add('CPU');
+  } else {
+    // User requested a specific backend. If supported, try it first.
+    if (supportedBackends.includes(backend)) chainSet.add(backend);
+
+    // Then fallback to other supported hardware
+    if (backend === 'NPU') {
+      if (supportedBackends.includes('GPU')) chainSet.add('GPU');
+      if (supportedBackends.includes('CPU')) chainSet.add('CPU');
+    } else if (backend === 'GPU') {
+      if (supportedBackends.includes('CPU')) chainSet.add('CPU');
+    }
+  }
+
+  // If somehow the chain is empty, default to whatever it supports, or CPU.
+  if (chainSet.size === 0) {
+    if (supportedBackends.length > 0) {
+      supportedBackends.forEach((b) => chainSet.add(b));
+    } else {
+      chainSet.add('CPU');
+    }
+  }
+
+  return Array.from(chainSet);
+}
+
 class LLMServiceImpl {
   private eventEmitter: NativeEventEmitter | null = null;
   private requestSequence = 0;
@@ -403,44 +452,7 @@ class LLMServiceImpl {
     try {
       // Determine the fallback chain based on user preference and model capabilities.
       await prepareModelTools(supportsFunctionCalling);
-      const chainSet = new Set<BackendType>();
-      const lowerPath = modelPath.toLowerCase();
-      const isGpuPackaged =
-        lowerPath.includes('-gpu.') || lowerPath.includes('_gpu.') || lowerPath.endsWith('gpu.litertlm');
-      const isNpuPackaged =
-        !isGpuPackaged && (lowerPath.includes('-npu.') || lowerPath.includes('_npu.'));
-
-      if (backend === 'AUTO') {
-        // GPU-packaged .litertlm bundles stall/fail during NPU delegate probing;
-        // prefer NPU on AUTO only for explicitly NPU-packaged or NPU-only models.
-        if (isNpuPackaged || (supportedBackends.length === 1 && supportedBackends.includes('NPU'))) {
-          if (supportedBackends.includes('NPU')) chainSet.add('NPU');
-        }
-        if (supportedBackends.includes('GPU')) chainSet.add('GPU');
-        if (supportedBackends.includes('CPU')) chainSet.add('CPU');
-      } else {
-        // User requested a specific backend. If supported, try it first.
-        if (supportedBackends.includes(backend)) chainSet.add(backend);
-
-        // Then fallback to other supported hardware
-        if (backend === 'NPU') {
-          if (supportedBackends.includes('GPU')) chainSet.add('GPU');
-          if (supportedBackends.includes('CPU')) chainSet.add('CPU');
-        } else if (backend === 'GPU') {
-          if (supportedBackends.includes('CPU')) chainSet.add('CPU');
-        }
-      }
-
-      // If somehow the chain is empty, default to whatever it supports, or CPU.
-      if (chainSet.size === 0) {
-        if (supportedBackends.length > 0) {
-          supportedBackends.forEach((b) => chainSet.add(b));
-        } else {
-          chainSet.add('CPU');
-        }
-      }
-
-      const backendStr = Array.from(chainSet).join(',');
+      const backendStr = resolveBackendChain(modelPath, backend, supportedBackends).join(',');
       
       // Enforce mobile KV-cache ceiling (16K max for large-context models, respecting ekv<N> suffixes and user cap)
       const ekvMatch = modelPath.match(/ekv(\d+)/i);

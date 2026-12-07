@@ -23,6 +23,7 @@ import cameraPickerService, {
 } from '../services/cameraPickerService';
 import CameraIcon from '../static/images/SVG/CameraIcon';
 import { useTheme } from '../theme/ThemeProvider';
+import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 export interface CameraPickerModalProps {
     visible: boolean;
@@ -37,8 +38,8 @@ type PermissionCheckState = 'checking' | 'granted' | 'denied';
 
 const DEFAULT_OPTIONS: CameraModeOptions = {
     camera: true,
-    video: true,
-    videoNote: true,
+    video: false,
+    videoNote: false,
 };
 
 function normalizeMediaType(rawType: string): 'image' | 'video' | 'videoNote' {
@@ -104,7 +105,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
                             applyPermissionResult(status);
                         }
                     })
-                    .catch(() => {});
+                    .catch(() => { });
             }
         });
 
@@ -147,7 +148,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
     }, []);
 
     const handleOpenSettings = useCallback(() => {
-        cameraPickerService.openAppSettings().catch(() => {});
+        cameraPickerService.openAppSettings().catch(() => { });
     }, []);
 
     const dynamicStyles = useMemo(
@@ -250,6 +251,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
                     </View>
                 )}
             </View>
+            <FrostedToastOverlay active={visible} />
         </Modal>
     );
 };
