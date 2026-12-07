@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Alert,
     Animated,
     FlatList,
     Linking,
@@ -15,6 +14,7 @@ import {
     View,
     useWindowDimensions,
 } from 'react-native';
+import { notifyAlert } from '../services/appNotificationService';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, saveDocuments } from '@react-native-documents/picker';
 import { useSelector, useDispatch } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -1331,7 +1331,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             const generating = await LLMService.isGenerating();
             if (!generating) return true;
             return new Promise<boolean>((resolve) => {
-                Alert.alert(
+                notifyAlert(
                     'Model is generating',
                     `${loadedModel?.name || 'The model'} is still generating a response. ${actionLabel} will cancel the current generation. Are you sure?`,
                     [
@@ -1422,7 +1422,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             const fileName = rawFileName.trim();
 
             if (!fileName.toLowerCase().endsWith('.litertlm')) {
-                Alert.alert('Invalid File', 'Please select a valid .litertlm model file.');
+                notifyAlert('Invalid File', 'Please select a valid .litertlm model file.');
                 return;
             }
 
@@ -1431,7 +1431,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             if (matchedModel) {
                 const status = modelStatuses[matchedModel.id]?.status;
                 if (['downloaded', 'loaded'].includes(status)) {
-                    Alert.alert(
+                    notifyAlert(
                         'Already Available',
                         `"${matchedModel.name}" is already available on your device.`,
                     );
@@ -1455,7 +1455,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     await removeExternalModelPath(staleCustom.id);
                 }
 
-                Alert.alert(
+                notifyAlert(
                     'Catalog Model Recognized',
                     `"${matchedModel.name}" was recognized and linked to the catalog successfully!\n\nAll features (multimodal input, acceleration backends, and context settings) are active and ready to load.`,
                 );
@@ -1465,7 +1465,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     .replace(/[^a-zA-Z0-9._-]/g, '-')
                     .toLowerCase()}`;
                 if (customModels.some((m) => m.id === customId)) {
-                    Alert.alert(
+                    notifyAlert(
                         'Already Imported',
                         'This model is already in your imported models list.',
                     );
@@ -1519,7 +1519,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             }
             console.error('[ModelSelector] Import error:', err);
             const message = err?.message || 'Could not import the model file.';
-            Alert.alert('Import Failed', message);
+            notifyAlert('Import Failed', message);
         }
     }, [dispatch, customModels, modelStatuses]);
 
@@ -1562,7 +1562,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 }
 
                 if (!sourcePath) {
-                    Alert.alert(
+                    notifyAlert(
                         'Export Failed',
                         'No readable local model file found to export.',
                     );
@@ -1590,7 +1590,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     }
                 }
 
-                Alert.alert(
+                notifyAlert(
                     'Model Exported',
                     `${model.name} has been saved to your chosen location.`,
                 );
@@ -1602,7 +1602,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     return;
                 }
                 console.error('[ModelSelector] Export error:', err);
-                Alert.alert(
+                notifyAlert(
                     'Export Failed',
                     err?.message || 'Could not export the model file.',
                 );
@@ -1647,7 +1647,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             if (lifecycleBusyRef.current || loadingModelId) return;
             const isLoadedModel = loadedModelId === model.id;
             const isCustom = customModelIds.has(model.id);
-            Alert.alert(
+            notifyAlert(
                 'Delete Model File',
                 `Are you sure you want to delete ${model.name} (${model.size}) from device storage?${
                     isLoadedModel ? ' It is currently loaded and will be unloaded first.' : ''
@@ -1666,7 +1666,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                     if (!proceed) return;
                                     const unloaded = await stopAndUnload();
                                     if (!unloaded) {
-                                        Alert.alert(
+                                        notifyAlert(
                                             'Delete Failed',
                                             'Could not unload the model before deleting. Please try again.',
                                         );
@@ -1724,7 +1724,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     if (!proceed) return;
                     const unloaded = await stopAndUnload();
                     if (!unloaded) {
-                        Alert.alert(
+                        notifyAlert(
                             'Load Failed',
                             'Could not unload the current model. Please try again.',
                         );
@@ -1754,7 +1754,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     onSelectModel(model.id);
 
                     if (result.wasFallback) {
-                        Alert.alert(
+                        notifyAlert(
                             'Backend Fallback Applied',
                             `Requested backend (${result.requestedBackend}) is not available on this device chipset. Successfully loaded on ${result.actualBackend}!`,
                         );
@@ -1764,7 +1764,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     const message =
                         err?.message ||
                         'Could not initialize LiteRT-LM model. Please ensure the model file is completely downloaded.';
-                    Alert.alert('Load Failed', message);
+                    notifyAlert('Load Failed', message);
                     dispatch(setModelLoadFailed({ modelId: model.id, error: message }));
                 }
             } finally {
@@ -1797,16 +1797,16 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             setUnloadingModelId(loadedModelId);
             const ok = await stopAndUnload();
             if (ok) {
-                Alert.alert(
+                notifyAlert(
                     'Model Unloaded',
                     `${modelName} was unloaded from ${backend} and its memory has been freed.`,
                 );
             } else {
-                Alert.alert('Unload Failed', 'Could not unload the model from memory.');
+                notifyAlert('Unload Failed', 'Could not unload the model from memory.');
             }
         } catch (err) {
             console.error('[ModelSelector] Unload error:', err);
-            Alert.alert('Unload Failed', 'Could not unload the model from memory.');
+            notifyAlert('Unload Failed', 'Could not unload the model from memory.');
         } finally {
             setUnloadingModelId(null);
             lifecycleBusyRef.current = false;
@@ -1827,7 +1827,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             if (updated.id === loadedModelId) {
                 await prepareModelTools(updated.supportsFunctionCalling);
             }
-            Alert.alert('Settings Saved', `Capabilities for "${updated.name}" have been updated.`);
+            notifyAlert('Settings Saved', `Capabilities for "${updated.name}" have been updated.`);
         },
         [dispatch, loadedModelId],
     );

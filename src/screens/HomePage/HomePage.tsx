@@ -8,7 +8,6 @@ import React, {
 } from 'react';
 import {
     ActivityIndicator,
-    Alert,
     Animated,
     AppState,
     Dimensions,
@@ -109,6 +108,7 @@ import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
 import DrawerMenu from '../../components/DrawerMenu';
 import LinearGradient from 'react-native-linear-gradient';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, keepLocalCopy } from '@react-native-documents/picker';
+import { notifyAlert } from '../../services/appNotificationService';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import Zoom from 'react-native-zoom-reanimated';
 import Reanimated, { ZoomIn, ZoomOut, FadeIn, FadeOut } from 'react-native-reanimated';
@@ -126,6 +126,8 @@ import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, Thi
 
 const { width, height: windowHeight } = Dimensions.get('window');
 const isTablet = width >= 768;
+const BANNER_SHEEN_START = { x: 0.5, y: 0 };
+const BANNER_SHEEN_END = { x: 0.5, y: 1 };
 
 function resolvePersistedToolActivity(
     activity: ToolActivity | null
@@ -851,6 +853,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const borderRadiusAnim = useRef(new Animated.Value(70)).current;
     const plusRotationAnim = useRef(new Animated.Value(0)).current;
     const sendBtnBgAnim = useRef(new Animated.Value(0)).current;
+    const liveBannerSlideAnim = useRef(new Animated.Value(0)).current;
+    const liveBannerDotAnim = useRef(new Animated.Value(1)).current;
 
     const scrollViewRef = useRef<ScrollView>(null);
     const isAutoScrollEnabled = useRef(true);
@@ -1182,7 +1186,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         const next = !toolsEnabled;
         handleClosePlusMenu();
         setToolsEnabled(next).catch(() => {
-            Alert.alert('Could not update setting', 'Please try again.');
+            notifyAlert('Could not update setting', 'Please try again.');
         });
     }, [handleClosePlusMenu, toolsEnabled]);
 
@@ -1210,7 +1214,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             const fileSize = file.size || 0;
 
             if (isImage && !SUPPORTED_IMAGE_TYPES.includes(fileType.toLowerCase())) {
-                Alert.alert(
+                notifyAlert(
                     'Unsupported File',
                     `"${file.name}" is not a supported image type. Supported: JPEG, PNG, WebP, GIF.`,
                     [{ text: 'OK' }]
@@ -1219,7 +1223,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             }
 
             if (fileSize > MAX_FILE_SIZE_BYTES) {
-                Alert.alert(
+                notifyAlert(
                     'File Too Large',
                     `"${file.name}" is ${(fileSize / (1024 * 1024)).toFixed(1)} MB. Maximum allowed is 10 MB.`,
                     [{ text: 'OK' }]
@@ -1250,7 +1254,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         } catch (err: any) {
             if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) return;
             console.error('[HomePage] handlePickFile error:', err);
-            Alert.alert('Error', 'Could not pick file. Please try again.', [{ text: 'OK' }]);
+            notifyAlert('Error', 'Could not pick file. Please try again.', [{ text: 'OK' }]);
         }
     }, [animateInputHeight]);
 
@@ -2233,48 +2237,105 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         !liveTalk.isVisible &&
         (liveTalk.assistantModeStatus === 'ACTIVE_CONVERSATION' ||
             liveTalk.assistantModeStatus === 'LOADING_MODEL');
+
+    useEffect(() => {
+        if (!liveBannerVisible) {
+            liveBannerSlideAnim.setValue(0);
+            liveBannerDotAnim.setValue(1);
+            return;
+        }
+        Animated.spring(liveBannerSlideAnim, {
+            toValue: 1,
+            damping: 20,
+            stiffness: 260,
+            useNativeDriver: true,
+        }).start();
+
+        if (!liveTalk.isMuted) {
+            const pulseLoop = Animated.loop(
+                Animated.sequence([
+                    Animated.timing(liveBannerDotAnim, {
+                        toValue: 0.35,
+                        duration: 900,
+                        useNativeDriver: true,
+                    }),
+                    Animated.timing(liveBannerDotAnim, {
+                        toValue: 1,
+                        duration: 900,
+                        useNativeDriver: true,
+                    }),
+                ])
+            );
+            pulseLoop.start();
+            return () => pulseLoop.stop();
+        }
+        liveBannerDotAnim.setValue(0.5);
+    }, [liveBannerDotAnim, liveBannerSlideAnim, liveBannerVisible, liveTalk.isMuted]);
+
+    const liveBannerSheenColors = useMemo(
+        () =>
+            isDark
+                ? ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.0)']
+                : ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0.0)'],
+        [isDark]
+    );
     const liveBannerStyle = useMemo(
         () => [
             styles.liveActiveBanner,
             {
                 top: Math.max(insets.top + 56, 66),
-                backgroundColor: isDark ? '#141B23' : colors.card,
-                borderColor: liveTalk.assistantModeStatus === 'LOADING_MODEL' ? '#F59E0B' : '#10B981',
-                maxWidth: isTablet ? 440 : 340,
+                backgroundColor: isDark ? 'rgba(18, 19, 23, 0.94)' : 'rgba(250, 250, 252, 0.96)',
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(9, 10, 13, 0.16)',
+                maxWidth: isTablet ? 440 : Math.max(240, width - 32),
+                opacity: liveBannerSlideAnim,
+                transform: [
+                    {
+                        translateY: liveBannerSlideAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: [-16, 0],
+                        }),
+                    },
+                ],
             },
         ],
-        [colors.card, insets.top, isDark, liveTalk.assistantModeStatus]
+        [insets.top, isDark, liveBannerSlideAnim]
     );
     const liveBannerDotStyle = useMemo(
         () => [
             styles.liveActiveBannerDot,
             {
-                backgroundColor:
-                    liveTalk.assistantModeStatus === 'LOADING_MODEL'
-                        ? '#F59E0B'
-                        : liveTalk.isMuted
-                            ? colors.error
-                            : '#10B981',
+                backgroundColor: liveTalk.isMuted
+                    ? isDark
+                        ? '#71717A'
+                        : '#A1A1AA'
+                    : isDark
+                        ? '#FFFFFF'
+                        : '#09090B',
+                opacity: liveBannerDotAnim,
             },
         ],
-        [colors.error, liveTalk.assistantModeStatus, liveTalk.isMuted]
+        [isDark, liveBannerDotAnim, liveTalk.isMuted]
     );
     const liveBannerTextStyle = useMemo(
-        () => [styles.liveActiveBannerText, { color: colors.text }],
-        [colors.text]
+        () => [styles.liveActiveBannerText, { color: isDark ? '#FFFFFF' : '#09090B' }],
+        [isDark]
     );
     const liveBannerEndBtnStyle = useMemo(
         () => [
             styles.liveActiveBannerEndBtn,
             {
-                backgroundColor: isDark ? 'rgba(239, 68, 68, 0.2)' : 'rgba(239, 68, 68, 0.12)',
+                backgroundColor: isDark ? '#FFFFFF' : '#111111',
             },
         ],
         [isDark]
     );
     const liveBannerEndTextStyle = useMemo(
-        () => [styles.liveActiveBannerEndText, { color: colors.error }],
-        [colors.error]
+        () => [styles.liveActiveBannerEndText, { color: isDark ? '#090A0D' : '#FFFFFF' }],
+        [isDark]
+    );
+    const micPermissionIcon = useMemo(
+        () => <MicIcon color={isDark ? '#FFFFFF' : '#09090B'} size={34} />,
+        [isDark]
     );
     const liveBannerLabel =
         liveTalk.assistantModeStatus === 'LOADING_MODEL'
@@ -2380,14 +2441,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     </View>
 
                     {liveBannerVisible ? (
-                        <View style={liveBannerStyle}>
+                        <Animated.View style={liveBannerStyle}>
+                            <LinearGradient
+                                pointerEvents="none"
+                                colors={liveBannerSheenColors}
+                                start={BANNER_SHEEN_START}
+                                end={BANNER_SHEEN_END}
+                                style={StyleSheet.absoluteFill}
+                            />
                             <Pressable
                                 style={styles.liveActiveBannerTap}
                                 onPress={restoreLiveSession}
                                 accessibilityRole="button"
                                 accessibilityLabel="Restore minimized Live Voice session">
-                                <View style={liveBannerDotStyle} />
-                                <Text numberOfLines={1} style={liveBannerTextStyle}>
+                                <Animated.View style={liveBannerDotStyle} />
+                                <Text numberOfLines={1} ellipsizeMode="tail" style={liveBannerTextStyle}>
                                     {liveBannerLabel}
                                 </Text>
                             </Pressable>
@@ -2398,7 +2466,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                                 accessibilityLabel="End active Live Voice session">
                                 <Text style={liveBannerEndTextStyle}>End</Text>
                             </Pressable>
-                        </View>
+                        </Animated.View>
                     ) : null}
 
                     {/* Main Body: Empty State or Active Conversation */}
@@ -2846,7 +2914,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     title="Microphone Permission Required"
                     description="AOTG processes speech directly on your NPU/CPU hardware. Raw audio never leaves your device."
                     isPermanentlyDenied={micPermissionModal.isPermanentlyDenied}
-                    icon={<MicIcon color={colors.primary} size={34} />}
+                    icon={micPermissionIcon}
                     onGrant={micPermissionModal.onGrant}
                     onCancel={micPermissionModal.onCancel}
                 />
@@ -3562,39 +3630,43 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         borderRadius: 999,
         borderWidth: 1,
+        overflow: 'hidden',
         paddingLeft: 12,
         paddingRight: 6,
         paddingVertical: 6,
         gap: 8,
-        elevation: 6,
-        shadowColor: '#000',
-        shadowOpacity: 0.18,
-        shadowOffset: { width: 0, height: 3 },
-        shadowRadius: 6,
+        elevation: 10,
+        shadowColor: '#000000',
+        shadowOpacity: 0.24,
+        shadowOffset: { width: 0, height: 6 },
+        shadowRadius: 12,
     },
     liveActiveBannerTap: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 8,
         flexShrink: 1,
+        minWidth: 0,
     },
     liveActiveBannerDot: {
         width: 8,
         height: 8,
         borderRadius: 4,
+        flexShrink: 0,
     },
     liveActiveBannerText: {
-        fontSize: 12,
+        fontSize: 12.5,
         fontWeight: '600',
         flexShrink: 1,
     },
     liveActiveBannerEndBtn: {
         borderRadius: 999,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
+        paddingHorizontal: 11,
+        paddingVertical: 5,
+        flexShrink: 0,
     },
     liveActiveBannerEndText: {
-        fontSize: 12,
+        fontSize: 11.5,
         fontWeight: '700',
     },
 });

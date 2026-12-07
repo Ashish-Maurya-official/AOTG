@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Alert,
     Modal,
     Pressable,
     ScrollView,
@@ -11,6 +10,7 @@ import {
     View,
     useWindowDimensions,
 } from 'react-native';
+import { notifyAlert } from '../services/appNotificationService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, {
@@ -226,7 +226,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
         setSupportedBackends((prev) => {
             if (prev.includes(backend)) {
                 if (prev.length === 1) {
-                    Alert.alert(
+                    notifyAlert(
                         'Backend Required',
                         'At least one execution backend must be enabled.',
                     );

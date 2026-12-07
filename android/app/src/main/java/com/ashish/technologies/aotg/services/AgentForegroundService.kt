@@ -13,8 +13,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.MainActivity
+import com.ashish.technologies.aotg.R
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMModule
 import com.facebook.react.HeadlessJsTaskService
 import com.facebook.react.bridge.Arguments
@@ -223,6 +226,10 @@ class AgentForegroundService : HeadlessJsTaskService() {
     }
 
     private fun buildNotification(): Notification {
+        val paused = isPaused(this)
+        val subtitle = if (paused) "Paused — unlock your phone to continue" else "Running your task"
+        val badge = if (paused) "PAUSED" else "RUNNING"
+
         val tap = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -230,13 +237,49 @@ class AgentForegroundService : HeadlessJsTaskService() {
             action = ACTION_STOP
             putExtra("taskId", activeTaskId)
         }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL_ID)
+
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("AOTG Agent")
-            .setContentText(if (isPaused(this)) "Paused — unlock your phone to continue" else "Running your task")
-            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentText(subtitle)
+            .setSmallIcon(R.drawable.ic_assistant_notif)
+            .setColor(getColor(R.color.aotg_notif_brand))
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(tap)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build())
-            .build()
+
+        val collapsed = RemoteViews(packageName, R.layout.notification_status_collapsed).apply {
+            setTextViewText(R.id.notif_status_title, "AOTG Agent")
+            setTextViewText(R.id.notif_status_subtitle, subtitle)
+            setTextViewText(R.id.notif_status_badge, badge)
+            setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_progress, if (paused) View.GONE else View.VISIBLE)
+        }
+        val expanded = RemoteViews(packageName, R.layout.notification_status_expanded).apply {
+            setTextViewText(R.id.notif_status_title, "AOTG Agent")
+            setTextViewText(R.id.notif_status_subtitle, subtitle)
+            setTextViewText(R.id.notif_status_badge, badge)
+            setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_progress, if (paused) View.GONE else View.VISIBLE)
+            setViewVisibility(R.id.notif_status_actions_row, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_btn_primary, View.GONE)
+            setViewVisibility(R.id.notif_status_btn_secondary, View.GONE)
+            setTextViewText(R.id.notif_status_btn_stop, "Stop")
+            setOnClickPendingIntent(R.id.notif_status_btn_stop, stop)
+            setViewVisibility(R.id.notif_status_btn_stop, View.VISIBLE)
+        }
+
+        return try {
+            builder
+                .setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(collapsed)
+                .setCustomBigContentView(expanded)
+                .build()
+        } catch (e: Exception) {
+            Log.w("AgentForegroundService", "Falling back to standard notification style: ${e.message}")
+            builder
+                .addAction(Notification.Action.Builder(null, "Stop", stop).build())
+                .build()
+        }
     }
 }

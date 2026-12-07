@@ -10,8 +10,8 @@ import {
   ActivityIndicator,
   AppState,
   Dimensions,
-  Alert,
 } from 'react-native';
+import { notifyAlert } from '../../services/appNotificationService';
 import {useSelector, useDispatch} from 'react-redux';
 import {useTheme} from '../../theme/ThemeProvider';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -264,7 +264,7 @@ const AgentPage: React.FC<AgentPageProps> = ({onBack}) => {
   const handleExecute = useCallback(
     async (text?: string) => {
       if (!serviceEnabled) {
-        Alert.alert(
+        notifyAlert(
           'Permission Required',
           'AOTG requires the Accessibility Service to observe the screen and perform actions on your behalf.',
           [
@@ -279,7 +279,7 @@ const AgentPage: React.FC<AgentPageProps> = ({onBack}) => {
       }
 
       if (!loadedModelId) {
-        Alert.alert(
+        notifyAlert(
           'Model Required',
           'Please load an LLM model before using the agent.',
           [{text: 'OK', style: 'default'}],
@@ -304,7 +304,7 @@ const AgentPage: React.FC<AgentPageProps> = ({onBack}) => {
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : 'Unknown error';
         console.error('[AgentPage] ❌ Execution threw:', errMsg);
-        Alert.alert('Could not start agent', errMsg);
+        notifyAlert('Could not start agent', errMsg);
       }
     },
     [instruction, serviceEnabled, loadedModelId],
@@ -315,7 +315,7 @@ const AgentPage: React.FC<AgentPageProps> = ({onBack}) => {
     try {
       await agentRuntime.cancel(taskId);
     } catch (err) {
-      Alert.alert('Could not stop agent', err instanceof Error ? err.message : 'Please try again');
+      notifyAlert('Could not stop agent', err instanceof Error ? err.message : 'Please try again');
     }
   }, [taskId]);
 

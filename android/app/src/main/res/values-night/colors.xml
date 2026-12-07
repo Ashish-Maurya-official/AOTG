@@ -1,23 +1,35 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Notification adaptive palette (Dark shade) matching AOTG Stitch tokens -->
-    <color name="aotg_notif_brand">#10B981</color>
-    <color name="aotg_notif_title">#E3E1EC</color>
-    <color name="aotg_notif_subtitle">#BBCABF</color>
-    <color name="aotg_notif_emerald">#4EDEA3</color>
-    <color name="aotg_notif_emerald_fill">#10B981</color>
-    <color name="aotg_notif_emerald_bg">#2610B981</color>
-    <color name="aotg_notif_emerald_stroke">#4D4EDEA3</color>
-    <color name="aotg_notif_amber">#FFB95F</color>
-    <color name="aotg_notif_amber_fill">#FFB95F</color>
-    <color name="aotg_notif_amber_bg">#26FFB95F</color>
-    <color name="aotg_notif_amber_stroke">#4DFFB95F</color>
-    <color name="aotg_notif_track_bg">#0D0E15</color>
-    <color name="aotg_notif_queue_bg">#292931</color>
-    <color name="aotg_notif_queue_stroke">#3C4A42</color>
-    <color name="aotg_notif_btn_bg">#292931</color>
-    <color name="aotg_notif_btn_stroke">#3C4A42</color>
-    <color name="aotg_notif_btn_text">#E3E1EC</color>
-    <color name="aotg_notif_btn_cancel_bg">#0D0E15</color>
-    <color name="aotg_notif_btn_cancel_text">#BBCABF</color>
+    <!-- Pure B&W Frosted Monochrome Notification Palette (Dark shade) -->
+    <color name="aotg_notif_brand">#FFFFFF</color>
+    <color name="aotg_notif_title">#FFFFFF</color>
+    <color name="aotg_notif_subtitle">#A1A1AA</color>
+    <color name="aotg_notif_active">#FFFFFF</color>
+    <color name="aotg_notif_active_fill_start">#FFFFFF</color>
+    <color name="aotg_notif_active_fill_end">#D4D4D8</color>
+    <color name="aotg_notif_active_pill_bg">#1AFFFFFF</color>
+    <color name="aotg_notif_active_pill_stroke">#38FFFFFF</color>
+    <color name="aotg_notif_paused">#D4D4D8</color>
+    <color name="aotg_notif_paused_fill">#71717A</color>
+    <color name="aotg_notif_paused_bg">#14FFFFFF</color>
+    <color name="aotg_notif_paused_stroke">#2EFFFFFF</color>
+    <color name="aotg_notif_track_bg">#24FFFFFF</color>
+    <color name="aotg_notif_queue_bg">#14FFFFFF</color>
+    <color name="aotg_notif_queue_stroke">#29FFFFFF</color>
+    <color name="aotg_notif_btn_bg">#14FFFFFF</color>
+    <color name="aotg_notif_btn_stroke">#2EFFFFFF</color>
+    <color name="aotg_notif_btn_text">#FFFFFF</color>
+    <color name="aotg_notif_btn_primary_bg">#FFFFFF</color>
+    <color name="aotg_notif_btn_primary_text">#090A0D</color>
+    <color name="aotg_notif_btn_cancel_bg">#0DFFFFFF</color>
+    <color name="aotg_notif_btn_cancel_text">#D4D4D8</color>
+    <!-- Monochrome aliases -->
+    <color name="aotg_notif_emerald">@color/aotg_notif_active</color>
+    <color name="aotg_notif_emerald_fill">@color/aotg_notif_active_fill_start</color>
+    <color name="aotg_notif_emerald_bg">@color/aotg_notif_active_pill_bg</color>
+    <color name="aotg_notif_emerald_stroke">@color/aotg_notif_active_pill_stroke</color>
+    <color name="aotg_notif_amber">@color/aotg_notif_paused</color>
+    <color name="aotg_notif_amber_fill">@color/aotg_notif_paused_fill</color>
+    <color name="aotg_notif_amber_bg">@color/aotg_notif_paused_bg</color>
+    <color name="aotg_notif_amber_stroke">@color/aotg_notif_paused_stroke</color>
 </resources>

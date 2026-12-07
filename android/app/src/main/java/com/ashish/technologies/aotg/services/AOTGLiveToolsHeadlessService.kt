@@ -9,6 +9,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.util.Log
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.MainActivity
 import com.ashish.technologies.aotg.R
@@ -208,13 +210,42 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        return Notification.Builder(this, CHANNEL_ID)
+        val subtitle = "Searching online tools..."
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("AOTG Assistant")
-            .setContentText("Searching online tools...")
+            .setContentText(subtitle)
             .setSmallIcon(R.drawable.ic_assistant_notif)
+            .setColor(getColor(R.color.aotg_notif_brand))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setContentIntent(tapPending)
-            .build()
+
+        val collapsed = RemoteViews(packageName, R.layout.notification_status_collapsed).apply {
+            setTextViewText(R.id.notif_status_title, "AOTG Assistant")
+            setTextViewText(R.id.notif_status_subtitle, subtitle)
+            setTextViewText(R.id.notif_status_badge, "WEB TOOLS")
+            setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_progress, View.VISIBLE)
+        }
+        val expanded = RemoteViews(packageName, R.layout.notification_status_expanded).apply {
+            setTextViewText(R.id.notif_status_title, "AOTG Assistant")
+            setTextViewText(R.id.notif_status_subtitle, subtitle)
+            setTextViewText(R.id.notif_status_badge, "WEB TOOLS")
+            setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_progress, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_actions_row, View.GONE)
+        }
+
+        return try {
+            builder
+                .setStyle(Notification.DecoratedCustomViewStyle())
+                .setCustomContentView(collapsed)
+                .setCustomBigContentView(expanded)
+                .build()
+        } catch (e: Exception) {
+            Log.w(TAG, "Falling back to standard tools notification style: ${e.message}")
+            builder.build()
+        }
     }
 }

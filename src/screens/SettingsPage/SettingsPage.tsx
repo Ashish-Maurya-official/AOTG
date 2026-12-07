@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Alert,
     AppState,
     Dimensions,
     Pressable,
@@ -10,6 +9,7 @@ import {
     useWindowDimensions,
     View,
 } from 'react-native';
+import { notifyAlert } from '../../services/appNotificationService';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Clipboard from '@react-native-clipboard/clipboard';
@@ -620,7 +620,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     }, [modelsDirectory]);
 
     const handlePurgeChats = useCallback(() => {
-        Alert.alert(
+        notifyAlert(
             'Purge All Chat History',
             'Are you sure you want to delete all saved conversations? This action cannot be undone.',
             [
@@ -633,7 +633,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         for (const s of sessions) {
                             await deleteSession(s.id);
                         }
-                        Alert.alert('Success', 'All chat history has been cleared.');
+                        notifyAlert('Success', 'All chat history has been cleared.');
                     },
                 },
             ],
@@ -641,7 +641,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     }, []);
 
     const handleResetDefaults = useCallback(() => {
-        Alert.alert(
+        notifyAlert(
             'Reset Settings to Default',
             'Restore default hardware accelerator, theme mode, and inference settings?',
             [

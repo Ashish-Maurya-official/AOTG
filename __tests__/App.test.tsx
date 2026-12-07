@@ -15,6 +15,7 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 jest.mock('../src/screens/HomePage/HomePage', () => 'HomePage');
 jest.mock('../src/screens/AgentPage/AgentPage', () => 'AgentPage');
 jest.mock('../src/screens/SettingsPage/SettingsPage', () => 'SettingsPage');
+jest.mock('../src/components/FrostedNotificationHost', () => 'FrostedNotificationHost');
 jest.mock('../src/agents/agentRuntime', () => ({agentRuntime: {restore: jest.fn().mockResolvedValue(undefined)}}));
 
 test.each(['android', 'ios'] as const)('renders and restores tasks only on Android (%s)', async platform => {

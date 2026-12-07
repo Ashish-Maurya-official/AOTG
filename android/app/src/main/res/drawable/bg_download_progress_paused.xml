@@ -2,15 +2,15 @@
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape android:shape="rectangle">
-            <corners android:radius="4dp" />
+            <corners android:radius="999dp" />
             <solid android:color="@color/aotg_notif_track_bg" />
         </shape>
     </item>
     <item android:id="@android:id/progress">
         <clip>
             <shape android:shape="rectangle">
-                <corners android:radius="4dp" />
-                <solid android:color="@color/aotg_notif_amber_fill" />
+                <corners android:radius="999dp" />
+                <solid android:color="@color/aotg_notif_paused_fill" />
             </shape>
         </clip>
     </item>

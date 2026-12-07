@@ -1221,7 +1221,7 @@ class ModelDownloadService : Service() {
             val resumeAction = Notification.Action.Builder(null, "Retry", resumePendingIntent).build()
             val notification = Notification.Builder(context, CHANNEL_ALERTS_ID)
                 .setSmallIcon(R.drawable.ic_stat_aotg_download)
-                .setColor(context.getColor(R.color.aotg_notif_amber))
+                .setColor(context.getColor(R.color.aotg_notif_paused))
                 .setContentTitle("${entry.modelName} download interrupted")
                 .setContentText(errorMessage)
                 .setContentIntent(buildOpenAppPendingIntent(context))

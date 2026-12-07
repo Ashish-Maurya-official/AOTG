@@ -24,7 +24,7 @@
             android:maxLines="1"
             android:singleLine="true"
             android:textColor="@color/aotg_notif_title"
-            android:textSize="15sp"
+            android:textSize="14.5sp"
             android:textStyle="bold" />
 
         <TextView
@@ -33,11 +33,12 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="6dp"
             android:background="@drawable/bg_notif_queue_pill"
+            android:ellipsize="end"
             android:fontFamily="monospace"
             android:maxLines="1"
-            android:paddingStart="7dp"
+            android:paddingStart="8dp"
             android:paddingTop="2dp"
-            android:paddingEnd="7dp"
+            android:paddingEnd="8dp"
             android:paddingBottom="2dp"
             android:singleLine="true"
             android:textColor="@color/aotg_notif_subtitle"
@@ -58,7 +59,7 @@
             android:paddingBottom="2dp"
             android:singleLine="true"
             android:text="PAUSED"
-            android:textColor="@color/aotg_notif_amber"
+            android:textColor="@color/aotg_notif_paused"
             android:textSize="10sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -67,13 +68,13 @@
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp">
+        android:layout_marginTop="9dp">
 
         <ProgressBar
             android:id="@+id/notif_progress_active"
             style="@android:style/Widget.ProgressBar.Horizontal"
             android:layout_width="match_parent"
-            android:layout_height="6dp"
+            android:layout_height="5dp"
             android:indeterminate="false"
             android:max="100"
             android:progress="0"
@@ -83,7 +84,7 @@
             android:id="@+id/notif_progress_paused"
             style="@android:style/Widget.ProgressBar.Horizontal"
             android:layout_width="match_parent"
-            android:layout_height="6dp"
+            android:layout_height="5dp"
             android:indeterminate="false"
             android:max="100"
             android:progress="0"
@@ -118,7 +119,7 @@
             android:fontFamily="monospace"
             android:maxLines="1"
             android:singleLine="true"
-            android:textColor="@color/aotg_notif_emerald"
+            android:textColor="@color/aotg_notif_active"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -130,7 +131,7 @@
             android:fontFamily="monospace"
             android:maxLines="1"
             android:singleLine="true"
-            android:textColor="@color/aotg_notif_amber"
+            android:textColor="@color/aotg_notif_paused"
             android:textSize="12sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -151,10 +152,13 @@
             android:background="@drawable/bg_notif_btn"
             android:clickable="true"
             android:contentDescription="Pause download"
+            android:ellipsize="end"
             android:focusable="true"
             android:fontFamily="sans-serif-medium"
             android:gravity="center"
             android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:text="Pause"
             android:textColor="@color/aotg_notif_btn_text"
             android:textSize="12sp" />
@@ -168,12 +172,15 @@
             android:background="@drawable/bg_notif_btn_resume"
             android:clickable="true"
             android:contentDescription="Resume download"
+            android:ellipsize="end"
             android:focusable="true"
             android:fontFamily="sans-serif-medium"
             android:gravity="center"
             android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:text="Resume"
-            android:textColor="@color/aotg_notif_emerald"
+            android:textColor="@color/aotg_notif_btn_primary_text"
             android:textSize="12sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -186,10 +193,13 @@
             android:background="@drawable/bg_notif_btn_cancel"
             android:clickable="true"
             android:contentDescription="Cancel download"
+            android:ellipsize="end"
             android:focusable="true"
             android:fontFamily="sans-serif-medium"
             android:gravity="center"
             android:maxLines="1"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
             android:text="Cancel"
             android:textColor="@color/aotg_notif_btn_cancel_text"
             android:textSize="12sp" />

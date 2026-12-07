@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {
-    Alert,
     BackHandler,
     FlatList,
     Image,
@@ -14,6 +13,7 @@ import {
     View,
     useWindowDimensions,
 } from 'react-native';
+import { notifyAlert } from '../services/appNotificationService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import LinearGradient from 'react-native-linear-gradient';
@@ -866,7 +866,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
     const handleDeleteChat = useCallback(
         (id: string, title: string) => {
-            Alert.alert(
+            notifyAlert(
                 'Delete Conversation',
                 `Are you sure you want to delete "${title}"?`,
                 [

@@ -1,7 +1,32 @@
-import React, { memo, useMemo } from 'react';
-import { Dimensions, Modal, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import React, { memo, useEffect, useMemo } from 'react';
+import {
+    Dimensions,
+    Modal,
+    Pressable,
+    ScrollView,
+    StyleSheet,
+    Text,
+    useWindowDimensions,
+    View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import LinearGradient from 'react-native-linear-gradient';
+import Reanimated, {
+    Easing,
+    cancelAnimation,
+    useAnimatedStyle,
+    useSharedValue,
+    withRepeat,
+    withSequence,
+    withSpring,
+    withTiming,
+} from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeProvider';
 import DriveIcon from '../static/images/SVG/DriveIcon';
+
+const GLASS_SHEEN_START = { x: 0.5, y: 0 };
+const GLASS_SHEEN_END = { x: 0.5, y: 1 };
+const CARD_SPRING = { damping: 20, stiffness: 270, mass: 0.85 };
 
 interface PermissionModalProps {
     visible: boolean;
@@ -24,101 +49,218 @@ const PermissionModal: React.FC<PermissionModalProps> = ({
     onGrant,
     onCancel,
 }) => {
-    const { mode, colors } = useTheme();
+    const { mode } = useTheme();
+    const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
     const isTablet = (width || Dimensions.get('window').width) >= 768;
     const isDark = mode === 'dark';
 
+    const cardOpacity = useSharedValue(0);
+    const cardScale = useSharedValue(0.92);
+    const cardTranslateY = useSharedValue(16);
+    const haloScale = useSharedValue(1);
+    const haloOpacity = useSharedValue(0.85);
+
+    useEffect(() => {
+        if (!visible) {
+            cancelAnimation(cardOpacity);
+            cancelAnimation(cardScale);
+            cancelAnimation(cardTranslateY);
+            cancelAnimation(haloScale);
+            cancelAnimation(haloOpacity);
+            return;
+        }
+
+        cardOpacity.value = 0;
+        cardScale.value = 0.92;
+        cardTranslateY.value = 16;
+        haloScale.value = 1;
+        haloOpacity.value = 0.85;
+
+        cardOpacity.value = withTiming(1, { duration: 190 });
+        cardScale.value = withSpring(1, CARD_SPRING);
+        cardTranslateY.value = withSpring(0, CARD_SPRING);
+
+        haloScale.value = withRepeat(
+            withSequence(
+                withTiming(1.13, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+                withTiming(1.0, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+            ),
+            -1,
+            true,
+        );
+        haloOpacity.value = withRepeat(
+            withSequence(
+                withTiming(0.38, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+                withTiming(0.85, { duration: 1500, easing: Easing.inOut(Easing.ease) }),
+            ),
+            -1,
+            true,
+        );
+
+        return () => {
+            cancelAnimation(cardOpacity);
+            cancelAnimation(cardScale);
+            cancelAnimation(cardTranslateY);
+            cancelAnimation(haloScale);
+            cancelAnimation(haloOpacity);
+        };
+    }, [cardOpacity, cardScale, cardTranslateY, haloOpacity, haloScale, visible]);
+
+    const cardAnimatedStyle = useAnimatedStyle(() => ({
+        opacity: cardOpacity.value,
+        transform: [{ translateY: cardTranslateY.value }, { scale: cardScale.value }],
+    }));
+
+    const haloAnimatedStyle = useAnimatedStyle(() => ({
+        opacity: haloOpacity.value,
+        transform: [{ scale: haloScale.value }],
+    }));
+
+    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+
+    const glassSheenColors = useMemo(
+        () =>
+            isDark
+                ? ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.0)']
+                : ['rgba(255, 255, 255, 0.94)', 'rgba(255, 255, 255, 0.0)'],
+        [isDark],
+    );
+
     const dynamicStyles = useMemo(
         () =>
             StyleSheet.create({
+                overlayInsets: {
+                    paddingTop: Math.max(insets.top + 12, 20),
+                    paddingBottom: Math.max(insets.bottom + 12, 20),
+                },
                 scrim: {
-                    backgroundColor: isDark ? 'rgba(9, 10, 15, 0.80)' : 'rgba(15, 23, 42, 0.52)',
+                    backgroundColor: isDark ? 'rgba(0, 0, 0, 0.78)' : 'rgba(9, 10, 13, 0.44)',
                 },
                 card: {
-                    backgroundColor: isDark ? '#1A1D27' : colors.background,
-                    borderColor: isDark ? 'rgba(60, 221, 199, 0.28)' : colors.border,
+                    backgroundColor: isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(250, 250, 252, 0.98)',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(9, 10, 13, 0.14)',
                     maxWidth: isTablet ? 440 : 372,
                 },
                 medallionHalo: {
-                    backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(16, 163, 127, 0.12)',
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(9, 10, 13, 0.05)',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(9, 10, 13, 0.12)',
                 },
                 medallionCore: {
-                    backgroundColor: isDark ? '#0D0E15' : colors.card,
-                    borderColor: isDark ? 'rgba(16, 185, 129, 0.40)' : 'rgba(16, 163, 127, 0.30)',
+                    backgroundColor: isDark ? '#0B0C10' : '#FFFFFF',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(9, 10, 13, 0.22)',
                 },
                 badgePill: {
-                    backgroundColor: isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 163, 127, 0.10)',
-                    borderColor: isDark ? 'rgba(16, 185, 129, 0.28)' : 'rgba(16, 163, 127, 0.24)',
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(9, 10, 13, 0.05)',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(9, 10, 13, 0.14)',
+                },
+                badgeDot: {
+                    backgroundColor: primaryInk,
                 },
                 badgeText: {
-                    color: isDark ? '#4EDEA3' : colors.primary,
+                    color: isDark ? '#E4E4E7' : '#3F3F46',
                 },
                 titleText: {
-                    color: colors.text,
+                    color: primaryInk,
+                },
+                descriptionScroll: {
+                    maxHeight: isTablet ? 260 : 190,
                 },
                 descriptionText: {
-                    color: colors.secondaryText,
+                    color: isDark ? '#A1A1AA' : '#52525B',
                 },
                 cancelButton: {
-                    backgroundColor: isDark ? '#292931' : colors.card,
-                    borderColor: isDark ? 'rgba(134, 148, 138, 0.24)' : colors.border,
+                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(9, 10, 13, 0.05)',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(9, 10, 13, 0.14)',
                 },
                 cancelText: {
-                    color: isDark ? '#BBCABF' : colors.text,
+                    color: primaryInk,
                 },
                 grantButton: {
-                    backgroundColor: isDark ? '#10B981' : colors.primary,
+                    backgroundColor: primaryInk,
+                    borderColor: primaryInk,
                 },
                 grantText: {
-                    color: isDark ? '#002113' : '#FFFFFF',
+                    color: isDark ? '#090A0D' : '#FFFFFF',
                 },
             }),
-        [colors.background, colors.border, colors.card, colors.primary, colors.secondaryText, colors.text, isDark, isTablet]
+        [insets.bottom, insets.top, isDark, isTablet, primaryInk],
     );
 
     return (
         <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
-            <View style={[styles.overlay, dynamicStyles.scrim]}>
-                <View style={[styles.dialog, dynamicStyles.card]}>
+            <View style={[styles.overlay, dynamicStyles.overlayInsets, dynamicStyles.scrim]}>
+                <Reanimated.View
+                    testID="permission-modal-card"
+                    style={[styles.dialog, dynamicStyles.card, cardAnimatedStyle]}>
+                    <LinearGradient
+                        pointerEvents="none"
+                        colors={glassSheenColors}
+                        start={GLASS_SHEEN_START}
+                        end={GLASS_SHEEN_END}
+                        style={StyleSheet.absoluteFill}
+                    />
                     <View style={styles.medallionWrap}>
-                        <View style={[styles.medallionHalo, dynamicStyles.medallionHalo]} />
+                        <Reanimated.View
+                            style={[styles.medallionHalo, dynamicStyles.medallionHalo, haloAnimatedStyle]}
+                        />
                         <View style={[styles.medallionCore, dynamicStyles.medallionCore]}>
-                            {icon ?? <DriveIcon color={isDark ? '#4EDEA3' : colors.primary} size={32} />}
+                            {icon ?? <DriveIcon color={primaryInk} size={32} />}
                         </View>
                     </View>
 
                     <View style={[styles.badgePill, dynamicStyles.badgePill]}>
-                        <View style={styles.badgeDot} />
-                        <Text style={[styles.badgeText, dynamicStyles.badgeText]}>{badgeLabel}</Text>
+                        <View style={[styles.badgeDot, dynamicStyles.badgeDot]} />
+                        <Text
+                            style={[styles.badgeText, dynamicStyles.badgeText]}
+                            numberOfLines={1}
+                            ellipsizeMode="tail">
+                            {badgeLabel}
+                        </Text>
                     </View>
 
                     <Text style={[styles.title, dynamicStyles.titleText]}>{title}</Text>
-                    <Text style={[styles.description, dynamicStyles.descriptionText]}>
-                        {isPermanentlyDenied
-                            ? 'Permission was permanently denied. Open Android device settings to enable microphone access manually.'
-                            : description}
-                    </Text>
+                    <ScrollView
+                        style={[styles.descriptionScroll, dynamicStyles.descriptionScroll]}
+                        showsVerticalScrollIndicator={false}>
+                        <Text style={[styles.description, dynamicStyles.descriptionText]}>
+                            {isPermanentlyDenied
+                                ? 'Permission was permanently denied. Open Android device settings to enable access manually.'
+                                : description}
+                        </Text>
+                    </ScrollView>
 
                     <View style={styles.buttonRow}>
                         <Pressable
+                            testID="permission-cancel-btn"
                             style={[styles.button, styles.cancelButton, dynamicStyles.cancelButton]}
                             accessibilityRole="button"
                             accessibilityLabel="Dismiss permission request"
                             onPress={onCancel}>
-                            <Text style={[styles.buttonText, dynamicStyles.cancelText]}>Not Now</Text>
+                            <Text
+                                style={[styles.buttonText, dynamicStyles.cancelText]}
+                                numberOfLines={1}
+                                adjustsFontSizeToFit
+                                minimumFontScale={0.82}>
+                                Not Now
+                            </Text>
                         </Pressable>
                         <Pressable
+                            testID="permission-grant-btn"
                             style={[styles.button, styles.grantButton, dynamicStyles.grantButton]}
                             accessibilityRole="button"
                             accessibilityLabel={isPermanentlyDenied ? 'Open Settings' : 'Allow Access'}
                             onPress={onGrant}>
-                            <Text style={[styles.buttonText, styles.grantButtonText, dynamicStyles.grantText]}>
+                            <Text
+                                style={[styles.buttonText, styles.grantButtonText, dynamicStyles.grantText]}
+                                numberOfLines={1}
+                                adjustsFontSizeToFit
+                                minimumFontScale={0.82}>
                                 {isPermanentlyDenied ? 'Open Settings' : 'Allow Access'}
                             </Text>
                         </Pressable>
                     </View>
-                </View>
+                </Reanimated.View>
             </View>
         </Modal>
     );
@@ -129,16 +271,21 @@ const styles = StyleSheet.create({
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
-        padding: 20,
+        paddingHorizontal: 20,
     },
     dialog: {
         width: '100%',
-        borderRadius: 24,
+        borderRadius: 26,
         paddingHorizontal: 24,
         paddingVertical: 26,
         borderWidth: 1,
         alignItems: 'center',
-        elevation: 16,
+        overflow: 'hidden',
+        elevation: 20,
+        shadowColor: '#000000',
+        shadowOffset: { width: 0, height: 14 },
+        shadowOpacity: 0.34,
+        shadowRadius: 22,
     },
     medallionWrap: {
         width: 96,
@@ -152,11 +299,12 @@ const styles = StyleSheet.create({
         width: 96,
         height: 96,
         borderRadius: 48,
+        borderWidth: 1,
     },
     medallionCore: {
-        width: 76,
-        height: 76,
-        borderRadius: 38,
+        width: 74,
+        height: 74,
+        borderRadius: 37,
         borderWidth: 1.5,
         justifyContent: 'center',
         alignItems: 'center',
@@ -170,17 +318,19 @@ const styles = StyleSheet.create({
         borderRadius: 999,
         borderWidth: 1,
         marginBottom: 14,
+        maxWidth: '100%',
     },
     badgeDot: {
         width: 6,
         height: 6,
         borderRadius: 3,
-        backgroundColor: '#10B981',
+        flexShrink: 0,
     },
     badgeText: {
         fontSize: 10,
         fontWeight: '700',
         letterSpacing: 0.9,
+        flexShrink: 1,
     },
     title: {
         fontSize: 19,
@@ -189,11 +339,14 @@ const styles = StyleSheet.create({
         textAlign: 'center',
         letterSpacing: -0.2,
     },
+    descriptionScroll: {
+        width: '100%',
+        marginBottom: 22,
+    },
     description: {
         fontSize: 14,
         lineHeight: 20,
         textAlign: 'center',
-        marginBottom: 24,
         paddingHorizontal: 4,
     },
     buttonRow: {
@@ -203,10 +356,14 @@ const styles = StyleSheet.create({
     },
     button: {
         flex: 1,
-        paddingVertical: 13,
+        minWidth: 0,
+        minHeight: 46,
+        paddingVertical: 12,
+        paddingHorizontal: 12,
         borderRadius: 999,
         alignItems: 'center',
         justifyContent: 'center',
+        borderWidth: 1,
     },
     cancelButton: {
         borderWidth: 1,
@@ -217,6 +374,7 @@ const styles = StyleSheet.create({
     buttonText: {
         fontSize: 14,
         fontWeight: '600',
+        textAlign: 'center',
     },
     grantButtonText: {
         fontWeight: '700',

@@ -12,6 +12,7 @@ import {ThemeProvider} from './src/theme/ThemeProvider';
 import HomePage from './src/screens/HomePage/HomePage';
 import AgentPage from './src/screens/AgentPage/AgentPage';
 import SettingsPage from './src/screens/SettingsPage/SettingsPage';
+import FrostedNotificationHost from './src/components/FrostedNotificationHost';
 import {agentRuntime} from './src/agents/agentRuntime';
 import liveAudioService from './src/services/liveAudioService';
 
@@ -63,6 +64,7 @@ function App() {
           ) : (
             <SettingsPage onBack={navigateToHome} />
           )}
+          <FrostedNotificationHost />
         </SafeAreaProvider>
       </ThemeProvider>
     </Provider>

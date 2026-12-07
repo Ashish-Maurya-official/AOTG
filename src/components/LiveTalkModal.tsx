@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Dimensions,
   Modal,
   Pressable,
@@ -11,6 +10,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { notifyAlert } from '../services/appNotificationService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
 import Svg, { Path, Rect } from 'react-native-svg';
@@ -1193,7 +1193,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     const handleConfirmDeleteModel = useCallback(
       (modelId: SpeechModelId, label: string, bytes: number) => {
         const mb = formatMegabytes(bytes);
-        Alert.alert(
+        notifyAlert(
           `Remove ${label}?`,
           `This frees ~${mb} MB of on-device storage.`,
           [
