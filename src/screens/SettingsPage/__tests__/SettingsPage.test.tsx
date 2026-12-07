@@ -1,0 +1,399 @@
+import React from 'react';
+import { Alert, Dimensions } from 'react-native';
+import { configureStore } from '@reduxjs/toolkit';
+import { Provider } from 'react-redux';
+import ReactTestRenderer, { act, ReactTestInstance } from 'react-test-renderer';
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+let mockThemeMode: 'dark' | 'light' = 'dark';
+
+jest.mock('@react-native-async-storage/async-storage', () => ({
+  __esModule: true,
+  default: {
+    getItem: jest.fn(async () => null),
+    setItem: jest.fn(async () => {}),
+    removeItem: jest.fn(async () => {}),
+  },
+}));
+
+const mockClipboardSetString = jest.fn();
+jest.mock('@react-native-clipboard/clipboard', () => ({
+  __esModule: true,
+  default: {
+    setString: (val: string) => mockClipboardSetString(val),
+  },
+}));
+
+jest.mock('../../../theme/ThemeProvider', () => ({
+  useTheme: () => ({
+    mode: mockThemeMode,
+    colors:
+      mockThemeMode === 'dark'
+        ? {
+            background: '#16171B',
+            card: '#22242B',
+            text: '#FFF',
+            secondaryText: '#9A9CA5',
+            border: '#2C2E36',
+            primary: '#10A37F',
+            error: '#FF453A',
+            success: '#30D158',
+          }
+        : {
+            background: '#F8F9FA',
+            card: '#E9EBEF',
+            text: '#111827',
+            secondaryText: '#6B7280',
+            border: '#E2E4E9',
+            primary: '#10A37F',
+            error: '#FF3B30',
+            success: '#34C759',
+          },
+  }),
+}));
+
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 24, bottom: 16, left: 0, right: 0 }),
+}));
+
+jest.mock('react-native-linear-gradient', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  return function MockLinearGradient(props: Record<string, unknown>) {
+    return mockReact.createElement(View, props);
+  };
+});
+
+jest.mock('react-native-svg', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  const mockSvg = (props: Record<string, unknown>) => mockReact.createElement(View, props);
+  return {
+    __esModule: true,
+    default: mockSvg,
+    Svg: mockSvg,
+    Path: mockSvg,
+    Circle: mockSvg,
+    Rect: mockSvg,
+  };
+});
+
+jest.mock('react-native-reanimated', () => {
+  const { View } = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View,
+    },
+    Easing: {
+      out: () => jest.fn(),
+      cubic: jest.fn(),
+    },
+    interpolate: (val: number, _input: number[], output: number[]) =>
+      val <= 0 ? output[0] : output[1],
+    useSharedValue: (initial: number) => ({ value: initial }),
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    withTiming: (val: number) => val,
+    withSpring: (val: number) => val,
+  };
+});
+
+const mockIsServiceEnabled = jest.fn(async () => true);
+const mockOpenAccessibilitySettings = jest.fn();
+jest.mock('../../../services/accessibilityService', () => ({
+  __esModule: true,
+  default: {
+    isServiceEnabled: () => mockIsServiceEnabled(),
+    openAccessibilitySettings: () => mockOpenAccessibilitySettings(),
+  },
+}));
+
+const mockGetModelsDirectory = jest.fn(async () => '/data/user/0/ai.aotg.mobile/files/models');
+jest.mock('../../../services/llmService', () => ({
+  __esModule: true,
+  default: {
+    getModelsDirectory: () => mockGetModelsDirectory(),
+  },
+}));
+
+const mockLoadSessions = jest.fn(async () => [
+  { id: 'sess_1', title: 'Chat 1', createdAt: 1, updatedAt: 1, messages: [] },
+]);
+const mockDeleteSession = jest.fn(async (_id: string) => {});
+jest.mock('../../../services/chatStorageService', () => ({
+  loadSessions: () => mockLoadSessions(),
+  deleteSession: (id: string) => mockDeleteSession(id),
+}));
+
+jest.mock('../../../agentCore/toolRuntime', () => ({
+  areToolsAvailable: true,
+  getToolsEnabled: jest.fn(async () => true),
+  subscribeToolsEnabled: jest.fn(() => () => {}),
+}));
+
+jest.mock('../../../components/AgentToolSettings', () => {
+  const mockReact = require('react');
+  const { View, Text } = require('react-native');
+  return function MockAgentToolSettings() {
+    return mockReact.createElement(
+      View,
+      { testID: 'mock-agent-tool-settings' },
+      mockReact.createElement(Text, null, 'Online tools in chat and LiveTalk'),
+    );
+  };
+});
+
+jest.mock('../../../components/AssistantSettingsSection', () => {
+  const mockReact = require('react');
+  const { View, Text } = require('react-native');
+  return function MockAssistantSettingsSection() {
+    return mockReact.createElement(
+      View,
+      { testID: 'mock-assistant-settings' },
+      mockReact.createElement(Text, null, 'Hands-Free Assistant Mode'),
+    );
+  };
+});
+
+import SettingsPage from '../SettingsPage';
+import llmReducer, { DEFAULT_INFERENCE_PREFS, syncModelStatus } from '../../../store/slices/llmSlice';
+import themeReducer from '../../../store/slices/themeSlice';
+import liveTalkReducer from '../../../store/slices/liveTalkSlice';
+
+function createTestStore() {
+  const store = configureStore({
+    reducer: {
+      llm: llmReducer,
+      theme: themeReducer,
+      liveTalk: liveTalkReducer,
+    },
+  });
+  store.dispatch(
+    syncModelStatus({
+      modelId: 'gemma-4-e2b-it-litert-lm',
+      isDownloaded: true,
+      localPath: '/data/local/tmp/gemma.litertlm',
+    }),
+  );
+  return store;
+}
+
+function collectText(root: ReactTestInstance): string {
+  const parts: string[] = [];
+  const walk = (node: ReactTestInstance) => {
+    for (const child of node.children) {
+      if (typeof child === 'string' || typeof child === 'number') {
+        parts.push(String(child));
+      } else {
+        walk(child);
+      }
+    }
+  };
+  walk(root);
+  return parts.join(' ').replace(/\s+/g, ' ');
+}
+
+describe('SettingsPage Monochrome Glass Redesign', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockThemeMode = 'dark';
+    act(() => {
+      Dimensions.set({
+        window: { width: 390, height: 844, scale: 2, fontScale: 1 },
+      });
+    });
+  });
+
+  it('removes dead controls and groups settings into 5 collapsible categories', async () => {
+    const store = createTestStore();
+    const onBack = jest.fn();
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={onBack} />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const initialText = collectText(tree.root);
+    // All 5 category titles exist
+    expect(initialText).toContain('Appearance');
+    expect(initialText).toContain('AI Engine & Inference');
+    expect(initialText).toContain('Voice & Hands-Free Assistant');
+    expect(initialText).toContain('Online Tools & Device Agent');
+    expect(initialText).toContain('Storage, Data & Privacy');
+
+    // Default expanded state shows AI Engine controls
+    expect(tree.root.findByProps({ testID: 'settings-category-body-engine' })).toBeDefined();
+    expect(() => tree.root.findByProps({ testID: 'settings-category-body-appearance' })).toThrow();
+
+    // Dead / unusable settings must never appear
+    expect(initialText).not.toContain('Token Generation Cadence');
+    expect(initialText).not.toContain('Code Block Syntax Highlighting');
+    expect(initialText).not.toContain('Action Execution Delay');
+    expect(initialText).not.toContain('Clear RAG Cache');
+    expect(initialText).not.toContain('45 TOPS');
+
+    act(() => {
+      tree.root.findByProps({ testID: 'settings-back-btn' }).props.onPress();
+    });
+    expect(onBack).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('expands accordions smoothly and updates Redux theme and inference prefs', async () => {
+    const store = createTestStore();
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} />
+        </Provider>,
+      );
+      await Promise.resolve();
+    });
+
+    // Expand Appearance and select Dark pill
+    const appearanceTrigger = tree.root
+      .findByProps({ testID: 'settings-category-appearance' })
+      .findByProps({ accessibilityRole: 'button' });
+    act(() => {
+      appearanceTrigger.props.onPress();
+    });
+    expect(tree.root.findByProps({ testID: 'settings-category-body-appearance' })).toBeDefined();
+
+    const darkBtn = tree.root.findByProps({ accessibilityLabel: 'Dark' });
+    act(() => {
+      darkBtn.props.onPress();
+    });
+    expect(store.getState().theme.themeMode).toBe('dark');
+
+    // Update AI Engine controls (NPU, 8192, 0.2 Exact, Detailed, 1024 Tokens)
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Backend NPU' }).props.onPress();
+      tree.root.findByProps({ accessibilityLabel: '8192' }).props.onPress();
+      tree.root.findByProps({ accessibilityLabel: 'Temperature 0.2 Exact' }).props.onPress();
+      tree.root.findByProps({ accessibilityLabel: 'Detailed' }).props.onPress();
+      tree.root.findByProps({ accessibilityLabel: '1024 Tokens' }).props.onPress();
+    });
+
+    expect(store.getState().llm.preferredBackend).toBe('NPU');
+    expect(store.getState().llm.inferencePrefs.contextCap).toBe(8192);
+    expect(store.getState().llm.inferencePrefs.temperature).toBe(0.2);
+    expect(store.getState().llm.inferencePrefs.responseTone).toBe('detailed');
+    expect(store.getState().llm.inferencePrefs.documentChunkSize).toBe(1024);
+
+    // Trigger sliding pill layout measurement safely
+    const chunkGroup = tree.root.find(
+      n =>
+        n.props?.accessibilityLabel === 'Document Chunk Size' &&
+        typeof n.props?.onLayout === 'function',
+    );
+    act(() => {
+      chunkGroup.props.onLayout({ nativeEvent: { layout: { width: 320 } } });
+    });
+
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('handles Voice, Tools/Accessibility, Storage copy & purge, Reset, Light mode, and Tablet layout', async () => {
+    mockThemeMode = 'light';
+    act(() => {
+      Dimensions.set({
+        window: { width: 1024, height: 768, scale: 2, fontScale: 1 },
+      });
+    });
+
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const store = createTestStore();
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Open Voice, Agent, and Storage accordions
+    act(() => {
+      tree.root
+        .findByProps({ testID: 'settings-category-voice' })
+        .findByProps({ accessibilityRole: 'button' })
+        .props.onPress();
+      tree.root
+        .findByProps({ testID: 'settings-category-agent' })
+        .findByProps({ accessibilityRole: 'button' })
+        .props.onPress();
+      tree.root
+        .findByProps({ testID: 'settings-category-storage' })
+        .findByProps({ accessibilityRole: 'button' })
+        .props.onPress();
+    });
+
+    const text = collectText(tree.root);
+    expect(text).toContain('Hands-Free Assistant Mode');
+    expect(text).toContain('Online tools in chat and LiveTalk');
+    expect(text).toContain('Android Accessibility Service');
+    expect(text).toContain('ENABLED');
+    expect(text).toContain('1 Model');
+    expect(text).toContain('/data/user/0/ai.aotg.mobile/files/models');
+
+    // Open Android Accessibility Settings
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Open Android Accessibility Settings' }).props.onPress();
+    });
+    expect(mockOpenAccessibilitySettings).toHaveBeenCalledTimes(1);
+
+    // Copy Models Directory
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Copy Models Directory' }).props.onPress();
+    });
+    expect(mockClipboardSetString).toHaveBeenCalledWith('/data/user/0/ai.aotg.mobile/files/models');
+
+    // Purge All Chats confirmation executes deleteSession
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Purge All Chats' }).props.onPress();
+    });
+    expect(alertSpy).toHaveBeenCalled();
+    const purgeArgs = alertSpy.mock.calls[0];
+    const confirmPurgeBtn = purgeArgs[2]?.find((b) => b.text === 'Purge All');
+    await act(async () => {
+      await confirmPurgeBtn?.onPress?.();
+    });
+    expect(mockLoadSessions).toHaveBeenCalledTimes(1);
+    expect(mockDeleteSession).toHaveBeenCalledWith('sess_1');
+
+    // Reset Defaults confirmation resets Redux state
+    act(() => {
+      tree.root.findByProps({ testID: 'settings-reset-btn' }).props.onPress();
+    });
+    const resetArgs = alertSpy.mock.calls[alertSpy.mock.calls.length - 1];
+    const confirmResetBtn = resetArgs[2]?.find((b) => b.text === 'Reset Defaults');
+    act(() => {
+      confirmResetBtn?.onPress?.();
+    });
+    expect(store.getState().theme.themeMode).toBe('system');
+    expect(store.getState().llm.preferredBackend).toBe('AUTO');
+    expect(store.getState().llm.inferencePrefs).toEqual(DEFAULT_INFERENCE_PREFS);
+
+    alertSpy.mockRestore();
+    act(() => {
+      tree.unmount();
+    });
+  });
+});

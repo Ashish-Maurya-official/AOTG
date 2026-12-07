@@ -14,6 +14,13 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import Reanimated, {
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
+import MonochromeSegmentedPills from './MonochromeSegmentedPills';
 import { useDispatch, useSelector } from 'react-redux';
 import { useTheme } from '../theme/ThemeProvider';
 import { RootState } from '../store/store';
@@ -72,45 +79,10 @@ const LANGUAGE_OPTIONS: Array<{ key: LiveLanguage; label: string }> = [
   { key: 'hi', label: 'हिन्दी' },
 ];
 
-interface OptionChipProps<T extends string | number> {
-  value: T;
-  label: string;
-  selected: boolean;
-  onSelect: (value: T) => void;
-  chipBaseStyle: object;
-  chipSelectedStyle: object;
-  textBaseStyle: object;
-  textSelectedStyle: object;
-}
-
-function OptionChipInner<T extends string | number>({
-  value,
-  label,
-  selected,
-  onSelect,
-  chipBaseStyle,
-  chipSelectedStyle,
-  textBaseStyle,
-  textSelectedStyle,
-}: OptionChipProps<T>) {
-  const handlePress = useCallback(() => {
-    onSelect(value);
-  }, [onSelect, value]);
-
-  return (
-    <Pressable
-      onPress={handlePress}
-      style={[chipBaseStyle, selected ? chipSelectedStyle : undefined]}>
-      <Text
-        numberOfLines={1}
-        style={[textBaseStyle, selected ? textSelectedStyle : undefined]}>
-        {label}
-      </Text>
-    </Pressable>
-  );
-}
-
-const OptionChip = memo(OptionChipInner) as typeof OptionChipInner;
+const TIMEOUT_PILL_OPTIONS = TIMEOUT_OPTIONS.map(o => ({
+  key: o.sec,
+  label: o.label,
+}));
 
 interface ModelRowProps {
   entry: SelectableModelEntry;
@@ -233,11 +205,17 @@ const AssistantVoiceRow = memo(
   },
 );
 
-export const AssistantSettingsSection: React.FC = memo(() => {
-  const dispatch = useDispatch();
-  const { colors } = useTheme();
-  const { width } = useWindowDimensions();
-  const isTablet = width >= 768;
+export interface AssistantSettingsSectionProps {
+  embedded?: boolean;
+}
+
+export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> = memo(
+  ({ embedded = false }) => {
+    const dispatch = useDispatch();
+    const { mode } = useTheme();
+    const isDark = mode === 'dark';
+    const { width } = useWindowDimensions();
+    const isTablet = width >= 768;
 
   const liveTalk = useSelector((state: RootState) => state.liveTalk);
   const customModels = useSelector((state: RootState) => state.llm.customModels);
@@ -764,111 +742,168 @@ export const AssistantSettingsSection: React.FC = memo(() => {
   const handleCloseVoicePicker = useCallback(() => setIsVoicePickerOpen(false), []);
 
   const dynamicCardStyle = useMemo(
-    () => [styles.card, { backgroundColor: colors.card, borderColor: colors.border }],
-    [colors.border, colors.card],
+    () =>
+      embedded
+        ? styles.embeddedContainer
+        : [
+            styles.card,
+            {
+              backgroundColor: isDark
+                ? 'rgba(255, 255, 255, 0.045)'
+                : 'rgba(255, 255, 255, 0.85)',
+              borderColor: isDark
+                ? 'rgba(255, 255, 255, 0.12)'
+                : 'rgba(0, 0, 0, 0.09)',
+            },
+          ],
+    [embedded, isDark],
   );
-  const titleStyle = useMemo(() => [styles.cardTitle, { color: colors.text }], [colors.text]);
+  const monochromeSubSurface = isDark
+    ? 'rgba(255, 255, 255, 0.04)'
+    : 'rgba(0, 0, 0, 0.035)';
+  const monochromeBorder = isDark
+    ? 'rgba(255, 255, 255, 0.11)'
+    : 'rgba(0, 0, 0, 0.09)';
+  const monochromePrimaryText = isDark ? '#FFFFFF' : '#09090B';
+  const monochromeMutedText = isDark ? '#A1A1AA' : '#52525B';
+  const monochromeStrongInk = isDark ? '#FFFFFF' : '#111111';
+  const monochromeInverseInk = isDark ? '#090A0D' : '#FFFFFF';
+  const switchThumbOff = isDark ? '#71717A' : '#9CA3AF';
+
+  const titleStyle = useMemo(
+    () => [styles.cardTitle, { color: monochromePrimaryText }],
+    [monochromePrimaryText],
+  );
   const subtitleStyle = useMemo(
-    () => [styles.cardDescription, { color: colors.secondaryText }],
-    [colors.secondaryText],
-  );
-  const trackStyle = useMemo(
-    () => [
-      styles.segmentTrack,
-      { backgroundColor: colors.background, borderColor: colors.border },
-    ],
-    [colors.background, colors.border],
-  );
-  const chipBaseStyle = useMemo(
-    () => [styles.chipBtn, { backgroundColor: colors.background, borderColor: colors.border }],
-    [colors.background, colors.border],
-  );
-  const chipSelectedStyle = useMemo(
-    () => [styles.chipBtnSelected, { backgroundColor: colors.card }],
-    [colors.card],
-  );
-  const chipTextStyle = useMemo(
-    () => [styles.chipText, { color: colors.secondaryText }],
-    [colors.secondaryText],
-  );
-  const chipTextSelectedStyle = useMemo(
-    () => [styles.chipTextSelected, { color: '#10B981' }],
-    [],
+    () => [styles.cardDescription, { color: monochromeMutedText }],
+    [monochromeMutedText],
   );
   const pickerBtnStyle = useMemo(
     () => [
       styles.selectorBtn,
-      { backgroundColor: colors.background, borderColor: colors.border },
+      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
     ],
-    [colors.background, colors.border],
+    [monochromeBorder, monochromeSubSurface],
   );
   const pickerPanelStyle = useMemo(
     () => [
       styles.modalPanel,
       {
-        backgroundColor: colors.card,
-        borderColor: colors.border,
+        backgroundColor: isDark ? '#121316' : '#FFFFFF',
+        borderColor: isDark
+          ? 'rgba(255, 255, 255, 0.16)'
+          : 'rgba(0, 0, 0, 0.12)',
         maxWidth: isTablet ? 560 : 460,
       },
     ],
-    [colors.border, colors.card, isTablet],
+    [isDark, isTablet],
   );
   const pickerRowStyle = useMemo(
     () => [
       styles.pickerRow,
-      { backgroundColor: colors.background, borderColor: colors.border },
+      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
     ],
-    [colors.background, colors.border],
+    [monochromeBorder, monochromeSubSurface],
+  );
+  const pickerRowSelectedStyle = useMemo(
+    () => [
+      styles.pickerRowSelected,
+      { borderColor: monochromeStrongInk },
+    ],
+    [monochromeStrongInk],
+  );
+  const pickerActiveBadgeStyle = useMemo(
+    () => [styles.pickerActiveBadge, { color: monochromeStrongInk }],
+    [monochromeStrongInk],
+  );
+  const pickerDownloadBadgeStyle = useMemo(
+    () => [styles.pickerDownloadBadge, { color: isDark ? '#D4D4D8' : '#27272A' }],
+    [isDark],
+  );
+  const pickerCancelBadgeStyle = useMemo(
+    () => [styles.pickerCancelBadge, { color: monochromeMutedText }],
+    [monochromeMutedText],
   );
   const shortcutBtnStyle = useMemo(
     () => [
       styles.shortcutBtn,
-      { backgroundColor: colors.background, borderColor: colors.border },
+      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
     ],
-    [colors.background, colors.border],
+    [monochromeBorder, monochromeSubSurface],
   );
   const warningBannerStyle = useMemo(
-    () => [styles.warningBanner, { backgroundColor: '#F59E0B1A', borderColor: '#F59E0B66' }],
-    [],
+    () => [
+      styles.warningBanner,
+      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
+    ],
+    [monochromeBorder, monochromeSubSurface],
+  );
+  const warningTextStyle = useMemo(
+    () => [styles.warningText, { color: monochromePrimaryText }],
+    [monochromePrimaryText],
   );
   const dividerStyle = useMemo(
-    () => [styles.divider, { backgroundColor: colors.border }],
-    [colors.border],
+    () => [styles.divider, { backgroundColor: monochromeBorder }],
+    [monochromeBorder],
   );
   const selectorTitleStyle = useMemo(
-    () => [styles.selectorTitle, { color: colors.text }],
-    [colors.text],
+    () => [styles.selectorTitle, { color: monochromePrimaryText }],
+    [monochromePrimaryText],
   );
   const selectorSubStyle = useMemo(
-    () => [styles.selectorSub, { color: colors.secondaryText }],
-    [colors.secondaryText],
+    () => [styles.selectorSub, { color: monochromeMutedText }],
+    [monochromeMutedText],
+  );
+  const selectorChangeStyle = useMemo(
+    () => [styles.selectorChangeText, { color: monochromeStrongInk }],
+    [monochromeStrongInk],
   );
   const modalTitleStyle = useMemo(
-    () => [styles.modalTitle, { color: colors.text }],
-    [colors.text],
+    () => [styles.modalTitle, { color: monochromePrimaryText }],
+    [monochromePrimaryText],
   );
   const emptyModalTextStyle = useMemo(
-    () => [styles.emptyModalText, { color: colors.secondaryText }],
-    [colors.secondaryText],
+    () => [styles.emptyModalText, { color: monochromeMutedText }],
+    [monochromeMutedText],
   );
   const miniLabelStyle = useMemo(
-    () => [styles.miniLabel, { color: colors.secondaryText }],
-    [colors.secondaryText],
-  );
-  const statusOffBadgeStyle = useMemo(
-    () => [styles.statusBadgeOff, { borderColor: colors.border }],
-    [colors.border],
+    () => [styles.miniLabel, { color: monochromeMutedText }],
+    [monochromeMutedText],
   );
   const switchTrackColor = useMemo(
-    () => ({ false: colors.background, true: '#10B98140' }),
-    [colors.background],
+    () => ({
+      false: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
+      true: isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.24)',
+    }),
+    [isDark],
   );
 
-  const backendChoices = useMemo<string[]>(() => {
+  const modalDropSV = useSharedValue(0);
+  useEffect(() => {
+    if (isModelPickerOpen || isVoicePickerOpen) {
+      modalDropSV.value = 0;
+      modalDropSV.value = withSpring(1, { damping: 22, stiffness: 250, mass: 0.85 });
+    } else {
+      modalDropSV.value = 0;
+    }
+  }, [isModelPickerOpen, isVoicePickerOpen, modalDropSV]);
+
+  const modalDropAnimStyle = useAnimatedStyle(
+    () => ({
+      opacity: interpolate(modalDropSV.value, [0, 1], [0.2, 1]),
+      transform: [
+        { translateY: interpolate(modalDropSV.value, [0, 1], [-14, 0]) },
+        { scale: interpolate(modalDropSV.value, [0, 1], [0.97, 1]) },
+      ],
+    }),
+    [],
+  );
+
+  const backendChoices = useMemo(() => {
     const supported = cfg.defaultSupportedBackends.length
       ? cfg.defaultSupportedBackends
       : ['GPU', 'CPU'];
-    return ['AUTO', ...supported];
+    return ['AUTO', ...supported].map(b => ({ key: b, label: b }));
   }, [cfg.defaultSupportedBackends]);
 
   const voiceChoices = useMemo(() => {
@@ -1004,12 +1039,20 @@ export const AssistantSettingsSection: React.FC = memo(() => {
 
   const statusPillOn = liveTalk.assistantModeStatus !== 'STOPPED';
   const statusBadgeContainerStyle = useMemo(
-    () => [styles.statusBadge, statusPillOn ? styles.statusBadgeOn : statusOffBadgeStyle],
-    [statusOffBadgeStyle, statusPillOn],
+    () => [
+      styles.statusBadge,
+      statusPillOn
+        ? { backgroundColor: monochromeStrongInk, borderColor: monochromeStrongInk }
+        : { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
+    ],
+    [monochromeBorder, monochromeStrongInk, monochromeSubSurface, statusPillOn],
   );
   const statusBadgeLabelStyle = useMemo(
-    () => [styles.statusBadgeText, { color: statusPillOn ? '#10B981' : colors.secondaryText }],
-    [colors.secondaryText, statusPillOn],
+    () => [
+      styles.statusBadgeText,
+      { color: statusPillOn ? monochromeInverseInk : monochromeMutedText },
+    ],
+    [monochromeInverseInk, monochromeMutedText, statusPillOn],
   );
 
   return (
@@ -1033,14 +1076,14 @@ export const AssistantSettingsSection: React.FC = memo(() => {
           value={cfg.enabled}
           onValueChange={handleToggleEnabled}
           disabled={isTogglingStandby || (systemStatus != null && !systemStatus.canStreamPipeStt)}
-          thumbColor={cfg.enabled ? '#10B981' : colors.secondaryText}
+          thumbColor={cfg.enabled ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
 
       {systemStatus && !systemStatus.canStreamPipeStt ? (
         <View style={warningBannerStyle}>
-          <Text style={styles.warningText}>
+          <Text style={warningTextStyle}>
             Requires Android 13 or newer with on-device speech recognition enabled in Android System Settings.
           </Text>
         </View>
@@ -1058,7 +1101,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
         <Switch
           value={cfg.wakeHeyAssistant}
           onValueChange={handleToggleWakeHey}
-          thumbColor={cfg.wakeHeyAssistant ? '#10B981' : colors.secondaryText}
+          thumbColor={cfg.wakeHeyAssistant ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1074,7 +1117,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
         <Switch
           value={cfg.wakeHelloAssistant}
           onValueChange={handleToggleWakeHello}
-          thumbColor={cfg.wakeHelloAssistant ? '#10B981' : colors.secondaryText}
+          thumbColor={cfg.wakeHelloAssistant ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1090,7 +1133,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
         <Switch
           value={cfg.wakeChimeEnabled}
           onValueChange={handleToggleChime}
-          thumbColor={cfg.wakeChimeEnabled ? '#10B981' : colors.secondaryText}
+          thumbColor={cfg.wakeChimeEnabled ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1112,7 +1155,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
               : 'Tap to choose an offline LLM'}
           </Text>
         </View>
-        <Text style={styles.selectorChangeText}>Change</Text>
+        <Text style={selectorChangeStyle}>Change</Text>
       </Pressable>
 
       {/* Default Assistant Compute Backend */}
@@ -1121,21 +1164,13 @@ export const AssistantSettingsSection: React.FC = memo(() => {
           Assistant Compute Backend
         </Text>
       </View>
-      <View style={trackStyle}>
-        {backendChoices.map(backend => (
-          <OptionChip
-            key={backend}
-            value={backend}
-            label={backend}
-            selected={cfg.defaultBackend === backend}
-            onSelect={handleSelectBackend}
-            chipBaseStyle={chipBaseStyle}
-            chipSelectedStyle={chipSelectedStyle}
-            textBaseStyle={chipTextStyle}
-            textSelectedStyle={chipTextSelectedStyle}
-          />
-        ))}
-      </View>
+      <MonochromeSegmentedPills
+        options={backendChoices}
+        selectedKey={cfg.defaultBackend}
+        onSelect={handleSelectBackend}
+        isDark={isDark}
+        accessibilityLabel="Assistant Compute Backend"
+      />
 
       {/* Default Voice Engine & Speaker */}
       <View style={dividerStyle} />
@@ -1152,45 +1187,29 @@ export const AssistantSettingsSection: React.FC = memo(() => {
             Tap to pick neural TTS model or Device TTS
           </Text>
         </View>
-        <Text style={styles.selectorChangeText}>Change</Text>
+        <Text style={selectorChangeStyle}>Change</Text>
       </Pressable>
 
       {/* Language & Audio Route */}
       <View style={dividerStyle} />
       <Text style={titleStyle}>Spoken Language</Text>
-      <View style={trackStyle}>
-        {LANGUAGE_OPTIONS.map(opt => (
-          <OptionChip
-            key={opt.key}
-            value={opt.key}
-            label={opt.label}
-            selected={cfg.language === opt.key}
-            onSelect={handleSelectLanguage}
-            chipBaseStyle={chipBaseStyle}
-            chipSelectedStyle={chipSelectedStyle}
-            textBaseStyle={chipTextStyle}
-            textSelectedStyle={chipTextSelectedStyle}
-          />
-        ))}
-      </View>
+      <MonochromeSegmentedPills
+        options={LANGUAGE_OPTIONS}
+        selectedKey={cfg.language}
+        onSelect={handleSelectLanguage}
+        isDark={isDark}
+        accessibilityLabel="Spoken Language"
+      />
 
       <View style={dividerStyle} />
       <Text style={titleStyle}>Preferred Output Route</Text>
-      <View style={trackStyle}>
-        {ROUTE_OPTIONS.map(opt => (
-          <OptionChip
-            key={opt.key}
-            value={opt.key}
-            label={opt.label}
-            selected={cfg.speakerRoute === opt.key}
-            onSelect={handleSelectRoute}
-            chipBaseStyle={chipBaseStyle}
-            chipSelectedStyle={chipSelectedStyle}
-            textBaseStyle={chipTextStyle}
-            textSelectedStyle={chipTextSelectedStyle}
-          />
-        ))}
-      </View>
+      <MonochromeSegmentedPills
+        options={ROUTE_OPTIONS}
+        selectedKey={cfg.speakerRoute}
+        onSelect={handleSelectRoute}
+        isDark={isDark}
+        accessibilityLabel="Preferred Output Route"
+      />
 
       {/* Keep Model Warm + Auto-Sleep */}
       <View style={dividerStyle} />
@@ -1204,7 +1223,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
         <Switch
           value={cfg.keepModelWarm}
           onValueChange={handleToggleKeepWarm}
-          thumbColor={cfg.keepModelWarm ? '#10B981' : colors.secondaryText}
+          thumbColor={cfg.keepModelWarm ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1214,21 +1233,13 @@ export const AssistantSettingsSection: React.FC = memo(() => {
           Standby Auto-Sleep Timeout
         </Text>
       </View>
-      <View style={trackStyle}>
-        {TIMEOUT_OPTIONS.map(opt => (
-          <OptionChip
-            key={opt.label}
-            value={opt.sec}
-            label={opt.label}
-            selected={cfg.standbyTimeoutSec === opt.sec}
-            onSelect={handleSelectTimeout}
-            chipBaseStyle={chipBaseStyle}
-            chipSelectedStyle={chipSelectedStyle}
-            textBaseStyle={chipTextStyle}
-            textSelectedStyle={chipTextSelectedStyle}
-          />
-        ))}
-      </View>
+      <MonochromeSegmentedPills
+        options={TIMEOUT_PILL_OPTIONS}
+        selectedKey={cfg.standbyTimeoutSec}
+        onSelect={handleSelectTimeout}
+        isDark={isDark}
+        accessibilityLabel="Standby Auto-Sleep Timeout"
+      />
 
       {/* Online Tools in Background */}
       <View style={dividerStyle} />
@@ -1246,7 +1257,9 @@ export const AssistantSettingsSection: React.FC = memo(() => {
           onValueChange={handleToggleToolsBg}
           disabled={!cfg.defaultSupportsFunctionCalling}
           thumbColor={
-            cfg.toolsEnabledInBackground && globalToolsEnabled ? '#10B981' : colors.secondaryText
+            cfg.toolsEnabledInBackground && globalToolsEnabled
+              ? monochromeStrongInk
+              : switchThumbOff
           }
           trackColor={switchTrackColor}
         />
@@ -1270,7 +1283,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
               : 'Tap to set AOTG as Android default assistant'}
           </Text>
         </View>
-        <Text style={styles.selectorChangeText}>
+        <Text style={selectorChangeStyle}>
           {systemStatus?.isDefaultAssistant ? 'Active' : 'Configure'}
         </Text>
       </Pressable>
@@ -1284,7 +1297,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
             One-tap toggle from the Android notification shade
           </Text>
         </View>
-        <Text style={styles.selectorChangeText}>Add Tile</Text>
+        <Text style={selectorChangeStyle}>Add Tile</Text>
       </Pressable>
 
       <Pressable onPress={handleRequestBatteryOpt} style={shortcutBtnStyle}>
@@ -1298,7 +1311,7 @@ export const AssistantSettingsSection: React.FC = memo(() => {
               : 'Recommended so Android does not kill background wake service'}
           </Text>
         </View>
-        <Text style={styles.selectorChangeText}>
+        <Text style={selectorChangeStyle}>
           {systemStatus?.isIgnoringBatteryOptimizations ? 'Done' : 'Allow'}
         </Text>
       </Pressable>
@@ -1310,13 +1323,13 @@ export const AssistantSettingsSection: React.FC = memo(() => {
         transparent={true}
         onRequestClose={handleCloseModelPicker}>
         <View style={styles.modalBackdrop}>
-          <View style={pickerPanelStyle}>
+          <Reanimated.View style={[pickerPanelStyle, modalDropAnimStyle]}>
             <View style={styles.modalHeader}>
               <Text style={modalTitleStyle}>
                 Default Assistant Model
               </Text>
               <Pressable onPress={handleCloseModelPicker} style={styles.modalCloseBtn}>
-                <CloseIcon size={16} color={colors.secondaryText} />
+                <CloseIcon size={16} color={monochromeMutedText} />
               </Pressable>
             </View>
             <ScrollView style={styles.modalList}>
@@ -1332,15 +1345,15 @@ export const AssistantSettingsSection: React.FC = memo(() => {
                     selected={cfg.defaultModelId === entry.model.id}
                     onSelect={handleSelectModel}
                     rowStyle={pickerRowStyle}
-                    selectedStyle={styles.pickerRowSelected}
+                    selectedStyle={pickerRowSelectedStyle}
                     titleStyle={selectorTitleStyle}
                     subtitleStyle={selectorSubStyle}
-                    badgeTextStyle={styles.pickerActiveBadge}
+                    badgeTextStyle={pickerActiveBadgeStyle}
                   />
                 ))
               )}
             </ScrollView>
-          </View>
+          </Reanimated.View>
         </View>
       </Modal>
 
@@ -1351,13 +1364,13 @@ export const AssistantSettingsSection: React.FC = memo(() => {
         transparent={true}
         onRequestClose={handleCloseVoicePicker}>
         <View style={styles.modalBackdrop}>
-          <View style={pickerPanelStyle}>
+          <Reanimated.View style={[pickerPanelStyle, modalDropAnimStyle]}>
             <View style={styles.modalHeader}>
               <Text style={modalTitleStyle}>
                 Assistant Voice &amp; Engine
               </Text>
               <Pressable onPress={handleCloseVoicePicker} style={styles.modalCloseBtn}>
-                <CloseIcon size={16} color={colors.secondaryText} />
+                <CloseIcon size={16} color={monochromeMutedText} />
               </Pressable>
             </View>
             <ScrollView style={styles.modalList}>
@@ -1382,16 +1395,16 @@ export const AssistantSettingsSection: React.FC = memo(() => {
                   onDownload={handleDownloadVoiceChoice}
                   onCancelDownload={handleCancelVoiceDownload}
                   rowStyle={pickerRowStyle}
-                  selectedStyle={styles.pickerRowSelected}
+                  selectedStyle={pickerRowSelectedStyle}
                   titleStyle={selectorTitleStyle}
                   subtitleStyle={selectorSubStyle}
-                  badgeTextStyle={styles.pickerActiveBadge}
-                  downloadTextStyle={styles.pickerDownloadBadge}
-                  cancelTextStyle={styles.pickerCancelBadge}
+                  badgeTextStyle={pickerActiveBadgeStyle}
+                  downloadTextStyle={pickerDownloadBadgeStyle}
+                  cancelTextStyle={pickerCancelBadgeStyle}
                 />
               ))}
             </ScrollView>
-          </View>
+          </Reanimated.View>
         </View>
       </Modal>
     </View>
@@ -1400,10 +1413,13 @@ export const AssistantSettingsSection: React.FC = memo(() => {
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: 12,
+    borderRadius: 18,
     borderWidth: 1,
     padding: 16,
     marginBottom: 14,
+  },
+  embeddedContainer: {
+    paddingTop: 2,
   },
   cardTitle: {
     fontSize: 15,
@@ -1436,53 +1452,45 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 2,
   },
-  statusBadgeOn: {
-    backgroundColor: '#10B98120',
-    borderColor: '#10B981',
-  },
-  statusBadgeOff: {
-    borderWidth: 1,
-  },
   statusBadgeText: {
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.5,
   },
   warningBanner: {
-    borderRadius: 8,
+    borderRadius: 10,
     borderWidth: 1,
     paddingHorizontal: 12,
     paddingVertical: 9,
     marginTop: 10,
   },
   warningText: {
-    color: '#F59E0B',
     fontSize: 12,
     lineHeight: 16,
     fontWeight: '500',
   },
   divider: {
     height: StyleSheet.hairlineWidth,
-    marginVertical: 12,
+    marginVertical: 14,
   },
   selectorBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     gap: 10,
   },
   shortcutBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     marginTop: 8,
     gap: 10,
   },
@@ -1499,47 +1507,20 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   selectorChangeText: {
-    color: '#10B981',
     fontSize: 12,
     fontWeight: '700',
   },
   subTrackLabelRow: {
-    marginTop: 10,
+    marginTop: 12,
     marginBottom: 6,
   },
   miniLabel: {
     fontSize: 12,
     fontWeight: '600',
   },
-  segmentTrack: {
-    flexDirection: 'row',
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 3,
-    gap: 4,
-  },
-  chipBtn: {
-    flex: 1,
-    borderRadius: 6,
-    borderWidth: 1,
-    paddingVertical: 7,
-    paddingHorizontal: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  chipBtnSelected: {
-    borderColor: '#10B981',
-  },
-  chipText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  chipTextSelected: {
-    fontWeight: '700',
-  },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.65)',
+    backgroundColor: 'rgba(0, 0, 0, 0.68)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
@@ -1547,7 +1528,7 @@ const styles = StyleSheet.create({
   modalPanel: {
     width: '100%',
     maxHeight: '72%',
-    borderRadius: 14,
+    borderRadius: 20,
     borderWidth: 1,
     padding: 16,
   },
@@ -1577,30 +1558,26 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
-    paddingHorizontal: 12,
+    paddingHorizontal: 13,
     paddingVertical: 11,
     marginBottom: 8,
     gap: 10,
   },
   pickerRowSelected: {
-    borderColor: '#10B981',
     borderWidth: 1.5,
   },
   pickerActiveBadge: {
-    color: '#10B981',
     fontSize: 10,
     fontWeight: '800',
     letterSpacing: 0.6,
   },
   pickerDownloadBadge: {
-    color: '#3B82F6',
     fontSize: 11,
     fontWeight: '700',
   },
   pickerCancelBadge: {
-    color: '#EF4444',
     fontSize: 11,
     fontWeight: '700',
   },

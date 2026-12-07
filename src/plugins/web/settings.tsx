@@ -55,20 +55,75 @@ const SavedSourceRow = memo(({
 });
 
 const WebSettings = memo(() => {
-  const { colors } = useTheme();
+  const { mode } = useTheme();
+  const isDark = mode === 'dark';
   const [sourceUrl, setSourceUrl] = useState('');
   const [sourceStatus, setSourceStatus] = useState('');
   const [savedSources, setSavedSources] = useState<SavedSourceItem[]>([]);
-  const textStyle = useMemo(() => [styles.text, { color: colors.secondaryText }], [colors.secondaryText]);
-  const titleStyle = useMemo(() => [styles.sourceTitle, { color: colors.text }], [colors.text]);
-  const metaStyle = useMemo(() => [styles.sourceMeta, { color: colors.secondaryText }], [colors.secondaryText]);
-  const removeStyle = useMemo(() => [styles.removeText, { color: colors.error }], [colors.error]);
-  const sourceRowStyle = useMemo(
-    () => [styles.sourceRow, { borderColor: colors.border, backgroundColor: colors.background }],
-    [colors.border, colors.background]
+  const textStyle = useMemo(
+    () => [styles.text, { color: isDark ? '#A1A1AA' : '#52525B' }],
+    [isDark]
   );
-  const inputStyle = useMemo(() => [styles.input, { color: colors.text, borderColor: colors.border }], [colors.text, colors.border]);
-  const buttonStyle = useMemo(() => [styles.button, { backgroundColor: colors.primary }], [colors.primary]);
+  const titleStyle = useMemo(
+    () => [styles.sourceTitle, { color: isDark ? '#FFFFFF' : '#09090B' }],
+    [isDark]
+  );
+  const metaStyle = useMemo(
+    () => [styles.sourceMeta, { color: isDark ? '#A1A1AA' : '#52525B' }],
+    [isDark]
+  );
+  const removeStyle = useMemo(
+    () => [styles.removeText, { color: isDark ? '#E4E4E7' : '#27272A' }],
+    [isDark]
+  );
+  const sourceRowStyle = useMemo(
+    () => [
+      styles.sourceRow,
+      {
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.09)',
+        backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.035)',
+      },
+    ],
+    [isDark]
+  );
+  const inputStyle = useMemo(
+    () => [
+      styles.input,
+      {
+        color: isDark ? '#FFFFFF' : '#09090B',
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)',
+        backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.03)',
+      },
+    ],
+    [isDark]
+  );
+  const buttonStyle = useMemo(
+    () => [
+      styles.button,
+      {
+        backgroundColor: isDark ? '#FFFFFF' : '#111111',
+      },
+    ],
+    [isDark]
+  );
+  const buttonTextStyle = useMemo(
+    () => [styles.buttonText, { color: isDark ? '#090A0D' : '#FFFFFF' }],
+    [isDark]
+  );
+  const secondaryActionRowStyle = useMemo(
+    () => [
+      styles.secondaryActionBtn,
+      {
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.1)',
+        backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.03)',
+      },
+    ],
+    [isDark]
+  );
+  const secondaryActionTextStyle = useMemo(
+    () => [styles.secondaryActionText, { color: isDark ? '#D4D4D8' : '#27272A' }],
+    [isDark]
+  );
 
   const refreshSavedState = useCallback(async () => {
     if (!NativeAgentTools) {
@@ -163,6 +218,7 @@ const WebSettings = memo(() => {
         value={sourceUrl}
         onChangeText={setSourceUrl}
         placeholder="https://example.org/article"
+        placeholderTextColor={isDark ? '#71717A' : '#9CA3AF'}
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="url"
@@ -170,9 +226,16 @@ const WebSettings = memo(() => {
         style={inputStyle}
       />
       <Pressable accessibilityRole="button" disabled={!sourceUrl.trim()} onPress={queueSource} style={buttonStyle}>
-        <Text style={styles.buttonText}>Save page in background</Text>
+        <Text style={buttonTextStyle}>Save page in background</Text>
       </Pressable>
-      <Pressable accessibilityRole="button" onPress={refreshSavedState}><Text style={textStyle}>Refresh saved sources ({savedSources.length}/32)</Text></Pressable>
+      <View style={styles.actionLinksRow}>
+        <Pressable accessibilityRole="button" onPress={refreshSavedState} style={secondaryActionRowStyle}>
+          <Text style={secondaryActionTextStyle}>Refresh saved sources ({savedSources.length}/32)</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" onPress={confirmClear} style={secondaryActionRowStyle}>
+          <Text style={secondaryActionTextStyle}>Clear saved sources</Text>
+        </Pressable>
+      </View>
       {sourceStatus ? <Text accessibilityLiveRegion="polite" style={textStyle}>{sourceStatus}</Text> : null}
       {savedSources.length > 0 ? (
         <View style={styles.sourceList}>
@@ -189,17 +252,19 @@ const WebSettings = memo(() => {
           ))}
         </View>
       ) : null}
-      <Pressable accessibilityRole="button" onPress={confirmClear}><Text style={textStyle}>Clear saved sources</Text></Pressable>
     </View>
   );
 });
 
 const styles = StyleSheet.create({
   container: { gap: 10 },
-  text: { fontSize: 13, lineHeight: 19 },
-  input: { borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 14 },
-  button: { padding: 12, borderRadius: 10, alignItems: 'center' },
-  buttonText: { color: '#FFFFFF', fontWeight: '600' },
+  text: { fontSize: 12, lineHeight: 18 },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
+  button: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 999, alignItems: 'center' },
+  buttonText: { fontSize: 12, fontWeight: '700' },
+  actionLinksRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  secondaryActionBtn: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 },
+  secondaryActionText: { fontSize: 11, fontWeight: '600' },
   sourceList: { gap: 6 },
   sourceRow: {
     flexDirection: 'row',

@@ -12,15 +12,52 @@ function selectLoadedModel({ llm }: RootState) {
     ?? llm.customModels.find(model => model.id === llm.loadedModelId);
 }
 
-const AgentToolSettings = memo(() => {
-  const { colors } = useTheme();
+export interface AgentToolSettingsProps {
+  embedded?: boolean;
+}
+
+const AgentToolSettings = memo(({ embedded = false }: AgentToolSettingsProps) => {
+  const { mode } = useTheme();
+  const isDark = mode === 'dark';
   const loadedModel = useSelector(selectLoadedModel);
   const [enabled, setEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
   const [plugins, setPlugins] = useState<AgentPlugin[]>([]);
-  const containerStyle = useMemo(() => [styles.container, { backgroundColor: colors.card, borderColor: colors.border }], [colors.card, colors.border]);
-  const titleStyle = useMemo(() => [styles.title, { color: colors.text }], [colors.text]);
-  const descriptionStyle = useMemo(() => [styles.description, { color: colors.secondaryText }], [colors.secondaryText]);
+  const containerStyle = useMemo(
+    () =>
+      embedded
+        ? styles.embeddedContainer
+        : [
+            styles.container,
+            {
+              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.85)',
+              borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
+            },
+          ],
+    [embedded, isDark],
+  );
+  const titleStyle = useMemo(
+    () => [styles.title, { color: isDark ? '#FFFFFF' : '#09090B' }],
+    [isDark],
+  );
+  const descriptionStyle = useMemo(
+    () => [styles.description, { color: isDark ? '#A1A1AA' : '#52525B' }],
+    [isDark],
+  );
+  const switchTrackColor = useMemo(
+    () => ({
+      false: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
+      true: isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.24)',
+    }),
+    [isDark],
+  );
+  const switchThumbColor = enabled
+    ? isDark
+      ? '#FFFFFF'
+      : '#111111'
+    : isDark
+    ? '#71717A'
+    : '#9CA3AF';
   useEffect(() => {
     let active = true;
     Promise.all([getToolsEnabled(), initializeTools()]).then(([value, registry]) => {
@@ -41,7 +78,14 @@ const AgentToolSettings = memo(() => {
   return <View style={containerStyle}>
     <View style={styles.row}>
       <Text style={titleStyle}>Online tools in chat and LiveTalk</Text>
-      <Switch accessibilityLabel="Enable online agent tools" value={enabled} onValueChange={toggle} disabled={saving} />
+      <Switch
+        accessibilityLabel="Enable online agent tools"
+        value={enabled}
+        onValueChange={toggle}
+        disabled={saving}
+        thumbColor={switchThumbColor}
+        trackColor={switchTrackColor}
+      />
     </View>
     <Text style={descriptionStyle}>Website requests and search queries leave your device. Changing the available tools starts a fresh model context on the next turn.</Text>
     {enabled && <Text style={descriptionStyle}>{!loadedModel ? 'Load an instruct model to use online tools.'
@@ -53,8 +97,9 @@ const AgentToolSettings = memo(() => {
 });
 
 const styles = StyleSheet.create({
-  container: { borderWidth: 1, borderRadius: 16, padding: 16, gap: 14, marginTop: 20 },
+  container: { borderWidth: 1, borderRadius: 16, padding: 16, gap: 14, marginTop: 12 },
+  embeddedContainer: { gap: 12 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  title: { flex: 1, fontSize: 16, fontWeight: '600' }, description: { fontSize: 13, lineHeight: 19 },
+  title: { flex: 1, fontSize: 15, fontWeight: '600' }, description: { fontSize: 12, lineHeight: 18 },
 });
 export default AgentToolSettings;
