@@ -56,6 +56,41 @@ jest.mock('react-native-svg', () => {
   };
 });
 
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 24, bottom: 16, left: 0, right: 0 }),
+}));
+
+jest.mock('react-native-linear-gradient', () => {
+  const ReactLib = require('react');
+  const { View } = require('react-native');
+  return function MockLinearGradient(props: Record<string, unknown>) {
+    return ReactLib.createElement(View, props);
+  };
+});
+
+jest.mock('react-native-reanimated', () => {
+  const { View } = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View,
+    },
+    Easing: {
+      linear: jest.fn(),
+      out: () => jest.fn(),
+      cubic: jest.fn(),
+    },
+    interpolate: (val: number, _input: number[], output: number[]) =>
+      val <= 0 ? output[0] : output[1],
+    useSharedValue: (initial: number) => ({ value: initial }),
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    withTiming: (val: number) => val,
+    withSpring: (val: number) => val,
+    withRepeat: (val: number) => val,
+    cancelAnimation: jest.fn(),
+  };
+});
+
 jest.mock('../../theme/ThemeProvider', () => ({
   useTheme: () => ({
     mode: 'dark',
