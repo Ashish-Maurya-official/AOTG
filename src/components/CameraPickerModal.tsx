@@ -191,6 +191,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
             presentationStyle="fullScreen"
             statusBarTranslucent
             navigationBarTranslucent
+            hardwareAccelerated
             onRequestClose={onClose}>
             <View style={styles.root}>
                 {permissionState === 'granted' && (

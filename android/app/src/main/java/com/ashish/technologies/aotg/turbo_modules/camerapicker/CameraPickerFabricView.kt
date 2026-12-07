@@ -9,18 +9,23 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ContentUris
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
 import android.util.Size
+import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
@@ -41,11 +46,15 @@ import android.widget.Toast
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraControl
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.CameraState
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
@@ -60,6 +69,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.Observer
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.ashish.technologies.aotg.R
@@ -162,6 +172,7 @@ class CameraPickerFabricView(
     private var isCaptureProcessing = false
     private var isGalleryPickInProgress = false
     private var isClosing = false
+    private var discardPendingRecording = false
     private var isGalleryVisible = true
 
     // Gallery strip pagination
@@ -179,9 +190,29 @@ class CameraPickerFabricView(
     }
     private var isAttached = false
     private var isCameraStarted = false
+    private var isCameraBinding = false
+    private var boundLensFacing: Int? = null
+    private var allowCustomFpsRange = true
+    private var allowVideoCapture = true
+    private var lastBindUsedCustomFps = false
+    private var observedCameraInfo: CameraInfo? = null
+    private var streamStateObserverRegistered = false
     private var isDisposed = false
     private var lifecycleListenerRegistered = false
     private var hostActivityObserverRegistered = false
+
+    private val streamStateObserver = Observer<PreviewView.StreamState> { state ->
+        if (state == PreviewView.StreamState.STREAMING &&
+            isFlashOn &&
+            camera?.cameraInfo?.hasFlashUnit() == true
+        ) {
+            applyTorchState(true)
+        }
+    }
+
+    private val cameraStateObserver = Observer<CameraState> { state ->
+        handleCameraStateChanged(state)
+    }
 
     // Display & system UI restoration state
     private var savedPreferredDisplayModeId: Int? = null
@@ -191,16 +222,36 @@ class CameraPickerFabricView(
     private var previewAnimatorSet: AnimatorSet? = null
     private var galleryAnimator: ValueAnimator? = null
     private var dotSizeAnimator: ValueAnimator? = null
+    private var isViewInitialized = false
     private var layoutRequested = false
     private val measureAndLayoutRunnable = Runnable {
-        layoutRequested = false
-        if (width > 0 && height > 0) {
-            measure(
-                MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
-            )
-            layout(left, top, right, bottom)
+        performMeasureAndLayout()
+    }
+    private val measureAndLayoutFrameCallback = Choreographer.FrameCallback {
+        performMeasureAndLayout()
+    }
+
+    private fun forceLayoutRecursively(view: View) {
+        view.forceLayout()
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                forceLayoutRecursively(view.getChildAt(i))
+            }
         }
+    }
+
+    private fun performMeasureAndLayout() {
+        layoutRequested = false
+        if (isDisposed || !isAttached || width <= 0 || height <= 0) return
+        forceLayoutRecursively(this)
+        measure(
+            MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY)
+        )
+        layout(left, top, right, bottom)
+        previewView.getChildAt(0)?.invalidate()
+        previewView.invalidate()
+        invalidate()
     }
 
     private var recordingStartTime = 0L
@@ -217,8 +268,10 @@ class CameraPickerFabricView(
 
     private val captureResetRunnable = Runnable { isCaptureProcessing = false }
 
-    private val hostActivityLifecycleObserver = LifecycleEventObserver { _, _ ->
-        syncLifecycleAndCamera()
+    private val hostActivityLifecycleObserver = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_START || event == Lifecycle.Event.ON_RESUME) {
+            syncLifecycleAndCamera()
+        }
     }
 
     private val gestureDetector: GestureDetector
@@ -228,8 +281,6 @@ class CameraPickerFabricView(
 
         previewContainer = findViewById(R.id.previewContainer)
         previewView = findViewById(R.id.previewView)
-        // COMPATIBLE (TextureView) is required inside RN Modal / CardView circular clipping
-        previewView.implementationMode = PreviewView.ImplementationMode.COMPATIBLE
 
         topBar = findViewById(R.id.topBar)
         btnClose = findViewById(R.id.btnClose)
@@ -303,16 +354,33 @@ class CameraPickerFabricView(
             }
         )
 
+        isViewInitialized = true
         setupControls()
         applyAdaptiveStyling()
+        setupPreviewAspectRatio()
         cameraLifecycleOwner.registry.currentState = Lifecycle.State.CREATED
     }
 
     override fun requestLayout() {
         super.requestLayout()
-        if (!layoutRequested) {
-            layoutRequested = true
+        if (!isViewInitialized || layoutRequested || isDisposed) return
+        layoutRequested = true
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            Choreographer.getInstance().postFrameCallback(measureAndLayoutFrameCallback)
+        } else {
             post(measureAndLayoutRunnable)
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (w > 0 && h > 0 && (w != oldw || h != oldh)) {
+            post {
+                if (!isDisposed) {
+                    setupPreviewAspectRatio()
+                    requestLayout()
+                }
+            }
         }
     }
 
@@ -341,6 +409,9 @@ class CameraPickerFabricView(
         super.onAttachedToWindow()
         if (isDisposed) return
         isAttached = true
+        previewView.implementationMode =
+            if (isHardwareAccelerated) PreviewView.ImplementationMode.COMPATIBLE
+            else PreviewView.ImplementationMode.PERFORMANCE
 
         if (!lifecycleListenerRegistered) {
             themedContext.addLifecycleEventListener(this)
@@ -352,6 +423,10 @@ class CameraPickerFabricView(
             hostActivityObserverRegistered = true
         }
 
+        if (!streamStateObserverRegistered) {
+            previewView.previewStreamState.observe(cameraLifecycleOwner, streamStateObserver)
+            streamStateObserverRegistered = true
+        }
         if (isActiveProp) {
             enableHighRefreshRate()
             hideSystemBars()
@@ -370,6 +445,9 @@ class CameraPickerFabricView(
 
     override fun onHostResume() {
         if (isDisposed || !isAttached) return
+        if (!isRecording) {
+            discardPendingRecording = false
+        }
         if (isActiveProp) {
             enableHighRefreshRate()
             hideSystemBars()
@@ -379,7 +457,7 @@ class CameraPickerFabricView(
 
     override fun onHostPause() {
         if (isRecording) {
-            isClosing = true
+            discardPendingRecording = true
             stopRecording()
         }
         pauseCameraSession()
@@ -422,7 +500,7 @@ class CameraPickerFabricView(
         isActiveProp = active
         if (!active) {
             if (isRecording) {
-                isClosing = true
+                discardPendingRecording = true
                 stopRecording()
             }
             pauseCameraSession()
@@ -430,6 +508,7 @@ class CameraPickerFabricView(
             restoreRefreshRate()
         } else if (isAttached && !isDisposed) {
             isClosing = false
+            discardPendingRecording = false
             enableHighRefreshRate()
             hideSystemBars()
             syncLifecycleAndCamera()
@@ -440,15 +519,22 @@ class CameraPickerFabricView(
         if (isDisposed) return
         isDisposed = true
         isAttached = false
+        isClosing = true
 
         if (isRecording) {
-            isClosing = true
+            discardPendingRecording = true
             stopRecording()
         }
 
+        layoutRequested = false
+        Choreographer.getInstance().removeFrameCallback(measureAndLayoutFrameCallback)
         removeCallbacks(measureAndLayoutRunnable)
         btnCapture.removeCallbacks(captureResetRunnable)
         txtTimer.removeCallbacks(timerRunnable)
+        if (streamStateObserverRegistered) {
+            previewView.previewStreamState.removeObserver(streamStateObserver)
+            streamStateObserverRegistered = false
+        }
 
         previewAnimatorSet?.cancel()
         previewAnimatorSet = null
@@ -491,12 +577,13 @@ class CameraPickerFabricView(
         btnClose.setOnClickListener {
             if (isClosing) return@setOnClickListener
             isClosing = true
+            discardPendingRecording = true
             if (isRecording) {
                 stopRecording()
             }
             if (isFlashOn) {
                 isFlashOn = false
-                camera?.cameraControl?.enableTorch(false)
+                applyTorchState(false)
             }
             pauseCameraSession()
             emitCloseRequested()
@@ -549,10 +636,11 @@ class CameraPickerFabricView(
         if (isDisposed || !isAttached || !isActiveProp) return
 
         val hostActivity = themedContext.currentActivity
-        val hostResumed = (hostActivity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(
-            Lifecycle.State.RESUMED
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) return
+        val hostStarted = (hostActivity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(
+            Lifecycle.State.STARTED
         ) ?: true
-        if (!hostResumed) return
+        if (!hostStarted) return
 
         val hasCameraPerm = ContextCompat.checkSelfPermission(
             themedContext,
@@ -569,15 +657,21 @@ class CameraPickerFabricView(
             cameraExecutor = Executors.newSingleThreadExecutor()
             setupPreviewAspectRatio()
             setupModeCarousel()
+            loadRecentImages()
         }
 
         moveLifecycleTo(Lifecycle.State.RESUMED)
-        startCamera()
-        loadRecentImages()
+        if (!isCameraBinding && (camera == null || boundLensFacing != lensFacing)) {
+            startCamera()
+        }
     }
 
     private fun pauseCameraSession() {
-        camera?.cameraControl?.enableTorch(false)
+        isCameraBinding = false
+        boundLensFacing = null
+        observedCameraInfo?.cameraState?.removeObserver(cameraStateObserver)
+        observedCameraInfo = null
+        applyTorchState(false)
         cameraProvider?.unbindAll()
         camera = null
         if (cameraLifecycleOwner.registry.currentState.isAtLeast(Lifecycle.State.STARTED)) {
@@ -669,9 +763,12 @@ class CameraPickerFabricView(
             density = dm.density
         )
         val params = previewContainer.layoutParams as RelativeLayout.LayoutParams
-        params.width = if (geometry.width == viewW) ViewGroup.LayoutParams.MATCH_PARENT else geometry.width
-        params.height = geometry.height
-        previewContainer.layoutParams = params
+        val targetWidth = if (geometry.width == viewW) ViewGroup.LayoutParams.MATCH_PARENT else geometry.width
+        if (params.width != targetWidth || params.height != geometry.height) {
+            params.width = targetWidth
+            params.height = geometry.height
+            previewContainer.layoutParams = params
+        }
         previewContainer.radius = geometry.cornerRadius
         previewContainer.translationY = geometry.translationY
     }
@@ -1116,9 +1213,17 @@ class CameraPickerFabricView(
     }
 
     private fun startCamera() {
-        val future = ProcessCameraProvider.getInstance(themedContext)
+        if (isCameraBinding) return
+        val existingProvider = cameraProvider
+        if (existingProvider != null) {
+            bindCameraUseCases()
+            return
+        }
+        isCameraBinding = true
+        val future = ProcessCameraProvider.getInstance(themedContext.applicationContext)
         future.addListener(
             {
+                isCameraBinding = false
                 if (isDisposed || !isAttached || !isActiveProp) return@addListener
                 try {
                     cameraProvider = future.get()
@@ -1132,6 +1237,29 @@ class CameraPickerFabricView(
         )
     }
 
+    private fun resolvePreferredFpsRange(): Range<Int>? {
+        if (!allowCustomFpsRange) return null
+        return try {
+            val manager = themedContext.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                ?: return null
+            val targetFacing = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                CameraCharacteristics.LENS_FACING_FRONT
+            } else {
+                CameraCharacteristics.LENS_FACING_BACK
+            }
+            val cameraId = manager.cameraIdList.firstOrNull { id ->
+                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == targetFacing
+            } ?: return null
+            val ranges = manager.getCameraCharacteristics(cameraId)
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                ?: return null
+            CameraPickerHelpers.resolveHighSpeedFpsRange(ranges.map { it.lower to it.upper })
+                ?.let { Range(it.first, it.second) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun bindCameraUseCases() {
         val provider = cameraProvider ?: return
@@ -1141,14 +1269,18 @@ class CameraPickerFabricView(
         val aspectRatio = AspectRatio.RATIO_16_9
         val previewBuilder = Preview.Builder().setTargetAspectRatio(aspectRatio)
 
-        try {
-            val extender = Camera2Interop.Extender(previewBuilder)
-            extender.setCaptureRequestOption(
-                CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                Range(30, 60)
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to set custom FPS range", e)
+        lastBindUsedCustomFps = false
+        resolvePreferredFpsRange()?.let { fpsRange ->
+            try {
+                val extender = Camera2Interop.Extender(previewBuilder)
+                extender.setCaptureRequestOption(
+                    CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+                    fpsRange
+                )
+                lastBindUsedCustomFps = true
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to set custom FPS range", e)
+            }
         }
 
         val preview = previewBuilder.build().apply {
@@ -1161,27 +1293,43 @@ class CameraPickerFabricView(
             .setFlashMode(flashMode)
             .build()
 
-        val recorder = Recorder.Builder()
-            .setQualitySelector(QualitySelector.from(Quality.HD))
-            .build()
-        videoCapture = VideoCapture.withOutput(recorder)
+        videoCapture = if (allowVideoCapture) {
+            val recorder = Recorder.Builder()
+                .setQualitySelector(
+                    QualitySelector.from(
+                        Quality.HD,
+                        FallbackStrategy.lowerQualityOrHigherThan(Quality.HD)
+                    )
+                )
+                .build()
+            VideoCapture.withOutput(recorder)
+        } else {
+            null
+        }
 
         val cameraSelector = CameraSelector.Builder().requireLensFacing(lensFacing).build()
 
         try {
+            observedCameraInfo?.cameraState?.removeObserver(cameraStateObserver)
+            observedCameraInfo = null
             provider.unbindAll()
-            camera = provider.bindToLifecycle(
-                cameraLifecycleOwner,
-                cameraSelector,
-                preview,
-                imageCapture,
-                videoCapture
-            )
-            val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
-            btnFlash.visibility = if (hasFlash) View.VISIBLE else View.GONE
-            if (isFlashOn && hasFlash) {
-                camera?.cameraControl?.enableTorch(true)
+            val boundCamera = if (videoCapture != null) {
+                provider.bindToLifecycle(
+                    cameraLifecycleOwner,
+                    cameraSelector,
+                    preview,
+                    imageCapture,
+                    videoCapture
+                )
+            } else {
+                provider.bindToLifecycle(
+                    cameraLifecycleOwner,
+                    cameraSelector,
+                    preview,
+                    imageCapture
+                )
             }
+            attachBoundCamera(boundCamera)
         } catch (exc: Exception) {
             Log.e(TAG, "Use case binding failed", exc)
             if (exc.message?.contains("Camera in use", ignoreCase = true) == true) {
@@ -1195,20 +1343,108 @@ class CameraPickerFabricView(
             } else {
                 try {
                     provider.unbindAll()
-                    camera = provider.bindToLifecycle(
+                    videoCapture = null
+                    allowVideoCapture = false
+                    val fallbackCamera = provider.bindToLifecycle(
                         cameraLifecycleOwner,
                         cameraSelector,
                         preview,
                         imageCapture
                     )
-                    btnFlash.visibility =
-                        if (camera?.cameraInfo?.hasFlashUnit() == true) View.VISIBLE else View.GONE
+                    attachBoundCamera(fallbackCamera)
                 } catch (e: Exception) {
+                    boundLensFacing = null
+                    camera = null
                     Toast.makeText(themedContext, "Camera hardware error", Toast.LENGTH_SHORT).show()
                     emitCameraError("HARDWARE_ERROR", e.message ?: "Camera hardware error")
                 }
             }
         }
+    }
+
+    private fun attachBoundCamera(boundCamera: Camera) {
+        camera = boundCamera
+        boundLensFacing = lensFacing
+        observedCameraInfo = boundCamera.cameraInfo
+        boundCamera.cameraInfo.cameraState.observe(cameraLifecycleOwner, cameraStateObserver)
+        val hasFlash = boundCamera.cameraInfo.hasFlashUnit()
+        btnFlash.visibility = if (hasFlash) View.VISIBLE else View.GONE
+        if (!hasFlash && isFlashOn) {
+            isFlashOn = false
+            flashMode = ImageCapture.FLASH_MODE_OFF
+            imageCapture?.flashMode = flashMode
+            btnFlash.setImageResource(R.drawable.ic_flash_off_white_24dp)
+        } else if (isFlashOn && hasFlash) {
+            applyTorchState(true)
+        }
+        requestLayout()
+    }
+
+    private fun handleCameraStateChanged(state: CameraState) {
+        if (isDisposed || !isAttached || !isActiveProp || camera == null) return
+        val err = state.error
+        if (err == null) {
+            if (state.type == CameraState.Type.OPEN &&
+                isFlashOn &&
+                camera?.cameraInfo?.hasFlashUnit() == true
+            ) {
+                applyTorchState(true)
+            }
+            return
+        }
+
+        Log.e(TAG, "Camera state error: code=${err.code} type=${err.type}", err.cause)
+        when (err.code) {
+            CameraState.ERROR_CAMERA_IN_USE, CameraState.ERROR_MAX_CAMERAS_IN_USE -> {
+                if (!isClosing) {
+                    isClosing = true
+                    Toast.makeText(
+                        themedContext,
+                        "Camera is being used by another app",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    emitCameraError("CAMERA_IN_USE", "Camera is being used by another app")
+                    emitCloseRequested()
+                }
+            }
+            CameraState.ERROR_STREAM_CONFIG, CameraState.ERROR_OTHER_RECOVERABLE_ERROR -> {
+                if (lastBindUsedCustomFps && allowCustomFpsRange) {
+                    allowCustomFpsRange = false
+                    post { if (!isDisposed && isAttached && isActiveProp) bindCameraUseCases() }
+                } else if (allowVideoCapture) {
+                    allowVideoCapture = false
+                    post { if (!isDisposed && isAttached && isActiveProp) bindCameraUseCases() }
+                } else {
+                    emitCameraError("HARDWARE_ERROR", "Camera stream configuration failed (${err.code})")
+                }
+            }
+            CameraState.ERROR_CAMERA_DISABLED,
+            CameraState.ERROR_CAMERA_FATAL_ERROR,
+            CameraState.ERROR_DO_NOT_DISTURB_MODE_ENABLED -> {
+                emitCameraError("CAMERA_UNAVAILABLE", "Camera unavailable (${err.code})")
+            }
+        }
+    }
+
+    private fun applyTorchState(enabled: Boolean) {
+        val cam = camera ?: return
+        val targetEnabled = enabled && cam.cameraInfo.hasFlashUnit()
+        val future = cam.cameraControl.enableTorch(targetEnabled)
+        future.addListener(
+            {
+                try {
+                    future.get()
+                } catch (e: Exception) {
+                    val cause = e.cause
+                    if (e !is CameraControl.OperationCanceledException &&
+                        cause !is CameraControl.OperationCanceledException
+                    ) {
+                        Log.w(TAG, "enableTorch($targetEnabled) failed", e)
+                    }
+                }
+            },
+            ContextCompat.getMainExecutor(themedContext)
+        )
     }
 
     private fun toggleCamera() {
@@ -1229,6 +1465,8 @@ class CameraPickerFabricView(
         } else {
             CameraSelector.LENS_FACING_BACK
         }
+        allowCustomFpsRange = true
+        allowVideoCapture = true
         btnSwitch.contentDescription =
             if (lensFacing == CameraSelector.LENS_FACING_BACK) "Switch to front camera"
             else "Switch to back camera"
@@ -1246,8 +1484,7 @@ class CameraPickerFabricView(
         )
 
         imageCapture?.flashMode = flashMode
-        val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
-        camera?.cameraControl?.enableTorch(isFlashOn && hasFlash)
+        applyTorchState(isFlashOn)
     }
 
     private fun takePhoto() {
@@ -1290,12 +1527,18 @@ class CameraPickerFabricView(
 
     @SuppressLint("MissingPermission")
     private fun startRecording() {
-        val capture = videoCapture ?: return
+        val capture = videoCapture
+        if (capture == null) {
+            Toast.makeText(themedContext, "Camera not ready", Toast.LENGTH_SHORT).show()
+            emitCameraError("CAMERA_NOT_READY", "Video capture is not ready yet")
+            return
+        }
         isRecording = true
+        discardPendingRecording = false
         updateRecordingUI(true)
 
         if (isFlashOn && camera?.cameraInfo?.hasFlashUnit() == true) {
-            camera?.cameraControl?.enableTorch(true)
+            applyTorchState(true)
         }
 
         val videoFile = File(themedContext.cacheDir, "video_${System.currentTimeMillis()}.mp4")
@@ -1319,7 +1562,8 @@ class CameraPickerFabricView(
                         Log.d(TAG, "Recording started")
                     }
                     is VideoRecordEvent.Finalize -> {
-                        val wasClosing = isClosing || isDisposed
+                        val wasClosing = isClosing || isDisposed || discardPendingRecording
+                        discardPendingRecording = false
                         isRecording = false
                         updateRecordingUI(false)
 

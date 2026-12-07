@@ -88,6 +88,25 @@ class CameraPickerHelpersTest {
     }
 
     @Test
+    fun resolveHighSpeedFpsRange_onlySelects30To60WhenExplicitlySupported() {
+        val thirtyFpsDeviceRanges = listOf(
+            10 to 10,
+            15 to 15,
+            15 to 20,
+            20 to 20,
+            10 to 22,
+            15 to 28,
+            28 to 28,
+            10 to 30,
+            30 to 30
+        )
+        assertEquals(null, CameraPickerHelpers.resolveHighSpeedFpsRange(thirtyFpsDeviceRanges))
+
+        val sixtyFpsDeviceRanges = thirtyFpsDeviceRanges + (30 to 60)
+        assertEquals(30 to 60, CameraPickerHelpers.resolveHighSpeedFpsRange(sixtyFpsDeviceRanges))
+    }
+
+    @Test
     fun isExpiredTempMedia_filtersManagedOlderThanOneHour() {
         val now = 10_000_000L
         assertTrue(CameraPickerHelpers.isExpiredTempMedia("photo_1.jpg", now - 3_600_001L, now))

@@ -147,6 +147,12 @@ final class CameraPickerHostView: UIView {
       name: UIApplication.willResignActiveNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppDidBecomeActive),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
 
     selectionFeedback.prepare()
     notificationFeedback.prepare()
@@ -173,7 +179,6 @@ final class CameraPickerHostView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    previewLayer?.frame = previewContainerView.bounds
 
     if bounds.size != lastLayoutSize && bounds.width > 0 && bounds.height > 0 {
       lastLayoutSize = bounds.size
@@ -181,6 +186,8 @@ final class CameraPickerHostView: UIView {
       applyPreviewGeometry(for: currentMode, animated: false)
       scrollToSelectedMode(animated: false)
     }
+
+    previewLayer?.frame = previewContainerView.bounds
   }
 
   func applyPropsUpdate(
@@ -214,12 +221,17 @@ final class CameraPickerHostView: UIView {
       selectMode(currentMode, animated: false)
     }
 
-    if activeChanged {
+    if activeChanged || (active && isClosingOrInactive) {
       if active && window != nil {
         isClosingOrInactive = false
         startCameraIfPermitted()
         galleryStrip.loadRecentMedia()
-      } else {
+      } else if !active {
+        isClosingOrInactive = true
+        if isRecording {
+          stopRecording()
+        }
+        setTorch(enabled: false)
         stopCameraSession()
       }
     }
@@ -232,6 +244,31 @@ final class CameraPickerHostView: UIView {
     }
     recordingTimer?.invalidate()
     recordingTimer = nil
+    recordingSeconds = 0
+    recordingMode = .video
+    lockedMode = nil
+    enablePhoto = true
+    enableVideo = true
+    enableVideoNote = true
+    isActive = true
+    currentMode = .photo
+    isFlashOn = false
+    updateFlashIcon()
+    currentCameraPosition = .back
+    btnSwitch.transform = CGAffineTransform(rotationAngle: -.pi)
+    btnSwitch.alpha = 1.0
+    btnSwitch.isUserInteractionEnabled = true
+    captureInnerDot.alpha = 1.0
+    recordingIndicator.isHidden = true
+    isGalleryStripVisible = true
+    isSessionConfigured = false
+    lastLayoutSize = .zero
+    galleryStrip.resetState()
+    determineModes()
+    rebuildModeCarouselItems()
+    updateGalleryFilter()
+    selectMode(currentMode, animated: false)
+    toggleGalleryStrip(visible: true, animated: false)
     setTorch(enabled: false)
     stopCameraSession()
   }
@@ -239,6 +276,12 @@ final class CameraPickerHostView: UIView {
   @objc private func handleAppResigningActive() {
     if isRecording {
       stopRecording()
+    }
+  }
+
+  @objc private func handleAppDidBecomeActive() {
+    if window != nil && isActive && !isClosingOrInactive {
+      startCameraIfPermitted()
     }
   }
 
@@ -646,6 +689,7 @@ final class CameraPickerHostView: UIView {
   }
 
   private func updateModeSpacers() {
+    bottomContainer.layoutIfNeeded()
     guard let firstLabel = modeLabels.first,
           let lastLabel = modeLabels.last,
           bounds.width > 0 else { return }
@@ -690,6 +734,12 @@ final class CameraPickerHostView: UIView {
       }
       if !self.captureSession.isRunning {
         self.captureSession.startRunning()
+      }
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self, !self.isClosingOrInactive, self.isActive else { return }
+        if self.isFlashOn {
+          self.setTorch(enabled: true)
+        }
       }
     }
   }
@@ -747,6 +797,7 @@ final class CameraPickerHostView: UIView {
 
     captureSession.commitConfiguration()
     isSessionConfigured = true
+    let hasFlash = (videoDeviceInput?.device.hasFlash ?? false) || (videoDeviceInput?.device.hasTorch ?? false)
 
     DispatchQueue.main.async { [weak self] in
       guard let self = self else { return }
@@ -760,16 +811,11 @@ final class CameraPickerHostView: UIView {
         self.previewContainerView.layer.insertSublayer(layer, at: 0)
       }
       self.previewLayer?.frame = self.previewContainerView.bounds
-      self.checkFlashCapability()
+      self.checkFlashCapability(hasFlash: hasFlash)
     }
   }
 
-  private func checkFlashCapability() {
-    guard let device = videoDeviceInput?.device else {
-      btnFlash.isHidden = true
-      return
-    }
-    let hasFlash = device.hasFlash || device.hasTorch
+  private func checkFlashCapability(hasFlash: Bool) {
     btnFlash.isHidden = !hasFlash
     if !hasFlash && isFlashOn {
       isFlashOn = false
@@ -778,13 +824,19 @@ final class CameraPickerHostView: UIView {
   }
 
   private func setTorch(enabled: Bool) {
-    guard let device = videoDeviceInput?.device, device.hasTorch else { return }
-    do {
-      try device.lockForConfiguration()
-      device.torchMode = enabled ? .on : .off
-      device.unlockForConfiguration()
-    } catch {
-      // Ignore torch lock failures
+    sessionQueue.async { [weak self] in
+      guard let self = self,
+            let device = self.videoDeviceInput?.device,
+            device.hasTorch else { return }
+      let targetMode: AVCaptureDevice.TorchMode = enabled ? .on : .off
+      guard device.isTorchAvailable, device.isTorchModeSupported(targetMode) else { return }
+      do {
+        try device.lockForConfiguration()
+        device.torchMode = targetMode
+        device.unlockForConfiguration()
+      } catch {
+        // Ignore torch lock failures
+      }
     }
   }
 
@@ -1030,9 +1082,11 @@ final class CameraPickerHostView: UIView {
   @objc private func switchCameraTapped() {
     guard !isRecording, !isClosingOrInactive else { return }
     performSelectionHaptic()
-    currentCameraPosition = (currentCameraPosition == .back) ? .front : .back
+    let previousPosition = currentCameraPosition
+    let targetPosition: AVCaptureDevice.Position = (previousPosition == .back) ? .front : .back
+    currentCameraPosition = targetPosition
 
-    let rotation: CGFloat = (currentCameraPosition == .back) ? .pi : -.pi
+    let rotation: CGFloat = (targetPosition == .back) ? .pi : -.pi
     UIView.animate(withDuration: 0.3, delay: 0, options: .curveEaseInOut) {
       self.btnSwitch.transform = self.btnSwitch.transform.rotated(by: rotation)
     }
@@ -1044,26 +1098,49 @@ final class CameraPickerHostView: UIView {
       animations: nil
     )
 
-    let targetPosition = currentCameraPosition
     sessionQueue.async { [weak self] in
       guard let self = self else { return }
+      guard let newDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: targetPosition),
+            let newInput = try? AVCaptureDeviceInput(device: newDevice) else {
+        DispatchQueue.main.async { [weak self] in
+          self?.currentCameraPosition = previousPosition
+        }
+        return
+      }
+
       self.captureSession.beginConfiguration()
 
-      if let input = self.videoDeviceInput {
+      let previousInput = self.videoDeviceInput
+      if let input = previousInput {
+        if input.device.hasTorch && input.device.torchMode != .off {
+          try? input.device.lockForConfiguration()
+          input.device.torchMode = .off
+          input.device.unlockForConfiguration()
+        }
         self.captureSession.removeInput(input)
         self.videoDeviceInput = nil
       }
 
-      if let newDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: targetPosition),
-         let newInput = try? AVCaptureDeviceInput(device: newDevice),
-         self.captureSession.canAddInput(newInput) {
+      if self.captureSession.canAddInput(newInput) {
         self.captureSession.addInput(newInput)
         self.videoDeviceInput = newInput
+      } else if let fallback = previousInput, self.captureSession.canAddInput(fallback) {
+        self.captureSession.addInput(fallback)
+        self.videoDeviceInput = fallback
+        DispatchQueue.main.async { [weak self] in
+          self?.currentCameraPosition = previousPosition
+        }
       }
 
       self.captureSession.commitConfiguration()
-      DispatchQueue.main.async {
-        self.checkFlashCapability()
+      let hasFlash = (self.videoDeviceInput?.device.hasFlash ?? false) || (self.videoDeviceInput?.device.hasTorch ?? false)
+      let hasTorch = self.videoDeviceInput?.device.hasTorch ?? false
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        self.checkFlashCapability(hasFlash: hasFlash)
+        if self.isFlashOn && hasTorch {
+          self.setTorch(enabled: true)
+        }
       }
     }
   }
@@ -1087,24 +1164,41 @@ final class CameraPickerHostView: UIView {
   // MARK: - Capture
 
   private func capturePhoto() {
-    performImpactHaptic(style: .rigid)
-    let settings = AVCapturePhotoSettings()
+    let flashEnabled = isFlashOn
+    sessionQueue.async { [weak self] in
+      guard let self = self else { return }
+      guard self.captureSession.isRunning,
+            let videoInput = self.videoDeviceInput,
+            let connection = self.photoOutput.connection(with: .video),
+            connection.isEnabled else {
+        DispatchQueue.main.async { [weak self] in
+          self?.delegate?.cameraPickerDidFail(code: "CAMERA_NOT_READY", message: "Camera is not ready yet")
+        }
+        return
+      }
 
-    if let device = videoDeviceInput?.device, device.hasFlash {
-      settings.flashMode = isFlashOn ? .on : .off
-    }
+      let settings = AVCapturePhotoSettings()
+      let desiredFlash: AVCaptureDevice.FlashMode = flashEnabled ? .on : .off
+      if videoInput.device.hasFlash && self.photoOutput.supportedFlashModes.contains(desiredFlash) {
+        settings.flashMode = desiredFlash
+      }
 
-    if let connection = photoOutput.connection(with: .video), connection.isVideoOrientationSupported {
-      connection.videoOrientation = .portrait
-    }
+      if connection.isVideoOrientationSupported {
+        connection.videoOrientation = .portrait
+      }
 
-    photoOutput.capturePhoto(with: settings, delegate: self)
+      self.photoOutput.capturePhoto(with: settings, delegate: self)
 
-    UIView.animate(withDuration: 0.1) {
-      self.previewContainerView.alpha = 0.7
-    } completion: { _ in
-      UIView.animate(withDuration: 0.1) {
-        self.previewContainerView.alpha = 1.0
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self else { return }
+        self.performImpactHaptic(style: .rigid)
+        UIView.animate(withDuration: 0.1) {
+          self.previewContainerView.alpha = 0.7
+        } completion: { _ in
+          UIView.animate(withDuration: 0.1) {
+            self.previewContainerView.alpha = 1.0
+          }
+        }
       }
     }
   }
@@ -1119,11 +1213,7 @@ final class CameraPickerHostView: UIView {
       return
     }
 
-    guard !movieOutput.isRecording else { return }
-    guard movieOutput.connection(with: .video) != nil else {
-      delegate?.cameraPickerDidFail(code: "CAMERA_NOT_READY", message: "Video connection unavailable")
-      return
-    }
+    guard !isRecording else { return }
 
     let fileName = "video_\(Int(Date().timeIntervalSince1970 * 1000)).mp4"
     let tempPath = (NSTemporaryDirectory() as NSString).appendingPathComponent(fileName)
@@ -1132,12 +1222,7 @@ final class CameraPickerHostView: UIView {
       try? FileManager.default.removeItem(at: outputURL)
     }
 
-    if let connection = movieOutput.connection(with: .video), connection.isVideoOrientationSupported {
-      connection.videoOrientation = .portrait
-    }
-
     recordingMode = currentMode
-    movieOutput.startRecording(to: outputURL, recordingDelegate: self)
     isRecording = true
 
     if isFlashOn {
@@ -1172,11 +1257,33 @@ final class CameraPickerHostView: UIView {
     }
 
     updateButtonBackgrounds(isNote: currentMode == .videoNote)
+
+    sessionQueue.async { [weak self] in
+      guard let self = self else { return }
+      guard self.captureSession.isRunning,
+            !self.movieOutput.isRecording,
+            let connection = self.movieOutput.connection(with: .video),
+            connection.isEnabled else {
+        DispatchQueue.main.async { [weak self] in
+          guard let self = self else { return }
+          self.stopRecording()
+          self.delegate?.cameraPickerDidFail(code: "CAMERA_NOT_READY", message: "Video connection unavailable")
+        }
+        return
+      }
+      if connection.isVideoOrientationSupported {
+        connection.videoOrientation = .portrait
+      }
+      self.movieOutput.startRecording(to: outputURL, recordingDelegate: self)
+    }
   }
 
   private func stopRecording() {
-    if movieOutput.isRecording {
-      movieOutput.stopRecording()
+    sessionQueue.async { [weak self] in
+      guard let self = self else { return }
+      if self.movieOutput.isRecording {
+        self.movieOutput.stopRecording()
+      }
     }
     isRecording = false
     recordingTimer?.invalidate()
@@ -1253,10 +1360,10 @@ extension CameraPickerHostView: AVCapturePhotoCaptureDelegate {
     error: Error?
   ) {
     guard error == nil, let imageData = photo.fileDataRepresentation() else {
-      delegate?.cameraPickerDidFail(
-        code: "CAPTURE_FAILED",
-        message: error?.localizedDescription ?? "Photo capture failed"
-      )
+      let msg = error?.localizedDescription ?? "Photo capture failed"
+      DispatchQueue.main.async { [weak self] in
+        self?.delegate?.cameraPickerDidFail(code: "CAPTURE_FAILED", message: msg)
+      }
       return
     }
 
@@ -1277,7 +1384,10 @@ extension CameraPickerHostView: AVCapturePhotoCaptureDelegate {
         )
       }
     } catch {
-      delegate?.cameraPickerDidFail(code: "WRITE_FAILED", message: error.localizedDescription)
+      let msg = error.localizedDescription
+      DispatchQueue.main.async { [weak self] in
+        self?.delegate?.cameraPickerDidFail(code: "WRITE_FAILED", message: msg)
+      }
     }
   }
 }
@@ -1290,14 +1400,13 @@ extension CameraPickerHostView: AVCaptureFileOutputRecordingDelegate {
     from connections: [AVCaptureConnection],
     error: Error?
   ) {
-    if isClosingOrInactive {
-      try? FileManager.default.removeItem(at: outputFileURL)
-      return
-    }
-
     if let error = error {
       try? FileManager.default.removeItem(at: outputFileURL)
-      delegate?.cameraPickerDidFail(code: "VIDEO_CAPTURE_FAILED", message: error.localizedDescription)
+      let msg = error.localizedDescription
+      DispatchQueue.main.async { [weak self] in
+        guard let self = self, !self.isClosingOrInactive else { return }
+        self.delegate?.cameraPickerDidFail(code: "VIDEO_CAPTURE_FAILED", message: msg)
+      }
       return
     }
 
@@ -1305,10 +1414,14 @@ extension CameraPickerHostView: AVCaptureFileOutputRecordingDelegate {
     let asset = AVURLAsset(url: outputFileURL)
     let rawDuration = CMTimeGetSeconds(asset.duration) * 1000.0
     let durationMs = rawDuration.isNaN ? 0.0 : max(0.0, rawDuration)
-    let mediaType = (recordingMode == .videoNote) ? "videoNote" : "video"
 
     DispatchQueue.main.async { [weak self] in
-      guard let self = self, !self.isClosingOrInactive else { return }
+      guard let self = self else { return }
+      if self.isClosingOrInactive {
+        try? FileManager.default.removeItem(at: outputFileURL)
+        return
+      }
+      let mediaType = (self.recordingMode == .videoNote) ? "videoNote" : "video"
       self.delegate?.cameraPickerDidCaptureMedia(
         path: outputFileURL.absoluteString,
         name: fileName,

@@ -69,6 +69,10 @@ final class GalleryStripView: UIView {
     return mediaItems.count
   }
 
+  func resetState() {
+    isResolving = false
+  }
+
   func loadRecentMedia() {
     let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     if status == .authorized || status == .limited {

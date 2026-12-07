@@ -111,6 +111,10 @@ object CameraPickerHelpers {
         }
     }
 
+    fun resolveHighSpeedFpsRange(availableRanges: Iterable<Pair<Int, Int>>): Pair<Int, Int>? {
+        return availableRanges.firstOrNull { it.first == 30 && it.second == 60 }
+    }
+
     fun isExpiredTempMedia(fileName: String, lastModifiedMs: Long, nowMs: Long): Boolean {
         val isManagedMedia =
             fileName.startsWith("photo_") ||
