@@ -55,11 +55,11 @@ let toastAutoHideTimer: ReturnType<typeof setTimeout> | null = null;
 let toastDismissTimer: ReturnType<typeof setTimeout> | null = null;
 
 const ERROR_PATTERN =
-    /\b(error|failed|failure|denied|invalid|unavailable|cannot|unable|exceeded|full|corrupt|crash|mismatch)\b/i;
+    /\b(error|failed|failure|denied|invalid|unavailable|cannot|unable|could not|exceeded|full|corrupt|crash|mismatch)\b/i;
 const WARNING_PATTERN =
     /\b(warning|required|not ready|limit|too large|missing|stop|interrupt|delete|purge|remove|reset|clear)\b/i;
 const SUCCESS_PATTERN =
-    /\b(success|saved|exported|restored|ready|deleted|updated|imported|copied|completed|done|enabled|loaded|unloaded)\b/i;
+    /\b(success|successfully|saved|exported|restored|ready|deleted|updated|imported|copied|completed|done|enabled|loaded|unloaded|cleared|freed)\b/i;
 
 export const inferNotificationTone = (
     title: string,
