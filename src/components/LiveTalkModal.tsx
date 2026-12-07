@@ -12,7 +12,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
+import LinearGradient from 'react-native-linear-gradient';
+import Svg, { Path, Rect } from 'react-native-svg';
 import Reanimated, {
   Easing,
   SharedValue,
@@ -39,7 +40,7 @@ import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
 import { InlineText } from './MessageBlocks/InlineText';
 
-interface LiveTalkModalProps {
+export interface LiveTalkModalProps {
   liveTalk: LiveTalkSliceState;
   modelName: string;
   micLevelSV: SharedValue<number>;
@@ -104,7 +105,18 @@ const ROUTE_OPTIONS: RouteOptionSpec[] = [
   },
 ];
 
-const SpeakerGlyph = memo(({ color, size = 15 }: { color: string; size?: number }) => (
+const TOP_DOWN_START = { x: 0.5, y: 0 };
+const TOP_DOWN_END = { x: 0.5, y: 1 };
+
+const WAVE_BAR_CONFIGS = [
+  { index: 0, weight: 0.44, phaseOffset: 0.2 },
+  { index: 1, weight: 0.78, phaseOffset: 0.9 },
+  { index: 2, weight: 1.0, phaseOffset: 1.6 },
+  { index: 3, weight: 0.74, phaseOffset: 2.3 },
+  { index: 4, weight: 0.48, phaseOffset: 3.0 },
+] as const;
+
+const SpeakerGlyph = memo(({ color, size = 16 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <Path
       d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z"
@@ -116,31 +128,133 @@ const SpeakerGlyph = memo(({ color, size = 15 }: { color: string; size?: number 
   </Svg>
 ));
 
-const CheckGlyph = memo(({ color, size = 12 }: { color: string; size?: number }) => (
+const CaptionsGlyph = memo(({ color, size = 18 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="M5 13l4 4L19 7"
+    <Rect
+      x={2.5}
+      y={4.5}
+      width={19}
+      height={15}
+      rx={3.5}
       stroke={color}
-      strokeWidth={3}
+      strokeWidth={1.8}
+    />
+    <Path
+      d="M10.5 10.1a2.3 2.3 0 00-3.3.3 2.5 2.5 0 000 3.2 2.3 2.3 0 003.3.3M17.5 10.1a2.3 2.3 0 00-3.3.3 2.5 2.5 0 000 3.2 2.3 2.3 0 003.3.3"
+      stroke={color}
+      strokeWidth={1.8}
       strokeLinecap="round"
       strokeLinejoin="round"
     />
   </Svg>
 ));
 
-const EndCallGlyph = memo(({ color, size = 18 }: { color: string; size?: number }) => (
+const VoiceStudioGlyph = memo(({ color, size = 17 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <Path
-      d="M12 9c-3.7 0-7.1 1.2-9.9 3.3-.6.5-.8 1.3-.4 2l1.6 2.8c.4.7 1.3.9 2 .4 1.3-.9 2.9-1.5 4.7-1.7V13c0-.5.4-1 1-1h2c.6 0 1 .5 1 1v2.8c1.8.2 3.4.8 4.7 1.7.7.5 1.6.3 2-.4l1.6-2.8c.4-.7.2-1.5-.4-2C19.1 10.2 15.7 9 12 9z"
-      fill={color}
+      d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"
+      stroke={color}
+      strokeWidth={2}
+      strokeLinecap="round"
     />
   </Svg>
 ));
 
+const CheckGlyph = memo(({ color, size = 13 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="M5 13l4 4L19 7"
+      stroke={color}
+      strokeWidth={2.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </Svg>
+));
+
+interface HeroWaveBarProps {
+  weight: number;
+  phaseOffset: number;
+  maxBarHeight: number;
+  barWidth: number;
+  isActive: boolean;
+  isSpeaking: boolean;
+  micLevelSV: SharedValue<number>;
+  speakerLevelSV: SharedValue<number>;
+  wavePhaseSV: SharedValue<number>;
+  barColorStyle: object;
+}
+
+const HeroWaveBar = memo(
+  ({
+    weight,
+    phaseOffset,
+    maxBarHeight,
+    barWidth,
+    isActive,
+    isSpeaking,
+    micLevelSV,
+    speakerLevelSV,
+    wavePhaseSV,
+    barColorStyle,
+  }: HeroWaveBarProps) => {
+    const animStyle = useAnimatedStyle(() => {
+      const level = isSpeaking ? speakerLevelSV.value : isActive ? micLevelSV.value : 0;
+      const ambientWave = isActive
+        ? (Math.sin(wavePhaseSV.value + phaseOffset) + 1) * 0.5
+        : 0.15;
+      const ratio = isActive
+        ? Math.min(1, 0.2 + weight * (0.22 * ambientWave + level * 0.95))
+        : 0.22 * weight;
+      const barHeight = Math.max(8, Math.round(maxBarHeight * ratio));
+      return {
+        height: barHeight,
+        width: barWidth,
+        borderRadius: barWidth / 2,
+      };
+    }, [barWidth, isActive, isSpeaking, maxBarHeight, phaseOffset, weight]);
+
+    return <Reanimated.View style={[styles.heroWaveBar, barColorStyle, animStyle]} />;
+  }
+);
+
+const BlinkingCursor = memo(
+  ({ active, cursorColorStyle }: { active: boolean; cursorColorStyle: object }) => {
+    const cursorOpacitySV = useSharedValue(1);
+
+    useEffect(() => {
+      if (!active) {
+        cursorOpacitySV.value = 0;
+        return;
+      }
+      cursorOpacitySV.value = withRepeat(
+        withSequence(
+          withTiming(0.15, { duration: 420, easing: Easing.inOut(Easing.ease) }),
+          withTiming(1, { duration: 420, easing: Easing.inOut(Easing.ease) })
+        ),
+        -1,
+        true
+      );
+    }, [active, cursorOpacitySV]);
+
+    const animStyle = useAnimatedStyle(
+      () => ({
+        opacity: cursorOpacitySV.value,
+      }),
+      []
+    );
+
+    if (!active) return null;
+
+    return <Reanimated.View style={[styles.liveCursorBar, cursorColorStyle, animStyle]} />;
+  }
+);
+
 interface CaptionItemProps {
   turn: LiveCaptionTurn;
+  isTablet: boolean;
   userBgStyle: object;
-  assistantBgStyle: object;
+  assistantSurfaceStyle: object;
   textStyle: object;
   metaTextStyle: object;
   accentTextStyle: object;
@@ -149,29 +263,32 @@ interface CaptionItemProps {
 const CaptionItem = memo(
   ({
     turn,
+    isTablet,
     userBgStyle,
-    assistantBgStyle,
+    assistantSurfaceStyle,
     textStyle,
     metaTextStyle,
     accentTextStyle,
   }: CaptionItemProps) => {
     const isUser = turn.role === 'user';
+    if (isUser) {
+      return (
+        <View style={[styles.userBubble, userBgStyle]}>
+          <Text style={[styles.transcriptKicker, metaTextStyle]}>YOU</Text>
+          <Text style={[styles.transcriptBody, isTablet ? styles.transcriptBodyTablet : null, textStyle]}>
+            {turn.text}
+          </Text>
+        </View>
+      );
+    }
+
     return (
-      <View
-        style={[
-          styles.captionBubble,
-          isUser ? styles.captionBubbleUser : styles.captionBubbleAssistant,
-          isUser ? userBgStyle : assistantBgStyle,
-        ]}>
-        <Text
-          style={[
-            styles.captionRoleLabel,
-            isUser ? metaTextStyle : accentTextStyle,
-          ]}>
-          {isUser ? 'YOU' : turn.wasInterrupted ? 'ASSISTANT • INTERRUPTED' : 'ASSISTANT'}
+      <View style={[styles.assistantEditorialBlock, assistantSurfaceStyle]}>
+        <Text style={[styles.transcriptKicker, accentTextStyle]}>
+          {turn.wasInterrupted ? 'AOTG · INTERRUPTED' : 'AOTG'}
         </Text>
-        <Text style={[styles.captionText, textStyle]}>
-          {isUser ? turn.text : <InlineText text={turn.text} />}
+        <Text style={[styles.transcriptBody, isTablet ? styles.transcriptBodyTablet : null, textStyle]}>
+          <InlineText text={turn.text} />
         </Text>
       </View>
     );
@@ -265,9 +382,12 @@ const AnimatedProgressBar = memo(({ percent, trackStyle, fillStyle }: AnimatedBa
     barSV.value = withTiming(Math.max(0, Math.min(100, percent || 0)), { duration: 150 });
   }, [barSV, percent]);
 
-  const animStyle = useAnimatedStyle(() => ({
-    width: `${Math.round(barSV.value)}%`,
-  }), []);
+  const animStyle = useAnimatedStyle(
+    () => ({
+      width: `${Math.round(barSV.value)}%`,
+    }),
+    []
+  );
 
   return (
     <View style={[styles.progressTrack, trackStyle]}>
@@ -320,9 +440,8 @@ const SpeechModelRow = memo(
     onCancel,
     onConfirmDelete,
   }: SpeechModelRowProps) => {
-    const sizeBytes = model.installed && model.installedBytes > 0
-      ? model.installedBytes
-      : model.estimatedBytes;
+    const sizeBytes =
+      model.installed && model.installedBytes > 0 ? model.installedBytes : model.estimatedBytes;
     const sizeLabel = formatMegabytes(sizeBytes);
     const langTag =
       model.supportsHindi && model.supportsEnglish
@@ -330,7 +449,8 @@ const SpeechModelRow = memo(
         : model.supportsHindi
         ? 'HINDI'
         : 'ENGLISH';
-    const srLabel = model.sampleRate === 22_050 ? '22 kHz' : `${Math.round(model.sampleRate / 1000)} kHz`;
+    const srLabel =
+      model.sampleRate === 22_050 ? '22 kHz' : `${Math.round(model.sampleRate / 1000)} kHz`;
 
     const handleUse = useCallback(() => {
       onSelect(model.id);
@@ -475,6 +595,7 @@ const RouteOptionRow = memo(
         onPress={handlePress}
         disabled={!enabled}
         accessibilityRole="button"
+        accessibilityLabel={`${item.title}, ${enabled ? item.subtitle : 'Not currently connected'}`}
         accessibilityState={{ selected, disabled: !enabled }}
         style={[
           styles.routeRow,
@@ -541,9 +662,9 @@ function getStateTitle(state: LiveTalkSliceState): string {
     case 'LISTENING':
       return state.vadSpeechActive ? 'Listening to You...' : 'Listening';
     case 'THINKING':
-      return 'Processing Thought...';
+      return 'Thinking...';
     case 'SPEAKING':
-      return 'Speaking (Tap or Speak to Interrupt)';
+      return 'Speaking';
     case 'INTERRUPTED':
       return 'Interrupted';
     default:
@@ -584,10 +705,11 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
 
     const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const pulseSV = useSharedValue(1);
+    const wavePhaseSV = useSharedValue(0);
 
+    const [isCaptionsEnabled, setIsCaptionsEnabled] = useState(true);
     const [isVoiceStudioOpen, setIsVoiceStudioOpen] = useState(false);
     const [isRouteSheetOpen, setIsRouteSheetOpen] = useState(false);
-    const [isBannerDismissed, setIsBannerDismissed] = useState(false);
 
     const isListening = liveTalk.sessionState === 'LISTENING';
     const isThinking = liveTalk.sessionState === 'THINKING';
@@ -597,16 +719,35 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     useEffect(() => {
       if (!liveTalk.isVisible) {
         pulseSV.value = 1;
+        wavePhaseSV.value = 0;
         setIsVoiceStudioOpen(false);
         setIsRouteSheetOpen(false);
-        setIsBannerDismissed(false);
         return;
       }
+      if ((isListening && !isMuted) || isSpeaking) {
+        wavePhaseSV.value = withRepeat(
+          withTiming(Math.PI * 2, { duration: 1500, easing: Easing.linear }),
+          -1,
+          false
+        );
+      } else {
+        wavePhaseSV.value = 0;
+      }
+
       if (isThinking) {
         pulseSV.value = withRepeat(
           withSequence(
-            withTiming(1.12, { duration: 550, easing: Easing.inOut(Easing.ease) }),
-            withTiming(0.95, { duration: 550, easing: Easing.inOut(Easing.ease) })
+            withTiming(1.12, { duration: 540, easing: Easing.inOut(Easing.ease) }),
+            withTiming(0.95, { duration: 540, easing: Easing.inOut(Easing.ease) })
+          ),
+          -1,
+          true
+        );
+      } else if (isSpeaking) {
+        pulseSV.value = withRepeat(
+          withSequence(
+            withTiming(1.08, { duration: 680, easing: Easing.inOut(Easing.ease) }),
+            withTiming(0.98, { duration: 680, easing: Easing.inOut(Easing.ease) })
           ),
           -1,
           true
@@ -623,7 +764,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       } else {
         pulseSV.value = withTiming(1.0, { duration: 220 });
       }
-    }, [isListening, isMuted, isThinking, liveTalk.isVisible, pulseSV]);
+    }, [isListening, isMuted, isSpeaking, isThinking, liveTalk.isVisible, pulseSV, wavePhaseSV]);
 
     const outerHaloStyle = useAnimatedStyle(() => {
       const level = isSpeaking
@@ -631,15 +772,29 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         : isListening && !isMuted
         ? micLevelSV.value
         : 0;
-      const scaleTarget = pulseSV.value + Math.min(0.42, level * 0.48);
+      const scaleTarget = pulseSV.value + Math.min(0.45, level * 0.52);
       const opacityTarget = isMuted
         ? 0.08
-        : Math.min(0.5, 0.16 + level * 0.36 + (isThinking ? 0.12 : 0));
+        : Math.min(0.55, 0.14 + level * 0.38 + (isThinking ? 0.14 : 0));
       return {
         transform: [{ scale: scaleTarget }],
         opacity: opacityTarget,
       };
     }, [isListening, isMuted, isSpeaking, isThinking]);
+
+    const midHaloStyle = useAnimatedStyle(() => {
+      const level = isSpeaking
+        ? speakerLevelSV.value
+        : isListening && !isMuted
+        ? micLevelSV.value
+        : 0;
+      const scaleTarget = (pulseSV.value + 0.02) + Math.min(0.32, level * 0.34);
+      const opacityTarget = isMuted ? 0.12 : Math.min(0.65, 0.22 + level * 0.42);
+      return {
+        transform: [{ scale: scaleTarget }],
+        opacity: opacityTarget,
+      };
+    }, [isListening, isMuted, isSpeaking]);
 
     const coreOrbAnimStyle = useAnimatedStyle(() => {
       const level = isSpeaking
@@ -647,25 +802,50 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         : isListening && !isMuted
         ? micLevelSV.value
         : 0;
-      const scaleTarget = isMuted ? 0.94 : 1 + Math.min(0.16, level * 0.18);
+      const scaleTarget = isMuted ? 0.94 : 1 + Math.min(0.15, level * 0.18);
       return {
         transform: [{ scale: scaleTarget }],
       };
     }, [isListening, isMuted, isSpeaking]);
 
+    const bottomAuroraAnimStyle = useAnimatedStyle(() => {
+      const level = isSpeaking
+        ? speakerLevelSV.value
+        : isListening && !isMuted
+        ? micLevelSV.value
+        : 0;
+      const opacity = isMuted
+        ? 0.18
+        : isThinking
+        ? 0.58
+        : Math.min(0.95, 0.34 + level * 0.72);
+      const scaleY = isMuted ? 0.8 : 0.9 + Math.min(0.48, level * 0.65);
+      return {
+        opacity,
+        transform: [{ scaleY }],
+      };
+    }, [isListening, isMuted, isSpeaking, isThinking]);
+
     const dynamicStyles = useMemo(() => {
-      const orbSize = isTablet ? 176 : 142;
-      const haloSize = isTablet ? 248 : 200;
-      const innerOrbSize = isTablet ? 152 : 122;
-      const contentMaxWidth = isTablet ? 640 : 480;
-      const sheetMaxWidth = isTablet ? 580 : 480;
+      const orbSize = isTablet ? 204 : 168;
+      const midHaloSize = isTablet ? 256 : 212;
+      const outerHaloSize = isTablet ? 316 : 262;
+      const innerOrbSize = isTablet ? 172 : 142;
+      const contentMaxWidth = isTablet ? 720 : 520;
+      const sheetMaxWidth = isTablet ? 600 : 500;
+      const topCircleSize = isTablet ? 44 : 38;
+      const dockCircleSize = isTablet ? 62 : 56;
 
       const bgCanvas = isDark ? '#090A0F' : colors.background;
-      const surfaceCard = isDark ? '#12131A' : colors.card;
-      const surfaceSheet = isDark ? '#1A1D27' : colors.background;
-      const surfaceElevated = isDark ? '#1E1F26' : '#FFFFFF';
+      const surfaceCard = isDark ? '#121318' : '#FFFFFF';
+      const surfaceSheet = isDark ? '#14161E' : '#FFFFFF';
+      const topCircleBg = isDark ? 'rgba(24, 26, 34, 0.9)' : '#FFFFFF';
+      const userBubbleBg = isDark ? '#1A1C24' : '#FFFFFF';
+      const userLiveBubbleBg = isDark ? '#141B1E' : '#F2FBF8';
       const borderSubtle = isDark ? '#262A38' : colors.border;
       const borderSheetGlow = isDark ? 'rgba(60, 221, 199, 0.28)' : colors.border;
+      const liveEmerald = isDark ? '#4EDEA3' : colors.primary;
+      const liveTeal = isDark ? '#3CDDC7' : colors.primary;
 
       const orbBorderColor = isMuted
         ? colors.error
@@ -675,19 +855,29 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         ? '#F59E0B'
         : '#10B981';
 
-      const haloBgColor = isMuted
-        ? 'rgba(255, 69, 58, 0.18)'
+      const haloOuterBg = isMuted
+        ? 'rgba(255, 69, 58, 0.14)'
+        : isSpeaking
+        ? 'rgba(60, 221, 199, 0.20)'
+        : isThinking
+        ? 'rgba(245, 158, 11, 0.18)'
+        : 'rgba(16, 185, 129, 0.18)';
+
+      const haloMidBg = isMuted
+        ? 'rgba(255, 69, 58, 0.20)'
         : isSpeaking
         ? 'rgba(60, 221, 199, 0.28)'
         : isThinking
         ? 'rgba(245, 158, 11, 0.25)'
-        : 'rgba(16, 185, 129, 0.24)';
+        : 'rgba(16, 185, 129, 0.26)';
 
       return StyleSheet.create({
         rootBackground: {
           backgroundColor: bgCanvas,
-          paddingTop: Math.max(insets.top + 8, 18),
-          paddingBottom: Math.max(insets.bottom + 12, 20),
+          paddingTop: Math.max(insets.top + 8, 16),
+        },
+        dockPaddingBottom: {
+          paddingBottom: Math.max(insets.bottom + 14, 22),
         },
         contentShell: {
           maxWidth: contentMaxWidth,
@@ -701,24 +891,43 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           borderColor: borderSheetGlow,
         },
         sheetScrim: {
-          backgroundColor: isDark ? 'rgba(9, 10, 15, 0.78)' : 'rgba(15, 23, 42, 0.5)',
+          backgroundColor: isDark ? 'rgba(9, 10, 15, 0.78)' : 'rgba(15, 23, 42, 0.45)',
+        },
+        topCircleBtn: {
+          width: topCircleSize,
+          height: topCircleSize,
+          borderRadius: topCircleSize / 2,
+          backgroundColor: topCircleBg,
+          borderColor: borderSubtle,
+        },
+        topCircleBtnActive: {
+          backgroundColor: isDark ? 'rgba(16, 185, 129, 0.16)' : 'rgba(16, 163, 127, 0.12)',
+          borderColor: isDark ? 'rgba(78, 222, 163, 0.48)' : colors.primary,
         },
         cardSurface: {
           backgroundColor: surfaceCard,
           borderColor: borderSubtle,
         },
+        dividerLine: {
+          backgroundColor: borderSubtle,
+        },
+        muteSlashColor: {
+          backgroundColor: colors.error,
+        },
         elevatedPill: {
-          backgroundColor: isDark ? '#1A1B22' : colors.card,
+          backgroundColor: isDark ? '#1A1C24' : colors.card,
           borderColor: borderSubtle,
         },
-        userCaptionSurface: {
-          backgroundColor: surfaceElevated,
+        userSettledBubble: {
+          backgroundColor: userBubbleBg,
           borderColor: borderSubtle,
         },
-        assistantCaptionSurface: {
-          backgroundColor: surfaceCard,
-          borderLeftColor: isDark ? '#3CDDC7' : colors.primary,
-          borderColor: borderSubtle,
+        userLiveBubble: {
+          backgroundColor: userLiveBubbleBg,
+          borderColor: isDark ? 'rgba(78, 222, 163, 0.48)' : colors.primary,
+        },
+        assistantEditorial: {
+          borderLeftColor: liveTeal,
         },
         primaryText: {
           color: isDark ? '#F8FAFC' : colors.text,
@@ -727,57 +936,92 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           color: isDark ? '#94A3B8' : colors.secondaryText,
         },
         accentEmeraldText: {
-          color: isDark ? '#4EDEA3' : colors.primary,
+          color: liveEmerald,
         },
         accentTealText: {
-          color: isDark ? '#3CDDC7' : colors.primary,
+          color: liveTeal,
+        },
+        liveCursorColor: {
+          backgroundColor: liveEmerald,
+        },
+        waveBarColor: {
+          backgroundColor: isSpeaking ? liveTeal : liveEmerald,
+        },
+        statusDotColor: {
+          backgroundColor: isMuted
+            ? colors.error
+            : isThinking
+            ? '#F59E0B'
+            : isSpeaking
+            ? '#3CDDC7'
+            : '#10B981',
         },
         errorBox: {
-          backgroundColor: isDark ? 'rgba(147, 0, 10, 0.28)' : colors.card,
+          backgroundColor: isDark ? 'rgba(147, 0, 10, 0.28)' : '#FEF2F2',
           borderColor: colors.error,
         },
         errorText: {
           color: isDark ? '#FFB4AB' : colors.error,
         },
-        orbHalo: {
-          width: haloSize,
-          height: haloSize,
-          borderRadius: haloSize / 2,
-          backgroundColor: haloBgColor,
+        orbStageSize: {
+          width: outerHaloSize,
+          height: outerHaloSize,
+        },
+        orbOuterHalo: {
+          width: outerHaloSize,
+          height: outerHaloSize,
+          borderRadius: outerHaloSize / 2,
+          backgroundColor: haloOuterBg,
+        },
+        orbMidHalo: {
+          width: midHaloSize,
+          height: midHaloSize,
+          borderRadius: midHaloSize / 2,
+          backgroundColor: haloMidBg,
         },
         orbCore: {
           width: orbSize,
           height: orbSize,
           borderRadius: orbSize / 2,
-          backgroundColor: surfaceCard,
+          backgroundColor: isDark ? '#11161D' : '#FFFFFF',
           borderColor: orbBorderColor,
         },
         orbInnerCore: {
           width: innerOrbSize,
           height: innerOrbSize,
           borderRadius: innerOrbSize / 2,
-          backgroundColor: isDark ? '#0D0E15' : colors.background,
-          borderColor: isDark ? 'rgba(60, 221, 199, 0.22)' : colors.border,
+          backgroundColor: isDark ? '#0B0F15' : colors.background,
+          borderColor: isDark ? 'rgba(60, 221, 199, 0.24)' : colors.border,
         },
-        orbWrapperResponsive: {
-          minHeight: isTablet ? 250 : 206,
+        dockCircleBtn: {
+          width: dockCircleSize,
+          height: dockCircleSize,
+          borderRadius: dockCircleSize / 2,
+          backgroundColor: isDark ? '#181A22' : '#FFFFFF',
+          borderColor: borderSubtle,
         },
-        muteBtnActive: {
-          backgroundColor: 'rgba(255, 69, 58, 0.16)',
+        dockMuteActive: {
+          backgroundColor: isDark ? 'rgba(255, 69, 58, 0.24)' : '#FEE2E2',
           borderColor: colors.error,
         },
-        primaryTurnBtn: {
+        dockCenterPill: {
+          height: dockCircleSize,
+          borderRadius: dockCircleSize / 2,
           backgroundColor: isSpeaking || isThinking
-            ? 'rgba(16, 185, 129, 0.22)'
-            : 'rgba(16, 185, 129, 0.14)',
-          borderColor: '#10B981',
+            ? isDark
+              ? 'rgba(16, 185, 129, 0.22)'
+              : 'rgba(16, 163, 127, 0.14)'
+            : isDark
+            ? 'rgba(16, 185, 129, 0.14)'
+            : 'rgba(16, 163, 127, 0.10)',
+          borderColor: isDark ? 'rgba(78, 222, 163, 0.45)' : colors.primary,
         },
-        endBtnSurface: {
-          backgroundColor: isDark ? 'rgba(147, 0, 10, 0.30)' : 'rgba(255, 59, 48, 0.10)',
-          borderColor: isDark ? 'rgba(255, 180, 171, 0.30)' : 'rgba(255, 59, 48, 0.30)',
-        },
-        endBtnText: {
-          color: isDark ? '#FFB4AB' : colors.error,
+        dockEndBtn: {
+          width: dockCircleSize,
+          height: dockCircleSize,
+          borderRadius: dockCircleSize / 2,
+          backgroundColor: '#DC2626',
+          borderColor: '#EF4444',
         },
         retryBtn: {
           backgroundColor: '#10B981',
@@ -825,6 +1069,27 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       });
     }, [colors, insets.bottom, insets.top, isDark, isMuted, isSpeaking, isTablet, isThinking]);
 
+    const fadeGradientColors = useMemo(
+      () =>
+        isDark
+          ? ['rgba(9, 10, 15, 0.98)', 'rgba(9, 10, 15, 0.65)', 'rgba(9, 10, 15, 0)']
+          : ['rgba(248, 249, 250, 0.98)', 'rgba(248, 249, 250, 0.65)', 'rgba(248, 249, 250, 0)'],
+      [isDark]
+    );
+
+    const auroraColors = useMemo(() => {
+      if (isMuted) {
+        return ['rgba(255, 69, 58, 0)', 'rgba(255, 69, 58, 0.12)', 'rgba(255, 69, 58, 0.24)'];
+      }
+      if (isThinking) {
+        return ['rgba(245, 158, 11, 0)', 'rgba(245, 158, 11, 0.16)', 'rgba(245, 158, 11, 0.30)'];
+      }
+      if (isSpeaking) {
+        return ['rgba(60, 221, 199, 0)', 'rgba(60, 221, 199, 0.18)', 'rgba(16, 185, 129, 0.32)'];
+      }
+      return ['rgba(16, 185, 129, 0)', 'rgba(16, 185, 129, 0.16)', 'rgba(60, 221, 199, 0.28)'];
+    }, [isMuted, isSpeaking, isThinking]);
+
     const handleOrbPress = useCallback(() => {
       if (liveTalk.isStarting) return;
       if (isSpeaking || isThinking) {
@@ -834,15 +1099,27 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       }
     }, [isListening, isMuted, isSpeaking, isThinking, liveTalk.isStarting, onCommitTurn, onInterrupt]);
 
+    const handleToggleCaptions = useCallback(() => {
+      setIsCaptionsEnabled((prev) => !prev);
+    }, []);
+
     const handleCaptionContentSizeChange = useCallback(() => {
       scrollRef.current?.scrollToEnd({ animated: true });
     }, []);
 
     useEffect(() => {
-      if (liveTalk.userTranscript || liveTalk.assistantTranscript || liveTalk.turns.length > 0) {
+      if (
+        isCaptionsEnabled &&
+        (liveTalk.userTranscript || liveTalk.assistantTranscript || liveTalk.turns.length > 0)
+      ) {
         scrollRef.current?.scrollToEnd({ animated: true });
       }
-    }, [liveTalk.assistantTranscript, liveTalk.turns.length, liveTalk.userTranscript]);
+    }, [
+      isCaptionsEnabled,
+      liveTalk.assistantTranscript,
+      liveTalk.turns.length,
+      liveTalk.userTranscript,
+    ]);
 
     const handleOpenVoiceStudio = useCallback(() => {
       setIsVoiceStudioOpen(true);
@@ -872,10 +1149,6 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       [onSelectRoute]
     );
 
-    const handleDismissBanner = useCallback(() => {
-      setIsBannerDismissed(true);
-    }, []);
-
     const handleSelectAutoEngine = useCallback(() => {
       onSelectTtsEngine('auto');
     }, [onSelectTtsEngine]);
@@ -886,7 +1159,6 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
 
     const handleDownloadModelPress = useCallback(
       (modelId: SpeechModelId, voiceId: string) => {
-        setIsBannerDismissed(false);
         if (onDownloadSpeechModel) {
           onDownloadSpeechModel(modelId, voiceId);
         } else if (modelId === 'phonon_31m') {
@@ -1039,7 +1311,14 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       [inspectedModel?.id, onSelectVoice]
     );
 
-    const modeBadgeText = 'DEVICE STT';
+    const handleInterruptBeforeLink = useCallback(() => {
+      if (isSpeaking || isThinking) {
+        onInterrupt();
+      }
+    }, [isSpeaking, isThinking, onInterrupt]);
+
+    const handleMinimizePress = onMinimize || onClose;
+
     const routeText = getRouteLabel(liveTalk.activeRoute, liveTalk.preferredRoute);
     const statusTitle = getStateTitle(liveTalk);
     const isUsingNeural = liveTalk.ttsBackend !== 'android_tts' && activeBackendModel != null;
@@ -1048,13 +1327,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       const found = targetVoices.find((v) => v.id === liveTalk.selectedVoiceId);
       return found ? found.label : targetVoices[0]?.label || 'Default';
     }, [activeBackendModel, displayedVoices, liveTalk.selectedVoiceId]);
-    const voicePillLabel = activeDownloadingModel
-      ? `DL ${activeDownloadingModel.percent}%`
-      : isUsingNeural && activeBackendModel
-      ? `${activeVoiceLabel} · ${activeBackendModel.label.split(' ')[0]}`
-      : installedNeuralCount > 0
-      ? 'Device TTS'
-      : 'Speech Models';
+
     const downloadedMbLabel = formatMegabytes(
       activeDownloadingModel?.id === 'phonon_31m'
         ? liveTalk.phononDownload.downloadedBytes
@@ -1066,25 +1339,43 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       activeDownloadingModel?.id === 'phonon_31m'
         ? liveTalk.phononDownload.totalBytes || liveTalk.phononExpectedBytes
         : activeDownloadingModel
-        ? liveTalk.speechDownloads[activeDownloadingModel.id]?.totalBytes || activeDownloadingModel.estimatedBytes
+        ? liveTalk.speechDownloads[activeDownloadingModel.id]?.totalBytes ||
+          activeDownloadingModel.estimatedBytes
         : liveTalk.phononExpectedBytes
     );
-    const showQuickBanner =
-      activeDownloadingModel != null ||
-      installedNeuralCount === 0 ||
-      !isBannerDismissed;
-    const hasStreamingCaptions =
-      liveTalk.turns.length > 0 ||
-      liveTalk.userTranscript.length > 0 ||
-      liveTalk.assistantTranscript.length > 0;
 
-    const handleInterruptBeforeLink = useCallback(() => {
-      if (isSpeaking || isThinking) {
-        onInterrupt();
-      }
-    }, [isSpeaking, isThinking, onInterrupt]);
+    const hasUserText = liveTalk.userTranscript.trim().length > 0;
+    const hasAssistantText = liveTalk.assistantTranscript.trim().length > 0;
+    const hasStreamingCaptions = liveTalk.turns.length > 0 || hasUserText || hasAssistantText;
+    const showTranscriptStage = isCaptionsEnabled && hasStreamingCaptions;
 
-    const handleMinimizePress = onMinimize || onClose;
+    const languageBadgeText =
+      liveTalk.language === 'hi' ? 'HI' : liveTalk.language === 'en' ? 'EN' : 'AUTO';
+    const languageLongLabel =
+      liveTalk.language === 'hi'
+        ? 'हिन्दी (HI)'
+        : liveTalk.language === 'en'
+        ? 'English'
+        : 'Auto';
+
+    const heroIconColor = isMuted
+      ? colors.error
+      : isSpeaking
+      ? isDark
+        ? '#3CDDC7'
+        : colors.primary
+      : isDark
+      ? '#4EDEA3'
+      : colors.primary;
+
+    const topButtonIconColor = isDark ? '#E3E1EC' : colors.text;
+    const ccIconColor = isCaptionsEnabled
+      ? isDark
+        ? '#4EDEA3'
+        : colors.primary
+      : isDark
+      ? '#94A3B8'
+      : colors.secondaryText;
 
     return (
       <Modal
@@ -1093,210 +1384,138 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         transparent={false}
         onRequestClose={handleMinimizePress}>
         <View style={[styles.container, dynamicStyles.rootBackground]}>
+          {/* Reactive Bottom Audio Edge Glow */}
+          <Reanimated.View pointerEvents="none" style={[styles.auroraWrap, bottomAuroraAnimStyle]}>
+            <LinearGradient
+              colors={auroraColors}
+              start={TOP_DOWN_START}
+              end={TOP_DOWN_END}
+              style={styles.auroraGradient}
+            />
+          </Reanimated.View>
+
           <View style={[styles.shell, dynamicStyles.contentShell]}>
-            {/* 1. Header Control Bar */}
+            {/* 1. Minimal Top Bar */}
             <View style={styles.header}>
               <View style={styles.headerLeft}>
-                <View style={[styles.brandPill, dynamicStyles.elevatedPill]}>
-                  <Text style={[styles.brandPillText, dynamicStyles.accentEmeraldText]}>AOTG</Text>
+                <View style={styles.liveWordmarkRow}>
+                  <LiveIcon
+                    size={isTablet ? 20 : 18}
+                    color={isDark ? '#4EDEA3' : colors.primary}
+                    isAnimated={isListening || isSpeaking}
+                  />
+                  <Text style={[styles.liveWordmarkText, dynamicStyles.primaryText]}>Live</Text>
                 </View>
-                <View style={[styles.modelPill, dynamicStyles.cardSurface]}>
-                  <View style={styles.liveDot} />
-                  <Text numberOfLines={1} style={[styles.modelPillName, dynamicStyles.primaryText]}>
-                    {modelName}
-                  </Text>
-                  {isTablet ? (
-                    <Text style={[styles.modelPillMode, dynamicStyles.accentEmeraldText]}>
-                      {modeBadgeText}
-                    </Text>
-                  ) : null}
-                </View>
+                <View style={[styles.headerDivider, dynamicStyles.dividerLine]} />
+                <Text numberOfLines={1} style={[styles.headerModelName, dynamicStyles.secondaryText]}>
+                  {modelName}
+                </Text>
               </View>
 
               <View style={styles.headerRight}>
                 <Pressable
+                  testID="live-captions-toggle"
+                  onPress={handleToggleCaptions}
+                  accessibilityRole="button"
+                  accessibilityState={{ checked: isCaptionsEnabled }}
+                  accessibilityLabel={
+                    isCaptionsEnabled ? 'Hide live captions' : 'Show live captions'
+                  }
+                  style={[
+                    styles.topCircleBtn,
+                    dynamicStyles.topCircleBtn,
+                    isCaptionsEnabled ? dynamicStyles.topCircleBtnActive : null,
+                  ]}>
+                  <CaptionsGlyph color={ccIconColor} size={isTablet ? 20 : 17} />
+                </Pressable>
+
+                <Pressable
+                  testID="live-voice-studio-btn"
                   onPress={handleOpenVoiceStudio}
                   accessibilityRole="button"
                   accessibilityLabel="Open Voice and Neural Engine Studio"
-                  style={[styles.headerActionPill, dynamicStyles.elevatedPill]}>
-                  <View style={isUsingNeural ? styles.dotTeal : styles.dotAmber} />
-                  <Text numberOfLines={1} style={[styles.headerPillText, dynamicStyles.primaryText]}>
-                    {voicePillLabel}
-                  </Text>
+                  style={[styles.topCircleBtn, dynamicStyles.topCircleBtn]}>
+                  <VoiceStudioGlyph
+                    color={isUsingNeural ? (isDark ? '#3CDDC7' : colors.primary) : topButtonIconColor}
+                    size={isTablet ? 19 : 16}
+                  />
+                  <View
+                    style={[
+                      styles.studioMiniDot,
+                      activeDownloadingModel
+                        ? styles.dotTeal
+                        : isUsingNeural
+                        ? styles.dotEmerald
+                        : styles.dotAmber,
+                    ]}
+                  />
                 </Pressable>
+
                 <Pressable
+                  testID="live-route-btn"
                   onPress={handleOpenRouteSheet}
                   accessibilityRole="button"
-                  accessibilityLabel="Open Audio Output Route Picker"
-                  style={[styles.headerActionPill, dynamicStyles.elevatedPill]}>
-                  <SpeakerGlyph color={isDark ? '#4EDEA3' : colors.primary} size={14} />
-                  <Text numberOfLines={1} style={[styles.headerPillText, dynamicStyles.primaryText]}>
-                    {routeText}
-                  </Text>
+                  accessibilityLabel={`Audio output route ${routeText}`}
+                  style={[styles.topCircleBtn, dynamicStyles.topCircleBtn]}>
+                  <SpeakerGlyph
+                    color={isDark ? '#4EDEA3' : colors.primary}
+                    size={isTablet ? 19 : 16}
+                  />
                 </Pressable>
+
                 <Pressable
+                  testID="live-minimize-btn"
                   onPress={handleMinimizePress}
                   accessibilityRole="button"
                   accessibilityLabel="Minimize live voice session"
-                  style={[styles.closeButton, dynamicStyles.cardSurface]}>
-                  <ChevronDownIcon color={isDark ? '#E3E1EC' : colors.text} />
+                  style={[styles.topCircleBtn, dynamicStyles.topCircleBtn]}>
+                  <ChevronDownIcon color={topButtonIconColor} />
                 </Pressable>
               </View>
             </View>
 
-            {/* 2. Center Hero Stage (Dual-Halo Voice Orb) */}
-            <View style={styles.orbSection}>
-              <View style={[styles.orbWrapper, dynamicStyles.orbWrapperResponsive]}>
-                <Reanimated.View style={[styles.haloRing, dynamicStyles.orbHalo, outerHaloStyle]} />
-                <Pressable
-                  onPress={handleOrbPress}
-                  accessibilityRole="button"
-                  accessibilityLabel={
-                    isSpeaking || isThinking ? 'Interrupt response' : 'Finish speaking turn'
-                  }>
-                  <Reanimated.View style={[styles.orbCore, dynamicStyles.orbCore, coreOrbAnimStyle]}>
-                    <View style={[styles.orbInnerCore, dynamicStyles.orbInnerCore]}>
-                      {liveTalk.isStarting || isThinking ? (
-                        <ActivityIndicator
-                          size="large"
-                          color={isThinking ? '#F59E0B' : '#10B981'}
-                        />
-                      ) : isSpeaking ? (
-                        <LiveIcon
-                          size={isTablet ? 52 : 44}
-                          color={isDark ? '#3CDDC7' : colors.primary}
-                          isAnimated={true}
-                        />
-                      ) : (
-                        <MicIcon
-                          size={isTablet ? 46 : 38}
-                          color={isMuted ? colors.error : isDark ? '#4EDEA3' : colors.primary}
-                        />
-                      )}
-                    </View>
-                  </Reanimated.View>
-                </Pressable>
-              </View>
-
-              <Text style={[styles.statusTitle, dynamicStyles.primaryText]}>{statusTitle}</Text>
-              <Text style={[styles.statusTelemetry, dynamicStyles.secondaryText]}>
-                {liveTalk.aecEnabled ? 'AEC ACTIVE' : 'VOICE CHANNEL'}
-                {liveTalk.vadBackend === 'silero_onnx' ? ' · SILERO VAD V5' : ' · ADAPTIVE VAD'}
-                {isUsingNeural && activeBackendModel
-                  ? ` · ${activeBackendModel.label.split(' ')[0].toUpperCase()} (${activeVoiceLabel.toUpperCase()})`
-                  : ' · DEVICE TTS'}
-              </Text>
-              {onSelectLanguage ? (
-                <Pressable
-                  onPress={handleCycleLanguage}
-                  accessibilityRole="button"
-                  accessibilityLabel="Switch conversation language between Auto, English, and Hindi"
-                  style={[styles.langQuickPill, dynamicStyles.elevatedPill]}>
-                  <Text style={[styles.langQuickPillText, dynamicStyles.accentTealText]}>
-                    {liveTalk.language === 'hi'
-                      ? 'LANG: हिन्दी (HI)'
-                      : liveTalk.language === 'en'
-                      ? 'LANG: ENGLISH'
-                      : 'LANG: AUTO'}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </View>
-
-            {/* 3. Compact Quick Voice Banner */}
-            {showQuickBanner ? (
-              <View style={[styles.voiceBanner, dynamicStyles.cardSurface]}>
-                {activeDownloadingModel ? (
-                  <View style={styles.bannerDownloadCol}>
-                    <View style={styles.bannerTopRow}>
-                      <View style={styles.bannerLeftMeta}>
-                        <View style={styles.dotTeal} />
-                        <Text numberOfLines={1} style={[styles.bannerTitle, dynamicStyles.primaryText]}>
-                          Downloading {activeDownloadingModel.label} ({activeDownloadingModel.percent}%)
-                        </Text>
-                      </View>
-                      <View style={styles.bannerActions}>
-                        <Pressable
-                          onPress={handleOpenVoiceStudio}
-                          accessibilityRole="button"
-                          style={[styles.bannerSmallBtn, dynamicStyles.elevatedPill]}>
-                          <Text style={[styles.bannerSmallBtnText, dynamicStyles.accentTealText]}>
-                            Details
-                          </Text>
-                        </Pressable>
-                        <Pressable
-                          onPress={handleCancelActiveBannerDownload}
-                          accessibilityRole="button"
-                          style={[styles.bannerSmallBtn, dynamicStyles.elevatedPill]}>
-                          <Text style={[styles.bannerSmallBtnText, dynamicStyles.errorText]}>
-                            Cancel
-                          </Text>
-                        </Pressable>
-                      </View>
-                    </View>
-                    <Text style={[styles.bannerSubMono, dynamicStyles.secondaryText]}>
-                      {downloadedMbLabel} / {totalDownloadMbLabel} MB
-                    </Text>
-                    <AnimatedProgressBar
-                      percent={activeDownloadingModel.percent}
-                      trackStyle={dynamicStyles.progressTrackSurface}
-                      fillStyle={dynamicStyles.progressFillSurface}
-                    />
-                  </View>
-                ) : installedNeuralCount === 0 ? (
+            {/* 2. Conditional Download Strip & Error Banner */}
+            {activeDownloadingModel ? (
+              <View style={[styles.slimProgressCard, dynamicStyles.cardSurface]}>
+                <View style={styles.bannerDownloadCol}>
                   <View style={styles.bannerTopRow}>
-                    <Pressable onPress={handleOpenVoiceStudio} style={styles.bannerLeftCol}>
-                      <View style={styles.bannerTitleRow}>
-                        <View style={styles.dotEmerald} />
-                        <Text style={[styles.bannerTitle, dynamicStyles.primaryText]}>
-                          Offline Neural Voices (Hindi & English)
-                        </Text>
-                      </View>
-                      <Text numberOfLines={1} style={[styles.bannerSub, dynamicStyles.secondaryText]}>
-                        Download MMS-TTS Hindi, Indic-Tiny, Piper, Kokoro, or Phonon-31M
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      onPress={handleOpenVoiceStudio}
-                      accessibilityRole="button"
-                      accessibilityLabel="Choose and download speech model"
-                      style={[styles.bannerCtaBtn, dynamicStyles.retryBtn]}>
-                      <Text style={styles.bannerCtaText}>Models</Text>
-                    </Pressable>
-                  </View>
-                ) : (
-                  <View style={styles.bannerTopRow}>
-                    <Pressable onPress={handleOpenVoiceStudio} style={styles.bannerLeftMeta}>
-                      <View style={styles.dotEmerald} />
+                    <View style={styles.bannerLeftMeta}>
+                      <View style={styles.dotTeal} />
                       <Text numberOfLines={1} style={[styles.bannerTitle, dynamicStyles.primaryText]}>
-                        {isUsingNeural && activeBackendModel
-                          ? `${activeBackendModel.label} · ${activeVoiceLabel}`
-                          : 'Device TTS Active · Neural Models Ready'}
+                        Downloading {activeDownloadingModel.label} ({activeDownloadingModel.percent}%)
                       </Text>
-                    </Pressable>
+                    </View>
                     <View style={styles.bannerActions}>
                       <Pressable
                         onPress={handleOpenVoiceStudio}
                         accessibilityRole="button"
                         style={[styles.bannerSmallBtn, dynamicStyles.elevatedPill]}>
                         <Text style={[styles.bannerSmallBtnText, dynamicStyles.accentTealText]}>
-                          Models
+                          Details
                         </Text>
                       </Pressable>
                       <Pressable
-                        onPress={handleDismissBanner}
+                        onPress={handleCancelActiveBannerDownload}
                         accessibilityRole="button"
-                        accessibilityLabel="Dismiss voice status banner"
-                        style={styles.bannerDismissBtn}>
-                        <CloseIcon size={13} color={isDark ? '#94A3B8' : colors.secondaryText} />
+                        style={[styles.bannerSmallBtn, dynamicStyles.elevatedPill]}>
+                        <Text style={[styles.bannerSmallBtnText, dynamicStyles.errorText]}>
+                          Cancel
+                        </Text>
                       </Pressable>
                     </View>
                   </View>
-                )}
+                  <Text style={[styles.bannerSubMono, dynamicStyles.secondaryText]}>
+                    {downloadedMbLabel} / {totalDownloadMbLabel} MB
+                  </Text>
+                  <AnimatedProgressBar
+                    percent={activeDownloadingModel.percent}
+                    trackStyle={dynamicStyles.progressTrackSurface}
+                    fillStyle={dynamicStyles.progressFillSurface}
+                  />
+                </View>
               </View>
             ) : null}
 
-            {/* Error Banner */}
             {liveTalk.error ? (
               <View style={[styles.errorBanner, dynamicStyles.errorBox]}>
                 <Text style={[styles.errorBannerText, dynamicStyles.errorText]}>
@@ -1314,114 +1533,285 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
               </View>
             ) : null}
 
-            {/* 4. Streaming Conversation Captions */}
-            <AgentToolActivity mode="live" onBeforeOpenUrl={handleInterruptBeforeLink} />
-            <ScrollView
-              ref={scrollRef}
-              style={styles.captionScroll}
-              contentContainerStyle={styles.captionScrollContent}
-              onContentSizeChange={handleCaptionContentSizeChange}
-              showsVerticalScrollIndicator={false}>
-              {!hasStreamingCaptions ? (
-                <Text style={[styles.emptyCaptionHint, dynamicStyles.secondaryText]}>
-                  Speak naturally at any time. Your speech and the assistant stream live here with instant interruption support.
-                </Text>
-              ) : null}
-
-              {liveTalk.turns.map((turn) => (
-                <CaptionItem
-                  key={turn.id}
-                  turn={turn}
-                  userBgStyle={dynamicStyles.userCaptionSurface}
-                  assistantBgStyle={dynamicStyles.assistantCaptionSurface}
-                  textStyle={dynamicStyles.primaryText}
-                  metaTextStyle={dynamicStyles.secondaryText}
-                  accentTextStyle={dynamicStyles.accentTealText}
-                />
-              ))}
-
-              {liveTalk.userTranscript ? (
-                <View
-                  style={[
-                    styles.captionBubble,
-                    styles.captionBubbleUser,
-                    dynamicStyles.userCaptionSurface,
-                  ]}>
-                  <Text style={[styles.captionRoleLabel, dynamicStyles.secondaryText]}>YOU</Text>
-                  <Text style={[styles.captionText, dynamicStyles.primaryText]}>
-                    {liveTalk.userTranscript}
-                  </Text>
+            {/* 3. Adaptive Main Stage */}
+            {!showTranscriptStage ? (
+              <View testID="live-hero-stage" style={styles.heroStage}>
+                <View style={[styles.orbStageContainer, dynamicStyles.orbStageSize]}>
+                  <Reanimated.View
+                    style={[styles.haloCircle, dynamicStyles.orbOuterHalo, outerHaloStyle]}
+                  />
+                  <Reanimated.View
+                    style={[styles.haloCircle, dynamicStyles.orbMidHalo, midHaloStyle]}
+                  />
+                  <Pressable
+                    testID="live-hero-orb"
+                    onPress={handleOrbPress}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      isSpeaking || isThinking ? 'Interrupt response' : 'Finish speaking turn'
+                    }>
+                    <Reanimated.View style={[styles.orbCore, dynamicStyles.orbCore, coreOrbAnimStyle]}>
+                      <View style={[styles.orbInnerCore, dynamicStyles.orbInnerCore]}>
+                        {liveTalk.isStarting || isThinking ? (
+                          <ActivityIndicator
+                            size="large"
+                            color={isThinking ? '#F59E0B' : '#10B981'}
+                          />
+                        ) : isMuted ? (
+                          <MicIcon size={isTablet ? 40 : 34} color={heroIconColor} />
+                        ) : (
+                          <View style={styles.heroWaveRow}>
+                            {WAVE_BAR_CONFIGS.map((bar) => (
+                              <HeroWaveBar
+                                key={bar.index}
+                                weight={bar.weight}
+                                phaseOffset={bar.phaseOffset}
+                                maxBarHeight={isTablet ? 64 : 52}
+                                barWidth={isTablet ? 8 : 7}
+                                isActive={(isListening && !isMuted) || isSpeaking}
+                                isSpeaking={isSpeaking}
+                                micLevelSV={micLevelSV}
+                                speakerLevelSV={speakerLevelSV}
+                                wavePhaseSV={wavePhaseSV}
+                                barColorStyle={dynamicStyles.waveBarColor}
+                              />
+                            ))}
+                          </View>
+                        )}
+                      </View>
+                    </Reanimated.View>
+                  </Pressable>
                 </View>
-              ) : null}
 
-              {liveTalk.assistantTranscript ? (
-                <View
-                  style={[
-                    styles.captionBubble,
-                    styles.captionBubbleAssistant,
-                    dynamicStyles.assistantCaptionSurface,
-                  ]}>
-                  <View style={styles.assistantLabelRow}>
-                    <Text style={[styles.captionRoleLabel, dynamicStyles.accentTealText]}>
-                      ASSISTANT
-                    </Text>
-                    <View style={styles.dotTeal} />
-                  </View>
-                  <Text style={[styles.captionText, dynamicStyles.primaryText]}>
-                    <InlineText text={liveTalk.assistantTranscript} />
-                  </Text>
-                </View>
-              ) : null}
-            </ScrollView>
-
-            {/* 5. Bottom Thumb-Zone Control Dock */}
-            <View style={styles.controlsRow}>
-              <Pressable
-                onPress={onToggleMute}
-                accessibilityRole="button"
-                accessibilityLabel={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-                style={[
-                  styles.controlBtn,
-                  dynamicStyles.cardSurface,
-                  isMuted ? dynamicStyles.muteBtnActive : null,
-                ]}>
-                <MicIcon size={18} color={isMuted ? '#FFFFFF' : isDark ? '#94A3B8' : colors.text} />
                 <Text
                   style={[
-                    styles.controlBtnText,
-                    isMuted ? styles.whiteLabel : dynamicStyles.primaryText,
+                    styles.heroStatusTitle,
+                    isTablet ? styles.heroStatusTitleTablet : null,
+                    dynamicStyles.primaryText,
                   ]}>
-                  {isMuted ? 'Muted' : 'Mute'}
+                  {statusTitle}
                 </Text>
+
+                <View style={styles.heroMetaRow}>
+                  <Text style={[styles.heroTelemetryText, dynamicStyles.secondaryText]}>
+                    {liveTalk.aecEnabled ? 'AEC ACTIVE' : 'VOICE CHANNEL'}
+                    {liveTalk.vadBackend === 'silero_onnx' ? ' · SILERO VAD' : ' · ADAPTIVE VAD'}
+                    {isUsingNeural && activeBackendModel
+                      ? ` · ${activeVoiceLabel.toUpperCase()}`
+                      : ' · DEVICE TTS'}
+                  </Text>
+                  {onSelectLanguage ? (
+                    <Pressable
+                      testID="live-language-pill"
+                      onPress={handleCycleLanguage}
+                      accessibilityRole="button"
+                      accessibilityLabel="Switch conversation language"
+                      style={[styles.heroLangPill, dynamicStyles.elevatedPill]}>
+                      <Text style={[styles.heroLangPillText, dynamicStyles.accentTealText]}>
+                        {languageLongLabel}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                <Text style={[styles.heroHintText, dynamicStyles.secondaryText]}>
+                  {hasStreamingCaptions && !isCaptionsEnabled
+                    ? 'Live captions are hidden · Tap CC above to view'
+                    : 'Speak naturally anytime — words appear live as you speak'}
+                </Text>
+              </View>
+            ) : (
+              <View testID="live-transcript-stage" style={styles.transcriptStage}>
+                {/* Compact Live Status Bar */}
+                <View style={styles.compactStatusRow}>
+                  <View style={[styles.compactStatusPill, dynamicStyles.elevatedPill]}>
+                    <View style={[styles.statusPulseDot, dynamicStyles.statusDotColor]} />
+                    <Text style={[styles.compactStatusText, dynamicStyles.primaryText]}>
+                      {statusTitle}
+                    </Text>
+                  </View>
+
+                  <View style={styles.compactMetaActions}>
+                    {onSelectLanguage ? (
+                      <Pressable
+                        testID="live-compact-language-pill"
+                        onPress={handleCycleLanguage}
+                        accessibilityRole="button"
+                        accessibilityLabel="Switch conversation language"
+                        style={[styles.compactMetaBadge, dynamicStyles.elevatedPill]}>
+                        <Text style={[styles.compactMetaBadgeText, dynamicStyles.accentTealText]}>
+                          {languageBadgeText}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                    <View style={[styles.compactMetaBadge, dynamicStyles.elevatedPill]}>
+                      <Text style={[styles.compactMetaBadgeText, dynamicStyles.secondaryText]}>
+                        {routeText.toUpperCase()}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <AgentToolActivity mode="live" onBeforeOpenUrl={handleInterruptBeforeLink} />
+
+                {/* Editorial Scrollable Transcript Stream with Top Soft Fade */}
+                <View style={styles.transcriptScrollWrap}>
+                  <ScrollView
+                    ref={scrollRef}
+                    style={styles.captionScroll}
+                    contentContainerStyle={styles.captionScrollContent}
+                    onContentSizeChange={handleCaptionContentSizeChange}
+                    showsVerticalScrollIndicator={false}>
+                    {liveTalk.turns.map((turn) => (
+                      <CaptionItem
+                        key={turn.id}
+                        turn={turn}
+                        isTablet={isTablet}
+                        userBgStyle={dynamicStyles.userSettledBubble}
+                        assistantSurfaceStyle={dynamicStyles.assistantEditorial}
+                        textStyle={dynamicStyles.primaryText}
+                        metaTextStyle={dynamicStyles.secondaryText}
+                        accentTextStyle={dynamicStyles.accentTealText}
+                      />
+                    ))}
+
+                    {hasUserText ? (
+                      <View
+                        testID="live-user-streaming-card"
+                        style={[
+                          styles.userBubble,
+                          liveTalk.userTranscriptIsFinal
+                            ? dynamicStyles.userSettledBubble
+                            : dynamicStyles.userLiveBubble,
+                        ]}>
+                        <View style={styles.liveKickerRow}>
+                          {!liveTalk.userTranscriptIsFinal ? (
+                            <View style={styles.dotEmerald} />
+                          ) : null}
+                          <Text
+                            style={[
+                              styles.transcriptKicker,
+                              liveTalk.userTranscriptIsFinal
+                                ? dynamicStyles.secondaryText
+                                : dynamicStyles.accentEmeraldText,
+                            ]}>
+                            {liveTalk.userTranscriptIsFinal ? 'YOU' : 'YOU · SPEAKING LIVE'}
+                          </Text>
+                        </View>
+                        <View style={styles.liveTextInlineRow}>
+                          <Text
+                            style={[
+                              styles.transcriptBody,
+                              isTablet ? styles.transcriptBodyTablet : null,
+                              dynamicStyles.primaryText,
+                            ]}>
+                            {liveTalk.userTranscript}
+                            {liveTalk.userTranscriptIsFinal ? '' : ' '}
+                          </Text>
+                          <BlinkingCursor
+                            active={!liveTalk.userTranscriptIsFinal}
+                            cursorColorStyle={dynamicStyles.liveCursorColor}
+                          />
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {isThinking && !hasAssistantText ? (
+                      <View
+                        testID="live-assistant-thinking-card"
+                        style={[styles.assistantEditorialBlock, dynamicStyles.assistantEditorial]}>
+                        <View style={styles.liveKickerRow}>
+                          <ActivityIndicator size="small" color="#F59E0B" />
+                          <Text style={[styles.transcriptKicker, styles.thinkingKickerText]}>
+                            AOTG · THINKING
+                          </Text>
+                        </View>
+                      </View>
+                    ) : null}
+
+                    {hasAssistantText ? (
+                      <View
+                        testID="live-assistant-streaming-card"
+                        style={[styles.assistantEditorialBlock, dynamicStyles.assistantEditorial]}>
+                        <View style={styles.liveKickerRow}>
+                          {isSpeaking ? <View style={styles.dotTeal} /> : null}
+                          <Text style={[styles.transcriptKicker, dynamicStyles.accentTealText]}>
+                            {isSpeaking ? 'AOTG · SPEAKING' : 'AOTG'}
+                          </Text>
+                        </View>
+                        <Text
+                          style={[
+                            styles.transcriptBody,
+                            isTablet ? styles.transcriptBodyTablet : null,
+                            dynamicStyles.primaryText,
+                          ]}>
+                          <InlineText text={liveTalk.assistantTranscript} />
+                        </Text>
+                      </View>
+                    ) : null}
+                  </ScrollView>
+
+                  <LinearGradient
+                    colors={fadeGradientColors}
+                    start={TOP_DOWN_START}
+                    end={TOP_DOWN_END}
+                    pointerEvents="none"
+                    style={styles.topFadeMask}
+                  />
+                </View>
+              </View>
+            )}
+
+            {/* 4. Gemini Live Balanced 3-Button Control Dock */}
+            <View style={[styles.dockWrapper, dynamicStyles.dockPaddingBottom]}>
+              <Pressable
+                testID="live-mute-btn"
+                onPress={onToggleMute}
+                accessibilityRole="button"
+                accessibilityState={{ selected: isMuted }}
+                accessibilityLabel={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                style={[
+                  styles.dockCircleBtn,
+                  dynamicStyles.dockCircleBtn,
+                  isMuted ? dynamicStyles.dockMuteActive : null,
+                ]}>
+                <MicIcon
+                  size={isTablet ? 24 : 21}
+                  color={isMuted ? colors.error : isDark ? '#F8FAFC' : colors.text}
+                />
+                {isMuted ? <View style={[styles.muteSlash, dynamicStyles.muteSlashColor]} /> : null}
               </Pressable>
 
               <Pressable
+                testID="live-primary-action-btn"
                 onPress={handleOrbPress}
                 disabled={liveTalk.isStarting}
                 accessibilityRole="button"
-                accessibilityLabel={isSpeaking || isThinking ? 'Interrupt reply' : 'Finish speaking turn'}
+                accessibilityLabel={
+                  isSpeaking || isThinking ? 'Interrupt reply' : 'Finish speaking turn'
+                }
                 style={[
-                  styles.controlBtnPrimary,
-                  dynamicStyles.primaryTurnBtn,
+                  styles.dockCenterPill,
+                  dynamicStyles.dockCenterPill,
                   liveTalk.isStarting ? styles.controlBtnDisabled : null,
                 ]}>
                 {isSpeaking || isThinking ? (
                   <StopIcon size={14} radius={3} color={isDark ? '#4EDEA3' : colors.primary} />
                 ) : (
-                  <CheckGlyph color={isDark ? '#4EDEA3' : colors.primary} size={15} />
+                  <CheckGlyph color={isDark ? '#4EDEA3' : colors.primary} size={16} />
                 )}
-                <Text style={[styles.controlBtnTextStrong, dynamicStyles.accentEmeraldText]}>
+                <Text style={[styles.dockCenterPillText, dynamicStyles.accentEmeraldText]}>
                   {isSpeaking || isThinking ? 'Interrupt' : 'Finish Turn'}
                 </Text>
               </Pressable>
 
               <Pressable
+                testID="live-end-btn"
                 onPress={onClose}
                 accessibilityRole="button"
                 accessibilityLabel="Close live voice talk"
-                style={[styles.controlBtn, dynamicStyles.endBtnSurface]}>
-                <EndCallGlyph color={isDark ? '#FFB4AB' : colors.error} size={17} />
-                <Text style={[styles.controlBtnText, dynamicStyles.endBtnText]}>End</Text>
+                style={[styles.dockCircleBtn, dynamicStyles.dockEndBtn]}>
+                <CloseIcon size={isTablet ? 20 : 18} color="#FFFFFF" />
               </Pressable>
             </View>
           </View>
@@ -1641,7 +2031,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                   );
                 })}
 
-                {/* 2-Column Speaker Persona Grid */}
+                {/* Speaker Persona Grid */}
                 <View style={styles.personaSectionHeader}>
                   <Text style={[styles.personaSectionTitle, dynamicStyles.secondaryText]}>
                     {inspectedModel
@@ -1725,7 +2115,9 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                 <View style={styles.bannerLeftMeta}>
                   <View style={styles.dotEmerald} />
                   <Text style={[styles.aecBannerText, dynamicStyles.primaryText]}>
-                    {liveTalk.aecEnabled ? 'Hardware AEC + Silero VAD Locked' : 'VoiceCommunication Stream Active'}
+                    {liveTalk.aecEnabled
+                      ? 'Hardware AEC + Silero VAD Locked'
+                      : 'VoiceCommunication Stream Active'}
                   </Text>
                 </View>
                 <View style={[styles.storageBadge, dynamicStyles.elevatedPill]}>
@@ -1782,168 +2174,100 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
     alignItems: 'center',
-    paddingHorizontal: 16,
+  },
+  auroraWrap: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    height: 210,
+  },
+  auroraGradient: {
+    flex: 1,
   },
   shell: {
     flex: 1,
     width: '100%',
+    paddingHorizontal: 18,
   },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
-    marginBottom: 8,
+    minHeight: 52,
+    marginBottom: 6,
   },
   headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     flex: 1,
+    marginRight: 10,
+  },
+  liveWordmarkRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minWidth: 0,
+  },
+  liveWordmarkText: {
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: 0.2,
+  },
+  headerDivider: {
+    width: 1,
+    height: 14,
+  },
+  headerModelName: {
+    fontSize: 13,
+    fontWeight: '500',
+    flexShrink: 1,
   },
   headerRight: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
+    gap: 8,
   },
-  brandPill: {
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: 8,
-    borderWidth: 1,
-  },
-  brandPillText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.8,
-  },
-  modelPill: {
-    flexShrink: 1,
-    flexDirection: 'row',
+  topCircleBtn: {
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  liveDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 3.5,
-    backgroundColor: '#10B981',
-  },
-  modelPillName: {
-    fontSize: 12,
-    fontWeight: '600',
-    flexShrink: 1,
-  },
-  modelPillMode: {
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-  },
-  headerActionPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 999,
-    borderWidth: 1,
-    maxWidth: 124,
-  },
-  headerPillText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  closeButton: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    borderWidth: 1,
     justifyContent: 'center',
-    alignItems: 'center',
+    borderWidth: 1,
+  },
+  studioMiniDot: {
+    position: 'absolute',
+    top: 7,
+    right: 7,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
   },
   dotEmerald: {
     width: 7,
     height: 7,
-    borderRadius: 3.5,
+    borderRadius: 4,
     backgroundColor: '#10B981',
   },
   dotTeal: {
     width: 7,
     height: 7,
-    borderRadius: 3.5,
+    borderRadius: 4,
     backgroundColor: '#3CDDC7',
   },
   dotAmber: {
     width: 7,
     height: 7,
-    borderRadius: 3.5,
+    borderRadius: 4,
     backgroundColor: '#F59E0B',
   },
-  orbSection: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-  },
-  orbWrapper: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    width: '100%',
-  },
-  haloRing: {
-    position: 'absolute',
-  },
-  orbCore: {
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 2,
-    elevation: 10,
-  },
-  orbInnerCore: {
-    justifyContent: 'center',
-    alignItems: 'center',
+  slimProgressCard: {
     borderWidth: 1,
-  },
-  statusTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    marginTop: 6,
-    textAlign: 'center',
-    letterSpacing: -0.2,
-  },
-  statusTelemetry: {
-    fontSize: 10,
-    fontWeight: '600',
-    marginTop: 4,
-    textAlign: 'center',
-    letterSpacing: 0.8,
-  },
-  langQuickPill: {
-    marginTop: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  langQuickPillText: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.6,
-  },
-  voiceBanner: {
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
+    borderRadius: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     marginBottom: 8,
   },
   bannerDownloadCol: {
-    gap: 6,
+    gap: 7,
   },
   bannerTopRow: {
     flexDirection: 'row',
@@ -1953,6 +2277,7 @@ const styles = StyleSheet.create({
   },
   bannerLeftCol: {
     flex: 1,
+    gap: 2,
   },
   bannerLeftMeta: {
     flex: 1,
@@ -1966,176 +2291,305 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   bannerTitle: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     flexShrink: 1,
   },
   bannerSub: {
     fontSize: 11,
-    marginTop: 2,
+    lineHeight: 15,
   },
   bannerSubMono: {
-    fontSize: 10,
-    fontWeight: '600',
-    letterSpacing: 0.3,
+    fontSize: 11,
+    fontWeight: '500',
   },
   bannerActions: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  bannerCtaBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: 999,
-  },
-  bannerCtaText: {
-    color: '#002113',
-    fontSize: 11,
-    fontWeight: '700',
-  },
   bannerSmallBtn: {
+    borderWidth: 1,
+    borderRadius: 10,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
   },
   bannerSmallBtnText: {
     fontSize: 11,
     fontWeight: '600',
   },
-  bannerDismissBtn: {
-    padding: 4,
+  bannerCtaBtn: {
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  bannerCtaText: {
+    color: '#002113',
+    fontSize: 12,
+    fontWeight: '700',
   },
   progressTrack: {
     height: 6,
     borderRadius: 3,
     overflow: 'hidden',
-    width: '100%',
   },
   progressFill: {
     height: '100%',
     borderRadius: 3,
   },
   errorBanner: {
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: 8,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    borderWidth: 1,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    marginBottom: 8,
     gap: 10,
   },
   errorBannerText: {
     flex: 1,
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '500',
   },
   retryButton: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 10,
   },
   retryButtonText: {
     color: '#002113',
+    fontWeight: '700',
+    fontSize: 12,
+  },
+  heroStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingBottom: 16,
+  },
+  orbStageContainer: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 22,
+  },
+  haloCircle: {
+    position: 'absolute',
+  },
+  orbCore: {
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orbInnerCore: {
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroWaveRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+  },
+  heroWaveBar: {
+    minHeight: 8,
+  },
+  heroStatusTitle: {
+    fontSize: 22,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+    textAlign: 'center',
+  },
+  heroStatusTitleTablet: {
+    fontSize: 26,
+  },
+  heroMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 8,
+  },
+  heroTelemetryText: {
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.7,
+    textAlign: 'center',
+  },
+  heroLangPill: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+  },
+  heroLangPillText: {
     fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  heroHintText: {
+    marginTop: 14,
+    fontSize: 13,
+    lineHeight: 19,
+    textAlign: 'center',
+    maxWidth: 320,
+    opacity: 0.85,
+  },
+  transcriptStage: {
+    flex: 1,
+    width: '100%',
+    minHeight: 0,
+  },
+  compactStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+    gap: 8,
+  },
+  compactStatusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  statusPulseDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  compactStatusText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  compactMetaActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  compactMetaBadge: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  compactMetaBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
+  transcriptScrollWrap: {
+    flex: 1,
+    position: 'relative',
   },
   captionScroll: {
     flex: 1,
   },
   captionScrollContent: {
-    paddingVertical: 8,
-    gap: 10,
+    paddingTop: 22,
+    paddingBottom: 20,
+    gap: 16,
   },
-  emptyCaptionHint: {
-    fontSize: 13,
-    lineHeight: 20,
-    textAlign: 'center',
-    paddingHorizontal: 22,
-    paddingTop: 18,
+  topFadeMask: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 26,
   },
-  captionBubble: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  captionBubbleUser: {
+  userBubble: {
     alignSelf: 'flex-end',
-    maxWidth: '85%',
-    borderRadius: 18,
-    borderBottomRightRadius: 4,
+    maxWidth: '86%',
     borderWidth: 1,
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
+    paddingHorizontal: 15,
+    paddingVertical: 12,
+    gap: 5,
   },
-  captionBubbleAssistant: {
-    alignSelf: 'flex-start',
-    maxWidth: '92%',
-    borderTopRightRadius: 14,
-    borderBottomRightRadius: 14,
-    borderLeftWidth: 2.5,
-    borderTopWidth: 1,
-    borderRightWidth: 1,
-    borderBottomWidth: 1,
+  assistantEditorialBlock: {
+    alignSelf: 'stretch',
+    borderLeftWidth: 3,
+    paddingLeft: 14,
+    paddingVertical: 4,
+    gap: 5,
   },
-  assistantLabelRow: {
+  liveKickerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    marginBottom: 2,
+    gap: 7,
   },
-  captionRoleLabel: {
+  transcriptKicker: {
     fontSize: 10,
     fontWeight: '700',
-    marginBottom: 3,
-    letterSpacing: 0.7,
+    letterSpacing: 0.9,
   },
-  captionText: {
-    fontSize: 14,
-    lineHeight: 21,
+  thinkingKickerText: {
+    color: '#F59E0B',
   },
-  controlsRow: {
+  liveTextInlineRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-    paddingTop: 10,
+    alignItems: 'flex-end',
+    flexWrap: 'wrap',
   },
-  controlBtn: {
-    flex: 1,
-    minHeight: 48,
-    borderRadius: 999,
-    borderWidth: 1,
+  transcriptBody: {
+    fontSize: 17,
+    lineHeight: 25,
+    fontWeight: '400',
+  },
+  transcriptBodyTablet: {
+    fontSize: 18,
+    lineHeight: 27,
+  },
+  liveCursorBar: {
+    width: 2.5,
+    height: 20,
+    borderRadius: 1.5,
+    marginBottom: 2,
+  },
+  dockWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
+    gap: 18,
+    paddingTop: 12,
   },
-  controlBtnPrimary: {
-    flex: 1.35,
-    minHeight: 50,
-    borderRadius: 999,
-    borderWidth: 1.5,
+  dockCircleBtn: {
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  muteSlash: {
+    position: 'absolute',
+    width: 28,
+    height: 2,
+    borderRadius: 1,
+    transform: [{ rotate: '-45deg' }],
+  },
+  dockCenterPill: {
+    flex: 1,
+    maxWidth: 210,
+    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingHorizontal: 12,
+    paddingHorizontal: 20,
   },
-  controlBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  controlBtnTextStrong: {
-    fontSize: 13,
+  dockCenterPillText: {
+    fontSize: 15,
     fontWeight: '700',
+    letterSpacing: 0.2,
   },
   controlBtnDisabled: {
     opacity: 0.45,
-  },
-  whiteLabel: {
-    color: '#FFFFFF',
   },
   sheetOverlay: {
     flex: 1,
@@ -2148,36 +2602,33 @@ const styles = StyleSheet.create({
   },
   sheetPanel: {
     width: '100%',
-    borderTopLeftRadius: 26,
-    borderTopRightRadius: 26,
+    maxHeight: '86%',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
     borderWidth: 1,
     borderBottomWidth: 0,
-    maxHeight: '86%',
-    overflow: 'hidden',
-    elevation: 20,
+    paddingHorizontal: 18,
+    paddingTop: 10,
   },
   sheetHandleWrap: {
     alignItems: 'center',
-    paddingTop: 10,
-    paddingBottom: 4,
+    marginBottom: 10,
   },
   sheetHandle: {
-    width: 42,
+    width: 40,
     height: 4,
     borderRadius: 2,
-    backgroundColor: 'rgba(60, 221, 199, 0.42)',
+    backgroundColor: 'rgba(148, 163, 184, 0.35)',
   },
   sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
-    paddingTop: 6,
-    paddingBottom: 12,
-    gap: 8,
+    marginBottom: 14,
   },
   sheetHeaderLeft: {
     flex: 1,
+    gap: 2,
   },
   sheetHeaderRight: {
     flexDirection: 'row',
@@ -2190,55 +2641,52 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sheetTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '700',
   },
   sheetSubtitle: {
     fontSize: 10,
     fontWeight: '600',
-    letterSpacing: 0.7,
-    marginTop: 2,
-  },
-  sheetCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderWidth: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+    letterSpacing: 0.8,
   },
   storageBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
     borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
   },
   storageBadgeText: {
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.4,
   },
+  sheetCloseBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   sheetScroll: {
-    maxHeight: 490,
+    flexGrow: 0,
   },
   sheetScrollContent: {
-    paddingHorizontal: 18,
-    paddingBottom: 12,
     gap: 12,
+    paddingBottom: 14,
   },
   engineSegmentTrack: {
     flexDirection: 'row',
-    borderRadius: 12,
     borderWidth: 1,
+    borderRadius: 14,
     padding: 4,
     gap: 4,
   },
   engineSegmentBtn: {
     flex: 1,
-    paddingVertical: 9,
-    paddingHorizontal: 10,
-    borderRadius: 9,
     borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 10,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -2248,28 +2696,41 @@ const styles = StyleSheet.create({
   },
   studioTelemetryCard: {
     borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: 14,
     padding: 13,
+    gap: 8,
   },
   studioCardTitle: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '700',
+    flexShrink: 1,
   },
   studioOutlineBtn: {
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 8,
     borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
   studioOutlineBtnText: {
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
+  },
+  modelLangPill: {
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  modelLangPillText: {
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
   personaSectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingTop: 2,
+    marginTop: 4,
   },
   personaSectionTitle: {
     fontSize: 11,
@@ -2277,117 +2738,101 @@ const styles = StyleSheet.create({
     letterSpacing: 0.8,
   },
   presetCountBadge: {
+    borderWidth: 1,
+    borderRadius: 8,
     paddingHorizontal: 8,
     paddingVertical: 3,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  modelLangPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 5,
-    borderWidth: 1,
-  },
-  modelLangPillText: {
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 0.4,
   },
   presetCountText: {
     fontSize: 10,
     fontWeight: '600',
-    letterSpacing: 0.4,
   },
   speakerGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-between',
     gap: 10,
   },
   speakerCard: {
-    width: '48.2%',
+    width: '48.4%',
     borderWidth: 1,
     borderRadius: 14,
     padding: 11,
+    gap: 6,
   },
   speakerCardTablet: {
-    width: '48.8%',
+    width: '23.8%',
   },
   speakerCardTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 6,
   },
   speakerTitleGroup: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
+    gap: 8,
+    flex: 1,
   },
   speakerAvatar: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    justifyContent: 'center',
+    width: 26,
+    height: 26,
+    borderRadius: 13,
     alignItems: 'center',
+    justifyContent: 'center',
   },
   speakerAvatarText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '800',
   },
   speakerName: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  speakerDesc: {
+    fontSize: 11,
+  },
+  speakerFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 2,
+  },
+  speakerMeta: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
   },
   speakerCheckActive: {
     width: 18,
     height: 18,
     borderRadius: 9,
     backgroundColor: '#10B981',
-    justifyContent: 'center',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   speakerRadioIdle: {
-    width: 16,
-    height: 16,
-    borderRadius: 8,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
     borderWidth: 1.5,
-    borderColor: '#4B5563',
-  },
-  speakerDesc: {
-    fontSize: 11,
-  },
-  speakerFooter: {
-    marginTop: 8,
-    paddingTop: 6,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(148, 163, 184, 0.14)',
-  },
-  speakerMeta: {
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 0.6,
+    borderColor: 'rgba(148, 163, 184, 0.35)',
   },
   aecBanner: {
-    marginHorizontal: 18,
-    marginBottom: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
-    borderWidth: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 12,
   },
   aecBannerText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   routeList: {
-    paddingHorizontal: 18,
-    gap: 8,
-    paddingBottom: 10,
+    gap: 9,
   },
   routeRow: {
     flexDirection: 'row',
@@ -2395,27 +2840,27 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     borderWidth: 1,
     borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 11,
-    gap: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 12,
+    gap: 10,
   },
   routeRowDisabled: {
     opacity: 0.45,
   },
   routeRowLeft: {
-    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
+    gap: 11,
+    flex: 1,
   },
   radioOuter: {
     width: 18,
     height: 18,
     borderRadius: 9,
     borderWidth: 1.5,
-    borderColor: '#64748B',
-    justifyContent: 'center',
+    borderColor: 'rgba(148, 163, 184, 0.45)',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   radioOuterActive: {
     borderColor: '#3CDDC7',
@@ -2428,71 +2873,64 @@ const styles = StyleSheet.create({
   },
   routeTextCol: {
     flex: 1,
+    gap: 2,
   },
   routeTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    flexWrap: 'wrap',
+    gap: 7,
   },
   routeTitle: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
+  },
+  recommendedBadge: {
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    backgroundColor: 'rgba(60, 221, 199, 0.14)',
+  },
+  recommendedBadgeText: {
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
   },
   routeSubtitle: {
     fontSize: 11,
-    marginTop: 2,
-  },
-  recommendedBadge: {
-    backgroundColor: 'rgba(16, 185, 129, 0.16)',
-    borderColor: 'rgba(16, 185, 129, 0.35)',
-    borderWidth: 1,
-    borderRadius: 4,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-  },
-  recommendedBadgeText: {
-    color: '#4EDEA3',
-    fontSize: 8,
-    fontWeight: '700',
-    letterSpacing: 0.5,
   },
   routeTagPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 4,
-    borderRadius: 6,
     borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
   },
   routeTagText: {
     fontSize: 9,
     fontWeight: '700',
-    letterSpacing: 0.4,
+    letterSpacing: 0.5,
   },
   sheetFooter: {
-    paddingHorizontal: 18,
-    paddingTop: 10,
+    marginTop: 14,
   },
   sheetPrimaryCta: {
     borderRadius: 14,
-    paddingVertical: 12,
+    paddingVertical: 13,
     alignItems: 'center',
-    justifyContent: 'center',
   },
   sheetPrimaryCtaText: {
     color: '#002113',
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '800',
   },
   sheetSecondaryCta: {
-    borderRadius: 14,
     borderWidth: 1,
-    paddingVertical: 11,
+    borderRadius: 14,
+    paddingVertical: 12,
     alignItems: 'center',
-    justifyContent: 'center',
   },
   sheetSecondaryCtaText: {
-    fontSize: 13,
-    fontWeight: '600',
+    fontSize: 14,
+    fontWeight: '700',
   },
 });
 

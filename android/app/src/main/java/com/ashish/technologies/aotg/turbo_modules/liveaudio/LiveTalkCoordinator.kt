@@ -104,6 +104,13 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         val isSentinelDone: Boolean = false
     )
 
+    private data class ActiveUserUtterance(
+        val turnEpoch: Int,
+        val turnId: String,
+        @Volatile var latestText: String = "",
+        @Volatile var finalized: Boolean = false
+    )
+
     internal interface EventSink {
         fun onAudioLevel(micLevel: Double, speakerLevel: Double, vadProb: Double, speechActive: Boolean)
         fun onTranscriptDelta(turnId: String, role: String, textDelta: String, fullText: String, isFinal: Boolean)
@@ -182,6 +189,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     @Volatile private var currentTurnUserText: String = ""
     @Volatile private var currentTurnFullSanitized: String = ""
     @Volatile private var currentTurnSources: String = ""
+    private val activeUserUtteranceRef = AtomicReference<ActiveUserUtterance?>(null)
     @Volatile private var activeLlmJob: Job? = null
     @Volatile private var pendingRecoveryGate: CompletableDeferred<Unit>? = null
     @Volatile private var autoSleepJob: Job? = null
@@ -548,8 +556,9 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                     currentTurnFullSanitized = ""
                     currentTurnSources = ""
                     activeTurnEpoch.set(LiveAudioNativeBridge.nativeGetTurnEpoch())
+                    activeUserUtteranceRef.set(null)
                     coordinatorMode.set(MODE_ACTIVE_CONVERSATION)
-                    attachPartialWakeListenerLocked(enabled = false)
+                    attachActiveConversationPartialListener()
                     startTtsWorkerLoop()
 
                     transitionJsState("LISTENING")
@@ -1238,15 +1247,21 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         val m = coordinatorMode.get()
         if (m != MODE_ACTIVE_CONVERSATION && m != MODE_WAKE_LISTENING) return
         if (speaking) {
-            if (m == MODE_ACTIVE_CONVERSATION) {
-                cancelAutoSleepTimer()
-            }
             val epoch = LiveAudioNativeBridge.nativeGetTurnEpoch()
             activeTurnEpoch.set(epoch)
+            if (m == MODE_ACTIVE_CONVERSATION) {
+                cancelAutoSleepTimer()
+                val utt = ensureActiveUserUtterance(epoch)
+                activeTurnId = utt.turnId
+                currentTurnUserText = utt.latestText
+                currentTurnFullSanitized = ""
+                currentTurnSources = ""
+            }
             deviceSttEngine.beginUtterance(epoch)
         } else if (currentStateRef.get() == "LISTENING") {
             deviceSttEngine.cancelCurrent()
             if (m == MODE_ACTIVE_CONVERSATION) {
+                clearAbortedUserUtteranceIfNeeded(activeTurnEpoch.get())
                 resetAutoSleepTimerIfNeeded()
             }
         }
@@ -1304,6 +1319,8 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         currentTurnFullSanitized = ""
 
         activeTurnEpoch.set(newTurnEpoch)
+        val nextUtt = ensureActiveUserUtterance(newTurnEpoch)
+        activeTurnId = nextUtt.turnId
         stopAllTtsEngines()
         deviceSttEngine.cancelCurrent()
         deviceSttEngine.beginUtterance(newTurnEpoch)
@@ -1403,6 +1420,61 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     // -------------------------------------------------------------------------
     // Wake Standby & Trigger Transitions
     // -------------------------------------------------------------------------
+
+    private fun ensureActiveUserUtterance(turnEpoch: Int): ActiveUserUtterance {
+        while (true) {
+            val cur = activeUserUtteranceRef.get()
+            if (cur != null && cur.turnEpoch == turnEpoch && !cur.finalized) {
+                return cur
+            }
+            val next = ActiveUserUtterance(
+                turnEpoch = turnEpoch,
+                turnId = UUID.randomUUID().toString()
+            )
+            if (activeUserUtteranceRef.compareAndSet(cur, next)) {
+                return next
+            }
+        }
+    }
+
+    private fun clearAbortedUserUtteranceIfNeeded(expectedEpoch: Int? = null) {
+        val cur = activeUserUtteranceRef.get() ?: return
+        if (expectedEpoch != null && cur.turnEpoch != expectedEpoch) return
+        if (!activeUserUtteranceRef.compareAndSet(cur, null)) return
+        val hadPartial = cur.latestText.isNotEmpty()
+        if (activeTurnId == cur.turnId) {
+            activeTurnId = ""
+            currentTurnUserText = ""
+        }
+        if (hadPartial && !cur.finalized) {
+            eventSink?.onTranscriptDelta(cur.turnId, "user", "", "", true)
+        }
+    }
+
+    private fun attachActiveConversationPartialListener() {
+        deviceSttEngine.onPartialResult = { turnEpoch, partialText ->
+            if (coordinatorMode.get() == MODE_ACTIVE_CONVERSATION &&
+                turnEpoch == activeTurnEpoch.get()
+            ) {
+                val utt = activeUserUtteranceRef.get()
+                val clean = partialText.trim()
+                if (utt != null &&
+                    utt.turnEpoch == turnEpoch &&
+                    !utt.finalized &&
+                    clean.isNotEmpty()
+                ) {
+                    val prev = utt.latestText
+                    if (clean != prev) {
+                        val delta = if (clean.startsWith(prev)) clean.substring(prev.length) else clean
+                        utt.latestText = clean
+                        activeTurnId = utt.turnId
+                        currentTurnUserText = clean
+                        eventSink?.onTranscriptDelta(utt.turnId, "user", delta, clean, false)
+                    }
+                }
+            }
+        }
+    }
 
     private fun attachPartialWakeListenerLocked(enabled: Boolean) {
         if (!enabled) {
@@ -1639,7 +1711,9 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             currentTurnUserText = ""
             currentTurnFullSanitized = ""
             currentTurnSources = ""
+            activeUserUtteranceRef.set(null)
             coordinatorMode.set(MODE_ACTIVE_CONVERSATION)
+            attachActiveConversationPartialListener()
             startTtsWorkerLoop()
 
             emitAssistantStateChanged()
@@ -1691,9 +1765,13 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         if (turnEpoch != activeTurnEpoch.get() || coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) return
 
         val recognized = deviceSttEngine.finishUtteranceAndAwaitText(turnEpoch)
-        if (turnEpoch != activeTurnEpoch.get() || coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) return
+        if (turnEpoch != activeTurnEpoch.get() || coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) {
+            clearAbortedUserUtteranceIfNeeded(turnEpoch)
+            return
+        }
 
         if (recognized.isBlank()) {
+            clearAbortedUserUtteranceIfNeeded(turnEpoch)
             LiveAudioNativeBridge.nativeSetState(STATE_LISTENING)
             activeTurnEpoch.set(LiveAudioNativeBridge.nativeGetTurnEpoch())
             resetAutoSleepTimerIfNeeded()
@@ -1702,6 +1780,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
         val assistantCfg = LiveAssistantConfigStore.loadConfig(appContext)
         if (assistantCfg.enabled && WakePhraseMatcher.isSleepCommand(recognized)) {
+            activeUserUtteranceRef.set(null)
             sessionControlMutex.withLock {
                 if (coordinatorMode.get() == MODE_ACTIVE_CONVERSATION) {
                     cleanupToStoppedOrStandbyLocked(returnToStandbyIfEnabled = true)
@@ -1710,10 +1789,21 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             return
         }
 
-        dispatchRecognizedTextTurn(recognized, turnEpoch)
+        val utt = activeUserUtteranceRef.getAndSet(null)
+        val resolvedTurnId = if (utt != null && utt.turnEpoch == turnEpoch) {
+            utt.finalized = true
+            utt.turnId
+        } else {
+            UUID.randomUUID().toString()
+        }
+        dispatchRecognizedTextTurn(recognized, turnEpoch, resolvedTurnId)
     }
 
-    private suspend fun dispatchRecognizedTextTurn(userText: String, turnEpoch: Int) {
+    private suspend fun dispatchRecognizedTextTurn(
+        userText: String,
+        turnEpoch: Int,
+        forcedTurnId: String? = null
+    ) {
         try {
             pendingRecoveryGate?.await()
         } catch (_: Throwable) {}
@@ -1758,10 +1848,10 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             pendingDeltaBuf.setLength(0)
         }
 
-        val turnId = UUID.randomUUID().toString()
+        val turnId = forcedTurnId ?: UUID.randomUUID().toString()
         activeTurnId = turnId
         currentTurnUserText = userText
-        eventSink?.onTranscriptDelta(turnId, "user", userText, userText, true)
+        eventSink?.onTranscriptDelta(turnId, "user", "", userText, true)
 
         val listener = object : LLMEngineRuntime.LiveGenerationListener {
             override fun onSources(sourcesJson: String) {
@@ -1961,6 +2051,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
     private fun performInterrupt(reason: String, terminateAfter: Boolean = false) {
         if (coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) return
+        activeUserUtteranceRef.set(null)
         val committedOffset = performInterruptLocked(reason)
 
         val prevGate = pendingRecoveryGate
@@ -2161,6 +2252,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         cancelAutoSleepTimer()
         val prevMode = coordinatorMode.get()
         activeTurnEpoch.incrementAndGet()
+        activeUserUtteranceRef.set(null)
         activeTurnId = ""
         currentTurnUserText = ""
         currentTurnFullSanitized = ""

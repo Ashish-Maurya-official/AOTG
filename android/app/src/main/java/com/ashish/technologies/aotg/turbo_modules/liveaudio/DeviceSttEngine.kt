@@ -35,6 +35,19 @@ internal class DeviceSttEngine(context: Context) {
     companion object {
         private const val TAG = "DeviceSttEngine"
         private const val RESULT_TIMEOUT_MS = 6000L
+        private const val EXTRA_UNSTABLE_TEXT = "android.speech.extra.UNSTABLE_TEXT"
+
+        internal fun combinePartialTranscript(stable: String?, unstable: String?): String {
+            val s = stable?.trim().orEmpty()
+            val u = unstable?.trim().orEmpty()
+            return when {
+                s.isEmpty() -> u
+                u.isEmpty() -> s
+                s.endsWith(u, ignoreCase = true) -> s
+                u.length > s.length && u.startsWith(s, ignoreCase = true) -> "$s${u.substring(s.length)}"
+                else -> "$s $u"
+            }
+        }
     }
 
     private class UtteranceSession(
@@ -221,19 +234,28 @@ internal class DeviceSttEngine(context: Context) {
             override fun onResults(results: Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 val text = matches?.firstOrNull()?.trim().orEmpty()
+                val resolved = if (text.isNotEmpty()) text else session.latestPartialText.trim()
+                if (text.isNotEmpty() && !session.closed && text != session.latestPartialText) {
+                    session.latestPartialText = text
+                    onPartialResult?.invoke(session.turnEpoch, text)
+                }
                 if (!session.future.isDone) {
-                    session.future.complete(
-                        if (text.isNotEmpty()) text else session.latestPartialText.trim()
-                    )
+                    session.future.complete(resolved)
                 }
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val text = matches?.firstOrNull()?.trim().orEmpty()
-                if (text.isNotEmpty() && !session.closed) {
-                    session.latestPartialText = text
-                    onPartialResult?.invoke(session.turnEpoch, text)
+                if (session.closed) return
+                val stable = partialResults
+                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull()
+                val unstable = partialResults
+                    ?.getStringArrayList(EXTRA_UNSTABLE_TEXT)
+                    ?.firstOrNull()
+                val combined = combinePartialTranscript(stable, unstable)
+                if (combined.isNotEmpty()) {
+                    session.latestPartialText = combined
+                    onPartialResult?.invoke(session.turnEpoch, combined)
                 }
             }
 

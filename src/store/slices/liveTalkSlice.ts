@@ -321,6 +321,7 @@ export interface LiveTalkSliceState {
   vadSpeechActive: boolean;
   activeTurnId: string | null;
   userTranscript: string;
+  userTranscriptIsFinal: boolean;
   assistantTranscript: string;
   turns: LiveCaptionTurn[];
   error: string | null;
@@ -385,6 +386,7 @@ const initialState: LiveTalkSliceState = {
   vadSpeechActive: false,
   activeTurnId: null,
   userTranscript: '',
+  userTranscriptIsFinal: false,
   assistantTranscript: '',
   turns: [],
   error: null,
@@ -439,6 +441,7 @@ const liveTalkSlice = createSlice({
       state.vadSpeechActive = false;
       state.activeTurnId = null;
       state.userTranscript = '';
+      state.userTranscriptIsFinal = false;
       state.assistantTranscript = '';
       state.error = null;
     },
@@ -515,16 +518,29 @@ const liveTalkSlice = createSlice({
         isFinal: boolean;
       }>
     ) {
-      const { turnId, role, fullText } = action.payload;
+      const { turnId, role, fullText, isFinal } = action.payload;
       if (state.activeTurnId !== turnId && role === 'user') {
+        if (!fullText.trim() && isFinal) {
+          return;
+        }
         state.activeTurnId = turnId;
         state.userTranscript = fullText;
+        state.userTranscriptIsFinal = isFinal;
         state.assistantTranscript = '';
+        return;
+      }
+      if (role === 'user' && !fullText.trim() && isFinal && state.activeTurnId === turnId) {
+        state.userTranscript = '';
+        state.userTranscriptIsFinal = false;
+        if (!state.assistantTranscript) {
+          state.activeTurnId = null;
+        }
         return;
       }
       state.activeTurnId = turnId;
       if (role === 'user') {
         state.userTranscript = fullText;
+        state.userTranscriptIsFinal = isFinal;
       } else {
         state.assistantTranscript = fullText;
       }
@@ -564,9 +580,12 @@ const liveTalkSlice = createSlice({
           state.turns = state.turns.slice(state.turns.length - MAX_DISPLAY_TURNS);
         }
       }
-      state.activeTurnId = null;
-      state.userTranscript = '';
-      state.assistantTranscript = '';
+      if (!state.activeTurnId || state.activeTurnId === turnId) {
+        state.activeTurnId = null;
+        state.userTranscript = '';
+        state.userTranscriptIsFinal = false;
+        state.assistantTranscript = '';
+      }
     },
     seedModalTurns(state, action: PayloadAction<LiveCaptionTurn[]>) {
       state.turns = action.payload.slice(-MAX_DISPLAY_TURNS);
@@ -771,6 +790,7 @@ const liveTalkSlice = createSlice({
         state.vadSpeechActive = false;
         state.activeTurnId = null;
         state.userTranscript = '';
+        state.userTranscriptIsFinal = false;
         state.assistantTranscript = '';
         state.isMinimized = false;
       }
@@ -839,6 +859,9 @@ const liveTalkSlice = createSlice({
         state.sessionState = s.state;
         state.activeTurnId = s.activeTurnId || null;
         state.userTranscript = s.activeTurnUserText || '';
+        state.userTranscriptIsFinal = Boolean(
+          s.activeTurnAssistantText || s.state === 'THINKING' || s.state === 'SPEAKING',
+        );
         state.assistantTranscript = s.activeTurnAssistantText || '';
         if (!state.isVisible) {
           state.isMinimized = true;
@@ -874,6 +897,7 @@ const liveTalkSlice = createSlice({
         state.isMinimized = false;
         state.activeTurnId = null;
         state.userTranscript = '';
+        state.userTranscriptIsFinal = false;
         state.assistantTranscript = '';
       }
     },
