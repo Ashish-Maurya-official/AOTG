@@ -26,6 +26,7 @@ class MainApplication : Application(), ReactApplication {
           add(DocumentProcessorPackage())
           add(com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsPackage())
           add(com.ashish.technologies.aotg.turbo_modules.camerapicker.CameraPickerPackage())
+          add(com.ashish.technologies.aotg.turbo_modules.memory.ChatMemoryStoragePackage())
           add(MemoryPackage())
         },
     )
