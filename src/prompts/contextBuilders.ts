@@ -72,10 +72,10 @@ export function buildToolsSummary(
   if (mode === 'router') {
     return [
       'Tools:',
-      '- search(q,s): web search for current facts, news, prices, weather, events, letest data, or unknown entities or for things you dont know',
-      '- read(url): scrape and answer from a specific https URL',
+      '- search(q,s): web search for current facts, news, prices, weather, or recent events',
+      '- read(url): read a specific https URL',
       '- recall(q): search saved offline pages',
-      '- direct: general knowledge, coding, math, rewriting, chat, or follow-ups already in context, use only if you are sure you know the answer',
+      '- direct: general knowledge, coding, math, writing, chat, or context follow-ups',
     ].join('\n');
   }
   return toolsEnabled ? 'Tools: web_search, web_read, web_recall' : 'Tools: off';

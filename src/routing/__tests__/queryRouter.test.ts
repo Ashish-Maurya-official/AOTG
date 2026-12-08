@@ -24,6 +24,7 @@ jest.mock('../../plugins/web', () => ({
 import {
   extractHttpsUrl,
   lexicalRouteFallback,
+  needsLiveWebSearch,
   parseRouterJsonResponse,
   routeUserTurn,
   routeWithSameLLM,
@@ -104,6 +105,9 @@ describe('queryRouter', () => {
     expect(lexicalRouteFallback('find it in my saved pages').route).toBe('recall');
     expect(lexicalRouteFallback('latest ipl score today').route).toBe('search');
     expect(lexicalRouteFallback('explain binary search').route).toBe('direct');
+    expect(needsLiveWebSearch('latest ipl score today')).toBe(true);
+    expect(needsLiveWebSearch('explain binary search')).toBe(false);
+    expect(needsLiveWebSearch('write a haiku about rain')).toBe(false);
 
     mockRouteTurn.mockResolvedValueOnce('not valid json at all');
     const badJsonDecision = await routeWithSameLLM({

@@ -92,7 +92,7 @@ import {
     type PromptPrefs,
 } from '../../prompts/contextBuilders';
 import { buildSystemPrompt } from '../../prompts/promptRegistry';
-import { routeUserTurn } from '../../routing/queryRouter';
+import { needsLiveWebSearch, routeUserTurn } from '../../routing/queryRouter';
 import documentService from '../../services/documentService';
 import {
     loadExternalModelPaths,
@@ -1084,7 +1084,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 const now = new Date();
                 const sys = buildSystemPrompt('chat_direct', {
                     timestamp: formatCurrentTimestamp(now),
-                    toolsEnabled: canUseTools,
+                    toolsEnabled: false,
                     prefs: { responseTone: inferencePrefs.responseTone },
                 });
                 const ok = await LLMService.rehydrateConversation(found.messages || [], sys, {
@@ -1566,7 +1566,6 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
         try {
             if (canUseTools && !isImageAttachment && !isAudioAttachment && !isDocumentAttachment) {
-                conversationMetaRef.current = null;
                 setChatToolActivity({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
@@ -1598,17 +1597,19 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 conversationMetaRef.current = null;
             }
 
+            let runDirect = decision.route === 'direct';
             if (decision.route === 'clarify') {
-                await appendAssistantMessage(
-                    decision.clarifyPrompt || 'Could you share a more specific name, place, or detail?'
-                );
-                return;
+                if (decision.clarifyPrompt && needsLiveWebSearch(query)) {
+                    await appendAssistantMessage(decision.clarifyPrompt);
+                    return;
+                }
+                runDirect = true;
             }
 
             let response = '';
             let localToolActivity: ToolActivity | null = null;
 
-            if (decision.route === 'search' || decision.route === 'read' || decision.route === 'recall') {
+            if (!runDirect && (decision.route === 'search' || decision.route === 'read' || decision.route === 'recall')) {
                 conversationMetaRef.current = null;
                 const toolName =
                     decision.route === 'search'
@@ -1696,14 +1697,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 if (turnController.signal.aborted || isSuperseded()) return;
 
                 if (toolResult.status === 'unavailable' || toolResult.status === 'no_evidence') {
-                    setChatToolActivity(localToolActivity);
-                    const gapCopy = toolResult.userMessage
-                        ? `${toolResult.userMessage}. ${toolResult.content}`
-                        : toolResult.content;
-                    await appendAssistantMessage(gapCopy, undefined, localToolActivity);
-                    return;
+                    if (decision.route === 'search' && !needsLiveWebSearch(query)) {
+                        localToolActivity = null;
+                        turnToolActivityRef.current = null;
+                        runDirect = true;
+                    } else {
+                        setChatToolActivity(localToolActivity);
+                        const gapCopy = toolResult.userMessage
+                            ? `${toolResult.userMessage}. ${toolResult.content}`
+                            : toolResult.content;
+                        await appendAssistantMessage(gapCopy, undefined, localToolActivity);
+                        return;
+                    }
                 }
 
+                if (!runDirect && localToolActivity) {
                 const srcCount = localToolActivity.sources.length;
                 setChatToolActivity({
                     ...localToolActivity,
@@ -1763,6 +1771,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
 
                 response = await generate(groundedPrompt, trackToken);
+                }
             } else if ((decision.route === 'vision' || decision.route === 'audio') && attachment) {
                 conversationMetaRef.current = null;
                 setChatToolActivity({
@@ -1936,6 +1945,10 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     setIsProcessingDocument(false);
                 }
             } else {
+                runDirect = true;
+            }
+
+            if (runDirect) {
                 setChatToolActivity({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
@@ -1962,18 +1975,21 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
                 const directSystem = buildSystemPrompt('chat_direct', {
                     timestamp,
-                    toolsEnabled: canUseTools,
+                    toolsEnabled: false,
                     prefs: promptPrefs,
                 });
 
                 if (isStale) {
-                    await LLMService.rehydrateConversation(priorMessages, directSystem, {
+                    const configured = await LLMService.rehydrateConversation(priorMessages, directSystem, {
                         enableThinking: useThinking,
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                         excludeMessageId: userMessage.id,
                     });
                     if (turnController.signal.aborted || isSuperseded()) return;
+                    if (!configured) {
+                        throw new Error('Could not prepare the on-device conversation.');
+                    }
                     conversationMetaRef.current = {
                         route: 'direct',
                         timestampMs: now.getTime(),
@@ -1989,23 +2005,25 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 const wasReset = await LLMService.ensureContextBudget(estimateTokens(query));
                 if (turnController.signal.aborted || isSuperseded()) return;
                 if (wasReset) {
-                    await LLMService.rehydrateConversation(priorMessages, directSystem, {
+                    const rehydrated = await LLMService.rehydrateConversation(priorMessages, directSystem, {
                         enableThinking: useThinking,
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                         excludeMessageId: userMessage.id,
                     });
                     if (turnController.signal.aborted || isSuperseded()) return;
-                    conversationMetaRef.current = {
-                        route: 'direct',
-                        timestampMs: now.getTime(),
-                        calendarDate,
-                        toolsEnabled: canUseTools,
-                        useThinking,
-                        temperature: inferencePrefs.temperature,
-                        responseTone: inferencePrefs.responseTone,
-                        sessionId,
-                    };
+                    if (rehydrated) {
+                        conversationMetaRef.current = {
+                            route: 'direct',
+                            timestampMs: now.getTime(),
+                            calendarDate,
+                            toolsEnabled: canUseTools,
+                            useThinking,
+                            temperature: inferencePrefs.temperature,
+                            responseTone: inferencePrefs.responseTone,
+                            sessionId,
+                        };
+                    }
                     await appendAssistantMessage(
                         '_Context window was full — earlier messages are no longer visible to the model._',
                         `${assistantMsgId}-ctx`
@@ -2013,6 +2031,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 }
 
                 response = await generate(query, trackToken);
+                if (!response.trim() && !turnController.signal.aborted && !isSuperseded()) {
+                    throw new Error('Could not generate a response on device. Please try again.');
+                }
             }
 
             if (isSuperseded()) return;

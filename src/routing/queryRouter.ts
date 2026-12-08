@@ -46,6 +46,10 @@ const RECALL_MARKER_RE = /\b(?:saved|offline|bookmark(?:ed)?|my sources|saved pa
 const LIVE_FACT_MARKER_RE =
   /\b(?:202[5-9]|203\d|today|latest|current|currently|recent|yesterday|this week|this month|this year|weather|forecast|temperature|news|headlines|price|stock|score|match|winner|president|prime minister|ceo|version|release date|when did|who is|what happened)\b|आज|ताजा|मौसम|समाचार|कीमत|कौन है/iu;
 
+export function needsLiveWebSearch(query: string): boolean {
+  return LIVE_FACT_MARKER_RE.test(query.trim());
+}
+
 export function extractHttpsUrl(text: string): string | null {
   const match = text.match(URL_RE);
   if (!match) return null;

@@ -1115,7 +1115,11 @@ internal object LLMEngineRuntime {
         currentSession = session
 
         val job = coroutineScope.launch(actorDispatcher, start = CoroutineStart.LAZY) {
-            var ephemeralConv: Conversation? = null
+            var resolvedOutput: String? = null
+            var rejectCode: String? = null
+            var rejectMessage: String? = null
+            var rejectCause: Throwable? = null
+
             try {
                 lifecycleMutex.withLock {
                     requireModelOwner(ownerId)
@@ -1124,16 +1128,14 @@ internal object LLMEngineRuntime {
                     }
                     val eng = engine
                     if (eng == null || !eng.isInitialized() || !isLoaded) {
-                        if (settled.compareAndSet(false, true)) {
-                            promise.reject("ERR_NOT_LOADED", "No model is loaded.")
-                        }
+                        rejectCode = "ERR_NOT_LOADED"
+                        rejectMessage = "No model is loaded."
                         return@withLock
                     }
                     if (session.stop.get()) {
                         session.pendingStart.set(false)
-                        if (settled.compareAndSet(false, true)) {
-                            promise.reject("ERR_CANCELLED", "Request cancelled")
-                        }
+                        rejectCode = "ERR_CANCELLED"
+                        rejectMessage = "Request cancelled"
                         return@withLock
                     }
 
@@ -1151,58 +1153,82 @@ internal object LLMEngineRuntime {
                         defaultTools = false
                     ).copy(enableTools = false)
 
-                    closeConversationSafely()
-                    ephemeralConv = createConfiguredConversation(eng, spec, catalog = null)
-                    conversation = ephemeralConv
-                    session.pendingStart.set(false)
-
                     val responseBuf = StringBuilder()
-                    val activeConv = ephemeralConv!!
-                    activeConv.sendMessageAsync(Message.user(Contents.of(Content.Text(prompt)))).collect { part ->
-                        if (session.stop.get()) return@collect
-                        val chunk = part.toString()
-                        if (chunk.isNotEmpty()) {
-                            responseBuf.append(chunk)
-                            if (responseBuf.length >= 1500) {
-                                cancelProcessSafely(activeConv)
+                    var truncatedByLength = false
+
+                    try {
+                        closeConversationSafely()
+                        val ephemeralConv = createConfiguredConversation(eng, spec, catalog = null)
+                        conversation = ephemeralConv
+                        session.pendingStart.set(false)
+
+                        try {
+                            ephemeralConv.sendMessageAsync(Message.user(Contents.of(Content.Text(prompt)))).collect { part ->
+                                if (session.stop.get()) return@collect
+                                val chunk = part.toString()
+                                if (chunk.isNotEmpty()) {
+                                    responseBuf.append(chunk)
+                                    if (responseBuf.length >= 1500) {
+                                        truncatedByLength = true
+                                        cancelProcessSafely(ephemeralConv)
+                                    }
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            if (session.stop.get() || !truncatedByLength) {
+                                throw e
+                            }
+                        }
+
+                        if (session.stop.get()) {
+                            rejectCode = "ERR_CANCELLED"
+                            rejectMessage = "Request cancelled"
+                        } else {
+                            resolvedOutput = responseBuf.toString()
+                        }
+                    } finally {
+                        session.pendingStart.set(false)
+                        withContext(NonCancellable) {
+                            closeConversationSafely()
+                            if (isLoaded && eng.isInitialized()) {
+                                runCatching {
+                                    conversation = createConfiguredConversation(eng, null, catalog = null)
+                                    activeLiveConversationSpec = null
+                                    isLiveSpecActive = false
+                                    conversationNeedsReset = false
+                                }
+                            }
+                            if (currentSession === session) {
+                                currentSession = null
                             }
                         }
                     }
-
-                    if (session.stop.get()) {
-                        if (settled.compareAndSet(false, true)) {
-                            promise.reject("ERR_CANCELLED", "Request cancelled")
-                        }
-                    } else if (settled.compareAndSet(false, true)) {
-                        promise.resolve(responseBuf.toString())
-                    }
                 }
             } catch (e: CancellationException) {
-                if (settled.compareAndSet(false, true)) {
-                    promise.reject("ERR_CANCELLED", "Request cancelled")
-                }
+                rejectCode = "ERR_CANCELLED"
+                rejectMessage = "Request cancelled"
             } catch (t: Throwable) {
                 Log.e(TAG, "runStatelessTurn failed: ${t.message}", t)
-                if (settled.compareAndSet(false, true)) {
-                    promise.reject("ERR_STATELESS_TURN", t.message ?: "Stateless turn failed", t)
-                }
+                rejectCode = "ERR_STATELESS_TURN"
+                rejectMessage = t.message ?: "Stateless turn failed"
+                rejectCause = t
             } finally {
                 session.pendingStart.set(false)
-                withContext(NonCancellable) {
-                    closeConversationSafely()
-                    ephemeralConv = null
-                    val eng = engine
-                    if (isLoaded && eng != null && eng.isInitialized()) {
-                        runCatching {
-                            conversation = createConfiguredConversation(eng, null, catalog = null)
-                            activeLiveConversationSpec = null
-                            isLiveSpecActive = false
-                            conversationNeedsReset = false
-                        }
-                    }
-                    if (currentSession === session) {
-                        currentSession = null
-                    }
+                if (currentSession === session) {
+                    currentSession = null
+                }
+            }
+
+            if (settled.compareAndSet(false, true)) {
+                val out = resolvedOutput
+                if (out != null) {
+                    promise.resolve(out)
+                } else {
+                    promise.reject(
+                        rejectCode ?: "ERR_STATELESS_TURN",
+                        rejectMessage ?: "Stateless turn failed",
+                        rejectCause
+                    )
                 }
             }
         }
