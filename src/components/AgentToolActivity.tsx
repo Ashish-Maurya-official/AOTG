@@ -1,5 +1,16 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Dimensions, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Dimensions, LayoutChangeEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, View } from 'react-native';
+import LinearGradient from 'react-native-linear-gradient';
+import Reanimated, {
+  Easing,
+  cancelAnimation,
+  interpolate,
+  useAnimatedStyle,
+  useSharedValue,
+  withRepeat,
+  withSequence,
+  withTiming,
+} from 'react-native-reanimated';
 import { extractSourceHost, groupSourcesByDomain } from '../agentCore/sourceFooter';
 import { subscribeToolActivity } from '../agentCore/toolRuntime';
 import type { TaskStageKind, ToolActivity } from '../agentCore/types';
@@ -10,6 +21,137 @@ import { AlertCircleIcon, TaskStageIcon } from './TaskIcons';
 import WebsiteFavicon from './WebsiteFavicon';
 
 const isTablet = Dimensions.get('window').width >= 768;
+const SHIMMER_BEAM_WIDTH = 96;
+const SHIMMER_WING_WIDTH = 900;
+const SHIMMER_SWEEP_MS = 1600;
+const SHIMMER_PAUSE_MS = 200;
+const SHIMMER_START = { x: 0, y: 0.5 };
+const SHIMMER_END = { x: 1, y: 0.5 };
+
+function withRgbaAlpha(color: string, alpha: number): string {
+  const hex = color.trim();
+  if (hex.startsWith('#')) {
+    const raw = hex.slice(1);
+    const full =
+      raw.length === 3
+        ? raw
+            .split('')
+            .map(ch => ch + ch)
+            .join('')
+        : raw;
+    if (full.length === 6) {
+      const r = parseInt(full.slice(0, 2), 16);
+      const g = parseInt(full.slice(2, 4), 16);
+      const b = parseInt(full.slice(4, 6), 16);
+      if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+        return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+      }
+    }
+  }
+  const rgbMatch = hex.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (rgbMatch) {
+    return `rgba(${rgbMatch[1]}, ${rgbMatch[2]}, ${rgbMatch[3]}, ${alpha})`;
+  }
+  return `rgba(128, 128, 128, ${alpha})`;
+}
+
+interface ShimmerStepTextProps {
+  text: string;
+  textStyle: StyleProp<TextStyle>;
+  surfaceColor: string;
+  isDark: boolean;
+}
+
+const ShimmerStepText = memo(({ text, textStyle, surfaceColor, isDark }: ShimmerStepTextProps) => {
+  const widthSV = useSharedValue(0);
+  const phaseSV = useSharedValue(0);
+
+  useEffect(() => {
+    const easing = typeof Easing?.inOut === 'function' ? Easing.inOut(Easing.ease) : undefined;
+    cancelAnimation(phaseSV);
+    phaseSV.value = 0;
+    phaseSV.value = withRepeat(
+      withSequence(
+        withTiming(1, {
+          duration: SHIMMER_SWEEP_MS,
+          ...(easing ? { easing } : {}),
+        }),
+        withTiming(1, { duration: SHIMMER_PAUSE_MS })
+      ),
+      -1,
+      false
+    );
+    return () => {
+      cancelAnimation(phaseSV);
+    };
+  }, [phaseSV]);
+
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const w = event.nativeEvent.layout.width;
+      if (w > 0) {
+        widthSV.value = w;
+      }
+    },
+    [widthSV]
+  );
+
+  const veilAnimStyle = useAnimatedStyle(() => {
+    const travelW = widthSV.value > 0 ? widthSV.value : 180;
+    return {
+      transform: [
+        {
+          translateX: interpolate(
+            phaseSV.value,
+            [0, 1],
+            [-SHIMMER_WING_WIDTH - SHIMMER_BEAM_WIDTH, -SHIMMER_WING_WIDTH + travelW]
+          ),
+        },
+      ],
+    };
+  }, [phaseSV, widthSV]);
+
+  const { mergedTextStyle, wingStyle, veilColors } = useMemo(() => {
+    const dimAlpha = isDark ? 0.52 : 0.56;
+    const midAlpha = isDark ? 0.18 : 0.22;
+    const peakAlpha = isDark ? 0.02 : 0.04;
+    const dimColor = withRgbaAlpha(surfaceColor, dimAlpha);
+    return {
+      mergedTextStyle: [textStyle, { color: isDark ? '#F3F4F6' : '#1F2937' }],
+      wingStyle: [styles.shimmerWing, { backgroundColor: dimColor }],
+      veilColors: [
+        dimColor,
+        withRgbaAlpha(surfaceColor, midAlpha),
+        withRgbaAlpha(surfaceColor, peakAlpha),
+        withRgbaAlpha(surfaceColor, midAlpha),
+        dimColor,
+      ],
+    };
+  }, [isDark, surfaceColor, textStyle]);
+
+  return (
+    <View onLayout={handleLayout} style={styles.shimmerClip}>
+      <Text style={mergedTextStyle} numberOfLines={1}>
+        {text}
+      </Text>
+      <Reanimated.View
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        style={[styles.shimmerTrack, veilAnimStyle]}>
+        <View style={wingStyle} />
+        <LinearGradient
+          colors={veilColors}
+          start={SHIMMER_START}
+          end={SHIMMER_END}
+          pointerEvents="none"
+          style={styles.shimmerBeam}
+        />
+        <View style={wingStyle} />
+      </Reanimated.View>
+    </View>
+  );
+});
 
 const ACTIVITY_LABELS: Record<ToolActivity['state'], string> = {
   idle: '',
@@ -145,9 +287,18 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
         ) : (
           <AlertCircleIcon color={textColor} size={16} />
         )}
-        <Text style={[styles.chatSingleText, { color: textColor }]} numberOfLines={1}>
-          {singleStepLabel}
-        </Text>
+        {isRunning ? (
+          <ShimmerStepText
+            text={singleStepLabel}
+            textStyle={styles.chatSingleText}
+            surfaceColor={colors.background}
+            isDark={themeMode === 'dark'}
+          />
+        ) : (
+          <Text style={[styles.chatSingleText, { color: textColor }]} numberOfLines={1}>
+            {singleStepLabel}
+          </Text>
+        )}
       </View>
     );
   }
@@ -163,9 +314,18 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
             size={16}
           />
         )}
-        <Text style={[styles.liveStepText, { color: colors.text }]} numberOfLines={1}>
-          {singleStepLabel}
-        </Text>
+        {isRunning ? (
+          <ShimmerStepText
+            text={singleStepLabel}
+            textStyle={styles.liveStepText}
+            surfaceColor={colors.card}
+            isDark={themeMode === 'dark'}
+          />
+        ) : (
+          <Text style={[styles.liveStepText, { color: isErrorLike ? colors.error : colors.text }]} numberOfLines={1}>
+            {singleStepLabel}
+          </Text>
+        )}
       </View>
 
       {previewGroups.length > 0 ? (
@@ -213,8 +373,30 @@ const styles = StyleSheet.create({
   },
   chatSingleText: {
     fontSize: 15,
-    fontWeight: '500',
+    fontWeight: '400',
     flexShrink: 1,
+  },
+  shimmerClip: {
+    position: 'relative',
+    alignSelf: 'flex-start',
+    overflow: 'hidden',
+    flexShrink: 1,
+  },
+  shimmerTrack: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: SHIMMER_WING_WIDTH * 2 + SHIMMER_BEAM_WIDTH,
+    flexDirection: 'row',
+  },
+  shimmerWing: {
+    width: SHIMMER_WING_WIDTH,
+    height: '100%',
+  },
+  shimmerBeam: {
+    width: SHIMMER_BEAM_WIDTH,
+    height: '100%',
   },
   container: {
     borderWidth: 1,
@@ -239,7 +421,7 @@ const styles = StyleSheet.create({
   },
   liveStepText: {
     fontSize: 13,
-    fontWeight: '600',
+    fontWeight: '400',
     flexShrink: 1,
   },
   liveSourcesRow: {

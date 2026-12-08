@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Image, Text } from 'react-native';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import MessageRenderer from '../MessageBlocks/MessageRenderer';
 import ChatAttachmentCard from '../ChatAttachmentCard';
 
@@ -26,12 +26,12 @@ jest.mock('react-native-svg', () => {
 
 jest.mock('react-native-reanimated', () => {
     const ReactLib = require('react');
-    const { View } = require('react-native');
+    const { View: MockView } = require('react-native');
     return {
         __esModule: true,
         default: {
             View: (props: Record<string, unknown>) =>
-                ReactLib.createElement(View, props, props.children),
+                ReactLib.createElement(MockView, props, props.children),
         },
         Easing: {
             bezier: () => () => 0,
@@ -44,21 +44,50 @@ jest.mock('react-native-reanimated', () => {
     };
 });
 
-jest.mock('../../theme/ThemeProvider', () => ({
-    useTheme: () => ({
-        mode: 'dark',
-        colors: {
-            primary: '#10A37F',
-            background: '#16171B',
-            card: '#22242B',
-            text: '#FFFFFF',
-            secondaryText: '#9A9CA5',
-            border: '#2C2E36',
-            error: '#FF453A',
-            success: '#30D158',
-        },
-    }),
+const mockUseTheme = jest.fn(() => ({
+    mode: 'dark',
+    colors: {
+        primary: '#10A37F',
+        background: '#16171B',
+        card: '#22242B',
+        text: '#FFFFFF',
+        secondaryText: '#9A9CA5',
+        border: '#2C2E36',
+        error: '#FF453A',
+        success: '#30D158',
+    },
 }));
+jest.mock('../../theme/ThemeProvider', () => ({
+    useTheme: () => mockUseTheme(),
+}));
+
+const DARK_THEME = {
+    mode: 'dark',
+    colors: {
+        primary: '#10A37F',
+        background: '#16171B',
+        card: '#22242B',
+        text: '#FFFFFF',
+        secondaryText: '#9A9CA5',
+        border: '#2C2E36',
+        error: '#FF453A',
+        success: '#30D158',
+    },
+};
+
+const LIGHT_THEME = {
+    mode: 'light',
+    colors: {
+        primary: '#10A37F',
+        background: '#F8F9FA',
+        card: '#E9EBEF',
+        text: '#111827',
+        secondaryText: '#6B7280',
+        border: '#E2E4E9',
+        error: '#FF3B30',
+        success: '#34C759',
+    },
+};
 
 function collectAllText(node: TestRenderer.ReactTestRenderer): string {
     return node.root
@@ -72,6 +101,10 @@ function collectAllText(node: TestRenderer.ReactTestRenderer): string {
 }
 
 describe('MessageRenderer & ChatAttachmentCard', () => {
+    beforeEach(() => {
+        mockUseTheme.mockReturnValue(DARK_THEME);
+    });
+
     test('renders all rich output formats including math, callouts, diff, csv, mermaid, checklist, and details', () => {
         const markdown = [
             '<think>Internal reasoning</think>',
@@ -225,5 +258,62 @@ describe('MessageRenderer & ChatAttachmentCard', () => {
             videoTree.unmount();
         });
         getSizeSpy.mockRestore();
+    });
+
+    test('renders code, json, terminal, and diff blocks with light theme colors instead of dark black surfaces in light mode', () => {
+        mockUseTheme.mockReturnValue(LIGHT_THEME);
+        const markdown = [
+            '```ts',
+            'const modeName = "light";',
+            '```',
+            '',
+            '```json',
+            '{"enabled": true}',
+            '```',
+            '',
+            '```bash',
+            'npm test',
+            '```',
+            '',
+            '```diff',
+            '-const oldVal = 1;',
+            '+const newVal = 2;',
+            '```',
+        ].join('\n');
+
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+            renderer = TestRenderer.create(<MessageRenderer content={markdown} />);
+        });
+
+        const views = renderer.root.findAllByType(View);
+        const flatStyles = views.map((v) => StyleSheet.flatten(v.props.style) || {});
+        expect(flatStyles.some((s) => s.backgroundColor === '#14161D')).toBe(false);
+        expect(flatStyles.filter((s) => s.backgroundColor === '#FFFFFF').length).toBeGreaterThanOrEqual(4);
+        expect(flatStyles.filter((s) => s.backgroundColor === 'rgba(17, 24, 39, 0.04)').length).toBeGreaterThanOrEqual(4);
+
+        const codeTextNode = renderer.root.find(
+            (n) => n.type === Text && n.props.children === 'const modeName = "light";',
+        );
+        expect(StyleSheet.flatten(codeTextNode.props.style).color).toBe('#111827');
+
+        const terminalTextNode = renderer.root.find(
+            (n) => n.type === Text && n.props.children === '$ npm test',
+        );
+        expect(StyleSheet.flatten(terminalTextNode.props.style).color).toBe('#065F46');
+
+        const addedDiffNode = renderer.root.find(
+            (n) => n.type === Text && n.props.children === '+const newVal = 2;',
+        );
+        expect(StyleSheet.flatten(addedDiffNode.props.style).color).toBe('#166534');
+
+        const jsonKeyNode = renderer.root.find(
+            (n) => n.type === Text && n.props.children === '"enabled"',
+        );
+        expect(StyleSheet.flatten(jsonKeyNode.props.style).color).toBe('#0451A5');
+
+        act(() => {
+            renderer.unmount();
+        });
     });
 });

@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
 
@@ -9,6 +10,8 @@ interface TerminalBlockProps {
 }
 
 const TerminalBlock: React.FC<TerminalBlockProps> = memo(({ content, language }) => {
+    const { mode } = useTheme();
+    const isDark = mode === 'dark';
     const { copied, copy } = useCopiedState();
 
     const handleCopy = useCallback(() => {
@@ -24,11 +27,28 @@ const TerminalBlock: React.FC<TerminalBlockProps> = memo(({ content, language })
         return `$ ${content}`;
     }, [content]);
 
+    const { containerStyle, codeTextStyle } = useMemo(
+        () => ({
+            containerStyle: [
+                styles.container,
+                {
+                    backgroundColor: isDark ? '#14161D' : '#FFFFFF',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
+                },
+            ],
+            codeTextStyle: [
+                styles.codeText,
+                { color: isDark ? '#D1FAE5' : '#065F46' },
+            ],
+        }),
+        [isDark],
+    );
+
     return (
-        <View style={styles.container}>
+        <View style={containerStyle}>
             <BlockHeader
                 label={label}
-                surface="dark"
+                surface={isDark ? 'dark' : 'light'}
                 showTrafficLights
                 copied={copied}
                 onCopy={handleCopy}
@@ -38,7 +58,7 @@ const TerminalBlock: React.FC<TerminalBlockProps> = memo(({ content, language })
                 nestedScrollEnabled
                 showsHorizontalScrollIndicator={true}
                 contentContainerStyle={styles.contentContainer}>
-                <Text selectable style={styles.codeText}>
+                <Text selectable style={codeTextStyle}>
                     {formattedPrompt}
                 </Text>
             </ScrollView>
@@ -51,8 +71,6 @@ const styles = StyleSheet.create({
         marginVertical: 8,
         borderRadius: 20,
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.10)',
-        backgroundColor: '#14161D',
         overflow: 'hidden',
     },
     contentContainer: {
@@ -60,7 +78,6 @@ const styles = StyleSheet.create({
         minWidth: '100%',
     },
     codeText: {
-        color: '#D1FAE5',
         fontSize: 13,
         lineHeight: 20,
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',

@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
 
@@ -59,6 +60,8 @@ const WRAP_TOGGLE_OPTIONS = [
 ];
 
 const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) => {
+    const { colors, mode } = useTheme();
+    const isDark = mode === 'dark';
     const { copied, copy } = useCopiedState();
     const [viewMode, setViewMode] = useState<'scroll' | 'wrap'>('scroll');
 
@@ -77,11 +80,28 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
         return lineCount > 0 ? `${base} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}` : base;
     }, [content, language, title]);
 
+    const { containerStyle, codeTextStyle } = useMemo(
+        () => ({
+            containerStyle: [
+                styles.container,
+                {
+                    backgroundColor: isDark ? '#14161D' : '#FFFFFF',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
+                },
+            ],
+            codeTextStyle: [
+                styles.codeText,
+                { color: isDark ? '#E5E7EB' : colors.text },
+            ],
+        }),
+        [colors.text, isDark],
+    );
+
     return (
-        <View style={styles.container}>
+        <View style={containerStyle}>
             <BlockHeader
                 label={headerLabel}
-                surface="dark"
+                surface={isDark ? 'dark' : 'light'}
                 copied={copied}
                 onCopy={handleCopy}
                 toggleOptions={WRAP_TOGGLE_OPTIONS}
@@ -94,13 +114,13 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
                     nestedScrollEnabled
                     showsHorizontalScrollIndicator={true}
                     contentContainerStyle={styles.scrollContent}>
-                    <Text selectable style={styles.codeText}>
+                    <Text selectable style={codeTextStyle}>
                         {content}
                     </Text>
                 </ScrollView>
             ) : (
                 <View style={styles.wrapContent}>
-                    <Text selectable style={styles.codeText}>
+                    <Text selectable style={codeTextStyle}>
                         {content}
                     </Text>
                 </View>
@@ -114,8 +134,6 @@ const styles = StyleSheet.create({
         marginVertical: 8,
         borderRadius: 20,
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.10)',
-        backgroundColor: '#14161D',
         overflow: 'hidden',
     },
     scrollContent: {
@@ -126,7 +144,6 @@ const styles = StyleSheet.create({
         padding: 14,
     },
     codeText: {
-        color: '#E5E7EB',
         fontSize: 13,
         lineHeight: 20,
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',

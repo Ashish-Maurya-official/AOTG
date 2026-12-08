@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
 
@@ -32,6 +33,8 @@ const classifyDiffLine = (line: string): DiffLineKind => {
 };
 
 const DiffBlock: React.FC<DiffBlockProps> = memo(({ content, language, title }) => {
+    const { colors, mode } = useTheme();
+    const isDark = mode === 'dark';
     const { copied, copy } = useCopiedState();
 
     const handleCopy = useCallback(() => {
@@ -52,11 +55,31 @@ const DiffBlock: React.FC<DiffBlockProps> = memo(({ content, language, title }) 
         return title ? `${base} · ${title}` : base;
     }, [language, title]);
 
+    const palette = useMemo(
+        () => ({
+            containerStyle: [
+                styles.container,
+                {
+                    backgroundColor: isDark ? '#14161D' : '#FFFFFF',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
+                },
+            ],
+            addRow: { backgroundColor: isDark ? 'rgba(48, 209, 88, 0.14)' : 'rgba(22, 163, 74, 0.10)' },
+            removeRow: { backgroundColor: isDark ? 'rgba(255, 69, 58, 0.15)' : 'rgba(220, 38, 38, 0.09)' },
+            hunkRow: { backgroundColor: isDark ? 'rgba(147, 197, 253, 0.08)' : 'rgba(37, 99, 235, 0.07)' },
+            lineColor: { color: isDark ? '#D1D5DB' : colors.text },
+            addText: { color: isDark ? '#86EFAC' : '#166534' },
+            removeText: { color: isDark ? '#FCA5A5' : '#991B1B' },
+            hunkText: { color: isDark ? '#93C5FD' : '#1D4ED8' },
+        }),
+        [colors.text, isDark],
+    );
+
     return (
-        <View style={styles.container}>
+        <View style={palette.containerStyle}>
             <BlockHeader
                 label={headerLabel}
-                surface="dark"
+                surface={isDark ? 'dark' : 'light'}
                 copied={copied}
                 onCopy={handleCopy}
             />
@@ -71,17 +94,18 @@ const DiffBlock: React.FC<DiffBlockProps> = memo(({ content, language, title }) 
                             key={`diff-${idx}`}
                             style={[
                                 styles.lineRow,
-                                line.kind === 'add' ? styles.addRow : null,
-                                line.kind === 'remove' ? styles.removeRow : null,
-                                line.kind === 'hunk' ? styles.hunkRow : null,
+                                line.kind === 'add' ? palette.addRow : null,
+                                line.kind === 'remove' ? palette.removeRow : null,
+                                line.kind === 'hunk' ? palette.hunkRow : null,
                             ]}>
                             <Text
                                 selectable
                                 style={[
                                     styles.lineText,
-                                    line.kind === 'add' ? styles.addText : null,
-                                    line.kind === 'remove' ? styles.removeText : null,
-                                    line.kind === 'hunk' ? styles.hunkText : null,
+                                    palette.lineColor,
+                                    line.kind === 'add' ? palette.addText : null,
+                                    line.kind === 'remove' ? palette.removeText : null,
+                                    line.kind === 'hunk' ? palette.hunkText : null,
                                 ]}>
                                 {line.text}
                             </Text>
@@ -98,8 +122,6 @@ const styles = StyleSheet.create({
         marginVertical: 8,
         borderRadius: 20,
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.10)',
-        backgroundColor: '#14161D',
         overflow: 'hidden',
     },
     scrollContent: {
@@ -117,29 +139,10 @@ const styles = StyleSheet.create({
         paddingVertical: 3,
         borderRadius: 8,
     },
-    addRow: {
-        backgroundColor: 'rgba(48, 209, 88, 0.14)',
-    },
-    removeRow: {
-        backgroundColor: 'rgba(255, 69, 58, 0.15)',
-    },
-    hunkRow: {
-        backgroundColor: 'rgba(147, 197, 253, 0.08)',
-    },
     lineText: {
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
         fontSize: 12.5,
         lineHeight: 18,
-        color: '#D1D5DB',
-    },
-    addText: {
-        color: '#86EFAC',
-    },
-    removeText: {
-        color: '#FCA5A5',
-    },
-    hunkText: {
-        color: '#93C5FD',
     },
 });
 

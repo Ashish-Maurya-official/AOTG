@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Image, Linking, Text } from 'react-native';
+import { Image, Linking, StyleSheet, Text } from 'react-native';
 import AgentToolActivity from '../AgentToolActivity';
 import GroupedSourcesBar from '../GroupedSourcesBar';
 import WebsiteFavicon from '../WebsiteFavicon';
@@ -30,21 +30,81 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 
-jest.mock('../../theme/ThemeProvider', () => ({
-  useTheme: () => ({
-    mode: 'dark',
-    colors: {
-      primary: '#10A37F',
-      background: '#16171B',
-      card: '#22242B',
-      text: '#FFFFFF',
-      secondaryText: '#9A9CA5',
-      border: '#2C2E36',
-      error: '#FF453A',
-      success: '#30D158',
+jest.mock('react-native-linear-gradient', () => {
+  const ReactLib = require('react');
+  const { View } = require('react-native');
+  return function MockLinearGradient(props: Record<string, unknown>) {
+    return ReactLib.createElement(View, { ...props, testID: 'mock-linear-gradient' });
+  };
+});
+
+const mockWithTiming = jest.fn((val: number, _config?: unknown) => val);
+jest.mock('react-native-reanimated', () => {
+  const { View } = require('react-native');
+  return {
+    __esModule: true,
+    default: {
+      View,
     },
-  }),
+    Easing: {
+      ease: jest.fn(),
+      inOut: () => jest.fn(),
+    },
+    interpolate: (val: number, _input: number[], output: number[]) =>
+      val <= 0 ? output[0] : output[1],
+    useSharedValue: (initial: number) => ({ value: initial }),
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    withTiming: (val: number, config?: unknown) => mockWithTiming(val, config),
+    withRepeat: (val: number) => val,
+    withSequence: (val: number) => val,
+    cancelAnimation: jest.fn(),
+  };
+});
+
+const mockUseTheme = jest.fn(() => ({
+  mode: 'dark',
+  colors: {
+    primary: '#10A37F',
+    background: '#16171B',
+    card: '#22242B',
+    text: '#FFFFFF',
+    secondaryText: '#9A9CA5',
+    border: '#2C2E36',
+    error: '#FF453A',
+    success: '#30D158',
+  },
 }));
+jest.mock('../../theme/ThemeProvider', () => ({
+  useTheme: () => mockUseTheme(),
+}));
+
+const DARK_TEST_THEME = {
+  mode: 'dark',
+  colors: {
+    primary: '#10A37F',
+    background: '#16171B',
+    card: '#22242B',
+    text: '#FFFFFF',
+    secondaryText: '#9A9CA5',
+    border: '#2C2E36',
+    error: '#FF453A',
+    success: '#30D158',
+  },
+};
+
+const LIGHT_TEST_THEME = {
+  mode: 'light',
+  colors: {
+    primary: '#10A37F',
+    background: '#F8F9FA',
+    card: '#E9EBEF',
+    text: '#111827',
+    secondaryText: '#6B7280',
+    border: '#E2E4E9',
+    error: '#FF3B30',
+    success: '#34C759',
+  },
+};
 
 const SAMPLE_SOURCES: EvidenceSource[] = [
   {
@@ -80,6 +140,11 @@ function collectText(node: TestRenderer.ReactTestRenderer): string {
 }
 
 describe('Perplexity-style Sources & Live Task UI', () => {
+  beforeEach(() => {
+    mockUseTheme.mockReturnValue(DARK_TEST_THEME);
+    mockWithTiming.mockClear();
+  });
+
   it('renders WebsiteFavicon with monogram fallback and skips SVG iconUrl', () => {
     let renderer!: TestRenderer.ReactTestRenderer;
     act(() => {
@@ -245,5 +310,63 @@ describe('Perplexity-style Sources & Live Task UI', () => {
       pill.props.onPress();
     });
     expect(collectText(renderer)).toContain('3 sources across 2 websites');
+  });
+
+  it('renders thinner step text with slow theme-matched shimmer in light and dark modes while running', () => {
+    const runningActivity: ToolActivity = {
+      requestId: 'r-shimmer',
+      generationId: 'g-shimmer',
+      toolName: 'web_search',
+      stage: 'web_search',
+      statusLabel: 'Searching the web',
+      mode: 'chat',
+      state: 'running',
+      sources: [],
+    };
+
+    mockUseTheme.mockReturnValue(LIGHT_TEST_THEME);
+    let lightRenderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      lightRenderer = TestRenderer.create(
+        <AgentToolActivity mode="chat" activityOverride={runningActivity} />
+      );
+    });
+
+    const lightTextNode = lightRenderer.root.find(
+      n => n.type === Text && n.props.children === 'Searching the web'
+    );
+    const lightTextStyle = StyleSheet.flatten(lightTextNode.props.style);
+    expect(lightTextStyle.fontWeight).toBe('400');
+    expect(lightTextStyle.color).toBe('#1F2937');
+
+    const lightGradient = lightRenderer.root.findByProps({ testID: 'mock-linear-gradient' });
+    expect(lightGradient.props.colors[0]).toBe('rgba(248, 249, 250, 0.56)');
+    expect(lightGradient.props.colors[2]).toBe('rgba(248, 249, 250, 0.04)');
+    expect(mockWithTiming).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ duration: 1600 })
+    );
+
+    mockUseTheme.mockReturnValue(DARK_TEST_THEME);
+    let darkRenderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      darkRenderer = TestRenderer.create(
+        <AgentToolActivity mode="chat" activityOverride={runningActivity} />
+      );
+    });
+    const darkGradient = darkRenderer.root.findByProps({ testID: 'mock-linear-gradient' });
+    expect(darkGradient.props.colors[0]).toBe('rgba(22, 23, 27, 0.52)');
+    expect(darkGradient.props.colors[2]).toBe('rgba(22, 23, 27, 0.02)');
+
+    let failedRenderer!: TestRenderer.ReactTestRenderer;
+    act(() => {
+      failedRenderer = TestRenderer.create(
+        <AgentToolActivity
+          mode="chat"
+          activityOverride={{ ...runningActivity, state: 'failed' }}
+        />
+      );
+    });
+    expect(failedRenderer.root.findAllByProps({ testID: 'mock-linear-gradient' })).toHaveLength(0);
   });
 });

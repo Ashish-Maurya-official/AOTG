@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
 
@@ -14,13 +15,22 @@ interface JsonToken {
     value: string;
 }
 
-const TOKEN_COLORS: Record<TokenType, string> = {
+const DARK_TOKEN_COLORS: Record<TokenType, string> = {
     key: '#9CDCFE',
     string: '#CE9178',
     number: '#B5CEA8',
     boolean: '#569CD6',
     null: '#569CD6',
     punctuation: '#D4D4D4',
+};
+
+const LIGHT_TOKEN_COLORS: Record<TokenType, string> = {
+    key: '#0451A5',
+    string: '#A31515',
+    number: '#098658',
+    boolean: '#0550AE',
+    null: '#0550AE',
+    punctuation: '#1F2937',
 };
 
 const tokenizeJson = (json: string): JsonToken[] => {
@@ -53,6 +63,8 @@ const tokenizeJson = (json: string): JsonToken[] => {
 };
 
 const JsonBlock: React.FC<JsonBlockProps> = memo(({ content }) => {
+    const { colors, mode } = useTheme();
+    const isDark = mode === 'dark';
     const { copied, copy } = useCopiedState();
 
     const { formatted, tokens, label } = useMemo(() => {
@@ -77,11 +89,36 @@ const JsonBlock: React.FC<JsonBlockProps> = memo(({ content }) => {
         copy(formatted);
     }, [copy, formatted]);
 
+    const { containerStyle, codeTextStyle, tokenStyles } = useMemo(() => {
+        const palette = isDark ? DARK_TOKEN_COLORS : LIGHT_TOKEN_COLORS;
+        return {
+            containerStyle: [
+                styles.container,
+                {
+                    backgroundColor: isDark ? '#14161D' : '#FFFFFF',
+                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
+                },
+            ],
+            codeTextStyle: [
+                styles.codeText,
+                { color: isDark ? '#E5E7EB' : colors.text },
+            ],
+            tokenStyles: {
+                key: { color: palette.key },
+                string: { color: palette.string },
+                number: { color: palette.number },
+                boolean: { color: palette.boolean },
+                null: { color: palette.null },
+                punctuation: { color: palette.punctuation },
+            } as Record<TokenType, { color: string }>,
+        };
+    }, [colors.text, isDark]);
+
     return (
-        <View style={styles.container}>
+        <View style={containerStyle}>
             <BlockHeader
                 label={label}
-                surface="dark"
+                surface={isDark ? 'dark' : 'light'}
                 copied={copied}
                 onCopy={handleCopy}
             />
@@ -90,10 +127,10 @@ const JsonBlock: React.FC<JsonBlockProps> = memo(({ content }) => {
                 nestedScrollEnabled
                 showsHorizontalScrollIndicator={true}
                 contentContainerStyle={styles.contentContainer}>
-                <Text selectable style={styles.codeText}>
+                <Text selectable style={codeTextStyle}>
                     {tokens.length > 0 ? (
                         tokens.map((token, i) => (
-                            <Text key={i} style={{ color: TOKEN_COLORS[token.type] }}>
+                            <Text key={i} style={tokenStyles[token.type]}>
                                 {token.value}
                             </Text>
                         ))
@@ -111,9 +148,7 @@ const styles = StyleSheet.create({
         marginVertical: 8,
         borderRadius: 20,
         borderWidth: 1,
-        borderColor: 'rgba(255, 255, 255, 0.10)',
         overflow: 'hidden',
-        backgroundColor: '#14161D',
     },
     contentContainer: {
         padding: 14,
@@ -123,7 +158,6 @@ const styles = StyleSheet.create({
         fontSize: 13,
         lineHeight: 20,
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-        color: '#E5E7EB',
     },
 });
 
