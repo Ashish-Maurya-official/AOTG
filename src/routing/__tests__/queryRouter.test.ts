@@ -1,9 +1,13 @@
 const mockRouteTurn = jest.fn();
+const mockIsModelLoaded = jest.fn(async () => true);
+const mockIsGenerating = jest.fn(async () => false);
 
 jest.mock('../../services/llmService', () => ({
   __esModule: true,
   default: {
     routeTurn: (...args: unknown[]) => mockRouteTurn(...args),
+    isModelLoaded: () => mockIsModelLoaded(),
+    isGenerating: () => mockIsGenerating(),
   },
 }));
 
@@ -23,8 +27,10 @@ jest.mock('../../plugins/web', () => ({
 
 import {
   extractHttpsUrl,
+  generateRelatedSearchQueries,
   lexicalRouteFallback,
   needsLiveWebSearch,
+  parseRelatedSearchQueries,
   parseRouterJsonResponse,
   routeUserTurn,
   routeWithSameLLM,
@@ -35,6 +41,8 @@ import type { ChatMessage } from '../../services/chatStorageService';
 describe('queryRouter', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockIsModelLoaded.mockResolvedValue(true);
+    mockIsGenerating.mockResolvedValue(false);
   });
 
   it('extracts and validates public https URLs while rejecting local/non-https URLs', () => {
@@ -160,5 +168,55 @@ describe('queryRouter', () => {
     expect(mockRouteTurn.mock.calls[0][0]).toBe('who leads it now?');
     expect(mockRouteTurn.mock.calls[0][1]).toContain('U1: Tell me about OpenAI');
     expect(mockRouteTurn.mock.calls[0][1]).toContain('A1: OpenAI builds AI models.');
+  });
+
+  it('parses up to 10 unique related search queries and preserves site filters', () => {
+    const raw = `<think>plan</think>
+\`\`\`json
+{"queries":[
+  "nextjs 16 release",
+  "Next.js 16 changelog",
+  "Next.js 16 release notes",
+  "Next.js 16 breaking changes",
+  "Next.js 16 server actions",
+  "Next.js 16 turbopack",
+  "Next.js 16 app router",
+  "Next.js 16 caching",
+  "Next.js 16 migration guide",
+  "Next.js 16 performance benchmarks"
+]}
+\`\`\``;
+    const queries = parseRelatedSearchQueries(raw, 'nextjs 16 release site:nextjs.org', 10);
+
+    expect(queries).toHaveLength(10);
+    expect(queries[0]).toBe('nextjs 16 release site:nextjs.org');
+    expect(queries.every(q => q.includes('site:nextjs.org'))).toBe(true);
+    expect(new Set(queries.map(q => q.toLowerCase())).size).toBe(10);
+  });
+
+  it('asks the loaded LLM for 10 related queries, fills remaining facets if short, and falls back when busy', async () => {
+    mockRouteTurn.mockResolvedValueOnce('{"queries":["SpaceX Starship flight 7","Starship IFT-7 launch window"]}');
+
+    const expanded = await generateRelatedSearchQueries({
+      query: 'SpaceX Starship flight 7',
+      subject: 'SpaceX',
+      maxQueries: 10,
+      timestamp: '2026-12-08 10:30 Tue UTC+05:30',
+    });
+
+    expect(mockRouteTurn).toHaveBeenCalledTimes(1);
+    expect(expanded).toHaveLength(10);
+    expect(expanded[0]).toBe('SpaceX Starship flight 7');
+    expect(expanded).toContain('Starship IFT-7 launch window');
+    expect(new Set(expanded.map(q => q.toLowerCase())).size).toBe(10);
+
+    mockIsModelLoaded.mockResolvedValueOnce(false);
+    const unloaded = await generateRelatedSearchQueries({ query: 'SpaceX Starship flight 7' });
+    expect(unloaded).toEqual(['SpaceX Starship flight 7']);
+
+    mockIsGenerating.mockResolvedValueOnce(true);
+    const busy = await generateRelatedSearchQueries({ query: 'SpaceX Starship flight 7' });
+    expect(busy).toEqual(['SpaceX Starship flight 7']);
+    expect(mockRouteTurn).toHaveBeenCalledTimes(1);
   });
 });

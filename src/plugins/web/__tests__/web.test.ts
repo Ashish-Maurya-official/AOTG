@@ -9,6 +9,11 @@ jest.mock('../../../native/turbo_modules/AgentTools/NativeAgentTools', () => ({
   cancelFetch: jest.fn(async () => true),
   searchSources: jest.fn(async () => '[]'),
 }));
+const mockGenerateRelatedSearchQueries = jest.fn(async ({ query }: { query: string }) => [query]);
+jest.mock('../../../routing/queryRouter', () => ({
+  generateRelatedSearchQueries: (...args: unknown[]) =>
+    mockGenerateRelatedSearchQueries(...(args as [{ query: string }])),
+}));
 jest.mock('../settings', () => ({ __esModule: true, default: () => null }));
 
 const native = jest.mocked(NativeAgentTools!);
@@ -18,6 +23,7 @@ const context = () => ({ requestId: 'request', generationId: 'turn', signal: new
 let registry: ToolRegistry;
 beforeEach(() => {
   jest.clearAllMocks();
+  mockGenerateRelatedSearchQueries.mockImplementation(async ({ query }: { query: string }) => [query]);
   require('../searchDiscovery').resetSearchEngineBreakers();
   registry = new ToolRegistry(); registry.register(webPlugin);
   native.fetchPage.mockResolvedValue(JSON.stringify(page));
@@ -465,4 +471,98 @@ it('visits up to 100 websites across fetchBatch waves + depth-1 expansion and em
   expect(progressUpdates.some(u => u.stage === 'web_search')).toBe(true);
   expect(progressUpdates.some(u => u.stage === 'visit_website' && /Reading 100 of 100 websites/.test(u.detail ?? ''))).toBe(true);
   expect(progressUpdates.some(u => u.stage === 'summarizing')).toBe(true);
+});
+
+it('generates 10 related search queries, searches them for URLs, visits discovered pages, and returns extracted data', async () => {
+  const related = [
+    '2026 fusion reactor milestone',
+    'ITER 2026 plasma test update',
+    'Commonwealth Fusion SPARC 2026 milestone',
+    'NIF fusion ignition repeat 2026',
+    'Helion fusion energy timeline 2026',
+    'Tokamak Energy plasma record 2026',
+    'JET tritium fusion final results',
+    'EAST long pulse fusion 2026',
+    'Wendelstein 7-X stellarator 2026 results',
+    'commercial fusion net energy gain 2026',
+  ];
+  mockGenerateRelatedSearchQueries.mockResolvedValueOnce(related);
+
+  const searchedQueries = new Set<string>();
+  const visitedArticleUrls = new Set<string>();
+  const batchSizes: number[] = [];
+
+  (native.fetchBatch as jest.Mock).mockImplementation(async (_batchId: string, requestsJson: string) => {
+    const items = JSON.parse(requestsJson) as Array<{ id: string; url: string }>;
+    batchSizes.push(items.length);
+    if (items.length > 32) {
+      throw new Error('ERR_BATCH_INVALID');
+    }
+    const out = items.map(item => {
+      const parsed = new URL(item.url);
+      if (!parsed.hostname.endsWith('.example.org')) {
+        const q = parsed.searchParams.get('q') ?? parsed.searchParams.get('query') ?? '';
+        const queryIdx = related.indexOf(q);
+        if (queryIdx >= 0) {
+          searchedQueries.add(q);
+        }
+        return {
+          id: item.id,
+          url: item.url,
+          title: 'Search Results',
+          fetchedAt: '2026-12-08T10:00:00Z',
+          mimeType: 'text/html',
+          text: `Results for ${q}`,
+          links:
+            queryIdx >= 0
+              ? [
+                  {
+                    url: `https://fusion-source-${queryIdx}.example.org/2026-milestone`,
+                    title: `${q} official report`,
+                  },
+                ]
+              : [],
+          truncated: false,
+        };
+      }
+
+      visitedArticleUrls.add(item.url);
+      const match = item.url.match(/fusion-source-(\d+)\.example\.org/);
+      const idx = match ? Number(match[1]) : 0;
+      const label = related[idx] ?? 'fusion milestone';
+      return {
+        id: item.id,
+        url: item.url,
+        title: `${label} Report`,
+        fetchedAt: '2026-12-08T10:00:00Z',
+        mimeType: 'text/html',
+        text: `${label} achieved verified Q>1 plasma confinement stability in 2026 laboratory benchmarks with continuous superconducting magnets.`,
+        links: [],
+        truncated: false,
+      };
+    });
+    return JSON.stringify(out);
+  });
+
+  const res = await registry.execute(
+    'web_search',
+    { query: '2026 fusion reactor milestone', subject: 'fusion' },
+    { ...context(), maxResultBytes: 18000 }
+  );
+
+  expect(res.status).toBe('ok');
+  expect(mockGenerateRelatedSearchQueries).toHaveBeenCalledWith(
+    expect.objectContaining({ query: '2026 fusion reactor milestone', maxQueries: 10 })
+  );
+  expect(searchedQueries.size).toBe(10);
+  expect(batchSizes.every(len => len <= 32)).toBe(true);
+  expect(visitedArticleUrls.size).toBe(10);
+  const parsed = JSON.parse(res.content) as {
+    visitedCount?: number;
+    pages?: Array<{ url: string; title: string; text: string }>;
+  };
+  expect(parsed.visitedCount).toBe(10);
+  expect(parsed.pages?.length ?? 0).toBeGreaterThanOrEqual(5);
+  expect(parsed.pages?.[0]?.text).toContain('verified Q>1 plasma confinement stability in 2026');
+  expect(res.sources?.length).toBeGreaterThanOrEqual(1);
 });

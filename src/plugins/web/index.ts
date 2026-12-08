@@ -408,8 +408,8 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   const query = matchingTerms(subject, suppliedQuery) === subject.length ? suppliedQuery : `${subjectText} ${suppliedQuery}`.trim();
   const site = query.match(/(?:^|\s)site:([\w.-]+)(?=\s|$)/i);
   const siteDomain = site?.[1]?.toLowerCase();
-  const terms = topicTerms(site ? query.replace(site[0], ' ') : query);
-  if (!terms.length || terms.every(term => BROAD_TERMS.has(term))) {
+  const baseTerms = topicTerms(site ? query.replace(site[0], ' ') : query);
+  if (!baseTerms.length || baseTerms.every(term => BROAD_TERMS.has(term))) {
     return { status: 'no_evidence', userMessage: 'A more specific search is needed',
       content: 'Use the subject, place, product, or event from the user’s question. Ask for the missing detail if the user did not supply it.' };
   }
@@ -423,6 +423,52 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   let waveBaseScraped = 0;
   let inWaveFetch = false;
   const verifiedPreview: EvidenceSource[] = [];
+
+  const suppliedRelated = Array.isArray(input.related_queries)
+    ? input.related_queries
+        .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+        .map(q => q.trim())
+        .slice(0, 10)
+    : [];
+
+  let searchQueries: string[] = suppliedRelated.length ? suppliedRelated : [query];
+  if (!suppliedRelated.length) {
+    context.onProgress?.({
+      stage: 'web_search',
+      statusLabel: 'Planning searches',
+      detail: 'Asking model for 10 related search queries',
+      progressRatio: 0.02,
+    });
+    try {
+      const { generateRelatedSearchQueries } = require('../../routing/queryRouter') as typeof import('../../routing/queryRouter');
+      const expanded = await generateRelatedSearchQueries({
+        query,
+        subject: subjectText,
+        maxQueries: 10,
+        signal: context.signal,
+      });
+      if (expanded.length) {
+        searchQueries = expanded;
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      if (context.signal.aborted || /cancel/i.test(msg)) {
+        throw err;
+      }
+    }
+  }
+  if (context.signal.aborted) throw new Error('Request cancelled');
+
+  const terms = searchQueries.length > 1
+    ? [
+        ...new Set([
+          ...baseTerms,
+          ...searchQueries
+            .slice(1)
+            .flatMap(q => topicTerms(siteDomain ? q.replace(/(?:^|\s)site:[\w.-]+(?=\s|$)/gi, ' ') : q)),
+        ]),
+      ].slice(0, 48)
+    : baseTerms;
 
   const emitSearchProgress = (
     customLabel?: string,
@@ -441,7 +487,13 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     });
   };
 
-  emitSearchProgress('Searching the web', 'web_search', 'Discovering relevant website links');
+  emitSearchProgress(
+    'Searching the web',
+    'web_search',
+    searchQueries.length > 1
+      ? `Searching ${searchQueries.length} related queries to gather URLs`
+      : 'Discovering relevant website links'
+  );
 
   const unsubProgress = subscribeWebProgress(context.requestId, payload => {
     if (!inWaveFetch || context.signal.aborted) return;
@@ -462,6 +514,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     let discoverRound = 0;
     const discovery = await discoverSearchLinks({
       query,
+      relatedQueries: searchQueries,
       terms,
       subject,
       siteDomain,
@@ -803,6 +856,12 @@ const webPlugin: AgentPlugin = {
         properties: {
           query: { type: 'string', description: 'Public search terms with subject, requested fact, place, version or date.', maxLength: 300 },
           subject: { type: 'string', description: 'Exact identifying entity from the question.', maxLength: 90 },
+          related_queries: {
+            type: 'array',
+            description: 'Optional list of up to 10 related search queries for discovering URLs.',
+            maxItems: 10,
+            items: { type: 'string', maxLength: 300 },
+          },
         },
         required: ['query'],
         additionalProperties: false,

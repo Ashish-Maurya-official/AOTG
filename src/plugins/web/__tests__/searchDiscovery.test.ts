@@ -169,3 +169,76 @@ it('expands depth-1 outbound links up to 100 unique websites', () => {
   expect(expanded).toHaveLength(99);
   expect(expanded.every(c => c.depth === 1)).toBe(true);
 });
+
+it('searches primary query plus 9 related queries in chunked <=25 batches and boosts consensus URLs', async () => {
+  const relatedQueries = [
+    'TypeScript 5.8 release',
+    'TypeScript 5.8 changelog',
+    'TypeScript 5.8 compiler features',
+    'TypeScript 5.8 erasableSyntaxOnly',
+    'TypeScript 5.8 node require',
+    'TypeScript 5.8 breaking changes',
+    'TypeScript 5.8 performance',
+    'TypeScript 5.8 migration guide',
+    'TypeScript 5.8 annoucement blog',
+    'TypeScript 5.8 tsconfig flags',
+  ];
+  const batchSizes: number[] = [];
+  const requestedQueries = new Set<string>();
+
+  const transport: DiscoveryTransport = {
+    hasRender: false,
+    isAborted: () => false,
+    renderFetch: async () => {
+      throw new Error('unused');
+    },
+    batchFetch: async items => {
+      batchSizes.push(items.length);
+      return items.map(item => {
+        const parsed = new URL(item.url);
+        const q = parsed.searchParams.get('q') ?? '';
+        requestedQueries.add(q);
+        const slug = encodeURIComponent(q.replace(/\s+/g, '-').toLowerCase()).slice(0, 20);
+        const uniqueUrl = `https://${slug}.example.org/ts58`;
+        const links = [
+          { url: uniqueUrl, title: `${q} guide` },
+          ...(q.includes('changelog') || q.includes('features') || q.includes('performance')
+            ? [{ url: 'https://consensus.example.org/typescript-5-8-official', title: 'TypeScript 5.8 Official Release Notes' }]
+            : []),
+        ];
+        return {
+          url: item.url,
+          title: 'Search Results',
+          text: `${q} results`,
+          fetchedAt: '2026-12-08T10:00:00Z',
+          mimeType: 'text/html',
+          truncated: false,
+          links,
+        };
+      });
+    },
+  };
+
+  const result = await discoverSearchLinks({
+    query: 'TypeScript 5.8 release',
+    relatedQueries,
+    terms: ['typescript', '5.8', 'release'],
+    subject: ['typescript'],
+    maxCandidates: 50,
+    startedAt: Date.now(),
+    transport,
+  });
+
+  expect(requestedQueries.size).toBe(10);
+  expect(batchSizes.length).toBeGreaterThanOrEqual(1);
+  expect(batchSizes.every(size => size <= 25)).toBe(true);
+  const consensusIdx = result.candidates.findIndex(
+    c => c.url === 'https://consensus.example.org/typescript-5-8-official'
+  );
+  const singleQueryIdx = result.candidates.findIndex(
+    c => c.url === 'https://typescript-5.8-break.example.org/ts58'
+  );
+  expect(consensusIdx).toBeGreaterThanOrEqual(0);
+  expect(singleQueryIdx).toBeGreaterThan(consensusIdx);
+  expect(result.candidates.length).toBeGreaterThanOrEqual(10);
+});

@@ -299,7 +299,7 @@ export function rankAndDiversifyCandidates(
 ): SearchCandidate[] {
   const byUrl = new Map<
     string,
-    { url: string; title: string; engines: Set<SearchEngineId>; bestRank: number; baseScore: number }
+    { url: string; title: string; engines: Set<SearchEngineId>; bestRank: number; baseScore: number; hits: number }
   >();
 
   const minStrict = Math.min(2, terms.length);
@@ -357,12 +357,14 @@ export function rankAndDiversifyCandidates(
         engines: new Set([item.engine]),
         bestRank: item.rank,
         baseScore: score,
+        hits: 1,
       });
     } else {
       existing.engines.add(item.engine);
       existing.bestRank = Math.min(existing.bestRank, item.rank);
       if (item.title.length > existing.title.length) existing.title = item.title;
       existing.baseScore = Math.max(existing.baseScore, score);
+      existing.hits += 1;
     }
   }
 
@@ -372,7 +374,7 @@ export function rankAndDiversifyCandidates(
       title: entry.title,
       engine: [...entry.engines][0],
       depth: 0,
-      score: entry.baseScore + (entry.engines.size - 1) * 2.5,
+      score: entry.baseScore + (entry.engines.size - 1) * 2.5 + Math.min(4, (entry.hits - 1) * 1.5),
     }))
     .sort((a, b) => b.score - a.score);
 
@@ -463,6 +465,7 @@ export function expandOutboundCandidates(
 
 export async function discoverSearchLinks(params: {
   query: string;
+  relatedQueries?: string[];
   terms: string[];
   subject: string[];
   siteDomain?: string;
@@ -474,8 +477,27 @@ export async function discoverSearchLinks(params: {
   sawChallenge: boolean;
   sawOrganicLinks: boolean;
 }> {
-  const { query, terms, subject, siteDomain, maxCandidates = 100, startedAt, transport } = params;
+  const {
+    query,
+    relatedQueries,
+    terms,
+    subject,
+    siteDomain,
+    maxCandidates = 100,
+    startedAt,
+    transport,
+  } = params;
   const encoded = encodeURIComponent(query);
+  const seenQueries = new Set<string>([query.trim().toLowerCase()]);
+  const extraQueries = (relatedQueries ?? [])
+    .map(item => item.trim())
+    .filter(item => {
+      const key = item.toLowerCase();
+      if (!item || seenQueries.has(key)) return false;
+      seenQueries.add(key);
+      return true;
+    })
+    .slice(0, 9);
   const rawCollected: RawDiscoveredLink[] = [];
   let sawChallenge = false;
   let sawOrganicLinks = false;
@@ -524,6 +546,15 @@ export async function discoverSearchLinks(params: {
     }
   };
 
+  const runDiscoveryBatches = async (items: DiscoveryRequestItem[]): Promise<void> => {
+    for (let i = 0; i < items.length; i += 25) {
+      const chunk = items.slice(i, i + 25);
+      const responses = await transport.batchFetch(chunk);
+      if (transport.isAborted()) throw new Error('Request cancelled');
+      processResponses(chunk, responses);
+    }
+  };
+
   // Round 1: Multi-engine concurrent discovery (starts with DDG HTML for deterministic compatibility).
   const round1: DiscoveryRequestItem[] = [];
   if (!isEngineCoolingDown('ddg_html')) {
@@ -539,11 +570,22 @@ export async function discoverSearchLinks(params: {
   if (!isEngineCoolingDown('mojeek')) {
     round1.push({ id: 'd1-mojeek1', url: `https://www.mojeek.com/search?q=${encoded}&s=1`, engine: 'mojeek' });
   }
+  extraQueries.forEach((extraQuery, idx) => {
+    const encodedExtra = encodeURIComponent(extraQuery);
+    if (!isEngineCoolingDown('ddg_html')) {
+      round1.push({ id: `rq${idx}-ddg`, url: `https://html.duckduckgo.com/html/?q=${encodedExtra}`, engine: 'ddg_html' });
+    } else if (!isEngineCoolingDown('ddg_lite')) {
+      round1.push({ id: `rq${idx}-lite`, url: `https://lite.duckduckgo.com/lite/?q=${encodedExtra}`, engine: 'ddg_lite' });
+    }
+    if (!isEngineCoolingDown('bing')) {
+      round1.push({ id: `rq${idx}-bing`, url: `https://www.bing.com/search?q=${encodedExtra}&first=1`, engine: 'bing' });
+    } else if (!isEngineCoolingDown('mojeek')) {
+      round1.push({ id: `rq${idx}-mojeek`, url: `https://www.mojeek.com/search?q=${encodedExtra}&s=1`, engine: 'mojeek' });
+    }
+  });
 
   if (round1.length > 0) {
-    const res1 = await transport.batchFetch(round1);
-    if (transport.isAborted()) throw new Error('Request cancelled');
-    processResponses(round1, res1);
+    await runDiscoveryBatches(round1);
   }
 
   let candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
@@ -576,9 +618,7 @@ export async function discoverSearchLinks(params: {
       );
     }
     if (round2.length > 0) {
-      const res2 = await transport.batchFetch(round2);
-      if (transport.isAborted()) throw new Error('Request cancelled');
-      processResponses(round2, res2);
+      await runDiscoveryBatches(round2);
       candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
     }
   }
@@ -604,9 +644,7 @@ export async function discoverSearchLinks(params: {
       );
     }
     if (round3.length > 0) {
-      const res3 = await transport.batchFetch(round3);
-      if (transport.isAborted()) throw new Error('Request cancelled');
-      processResponses(round3, res3);
+      await runDiscoveryBatches(round3);
       candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
     }
   }

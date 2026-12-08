@@ -4,7 +4,7 @@ import {
   formatCurrentTimestamp,
   stripThinkingTags,
 } from '../prompts/contextBuilders';
-import { buildRouterPrompts } from '../prompts/promptRegistry';
+import { buildRelatedSearchQueriesPrompts, buildRouterPrompts } from '../prompts/promptRegistry';
 import type { ChatMessage } from '../services/chatStorageService';
 import LLMService from '../services/llmService';
 
@@ -223,4 +223,175 @@ export async function routeWithSameLLM(input: RouteInput): Promise<RouteDecision
 
 export async function routeUserTurn(input: RouteInput): Promise<RouteDecision> {
   return tryFastRoute(input) ?? routeWithSameLLM(input);
+}
+
+const RELATED_QUERY_FACETS = [
+  'latest update',
+  'official',
+  'overview',
+  'details',
+  'analysis',
+  'report',
+  'guide',
+  'news',
+  'summary',
+  'facts',
+  'timeline',
+  'comparison',
+] as const;
+
+export function parseRelatedSearchQueries(
+  raw: string,
+  baseQuery: string,
+  maxQueries = 10
+): string[] {
+  const trimmedBase = baseQuery.trim();
+  const siteMatch = trimmedBase.match(/(?:^|\s)(site:[\w.-]+)(?=\s|$)/i);
+  const siteToken = siteMatch?.[1];
+
+  let cleaned = stripThinkingTags(raw).trim();
+  if (cleaned.startsWith('```json')) {
+    cleaned = cleaned.slice(7);
+  } else if (cleaned.startsWith('```')) {
+    cleaned = cleaned.slice(3);
+  }
+  if (cleaned.endsWith('```')) {
+    cleaned = cleaned.slice(0, -3);
+  }
+  cleaned = cleaned.trim();
+
+  let rawItems: unknown[] = [];
+  const objStart = cleaned.indexOf('{');
+  const objEnd = cleaned.lastIndexOf('}');
+  const arrStart = cleaned.indexOf('[');
+  const arrEnd = cleaned.lastIndexOf(']');
+
+  if (objStart !== -1 && objEnd > objStart) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(objStart, objEnd + 1)) as Record<string, unknown>;
+      if (Array.isArray(parsed?.queries)) {
+        rawItems = parsed.queries;
+      }
+    } catch {
+      // Fall through to array / line extraction
+    }
+  }
+
+  if (!rawItems.length && arrStart !== -1 && arrEnd > arrStart) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
+      if (Array.isArray(parsed)) {
+        rawItems = parsed;
+      }
+    } catch {
+      // Fall through to line extraction
+    }
+  }
+
+  if (!rawItems.length && cleaned && !cleaned.startsWith('{')) {
+    rawItems = cleaned
+      .split(/\r?\n/)
+      .map(line => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').replace(/^["']|["']$/g, '').trim())
+      .filter(Boolean);
+  }
+
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (candidate: string) => {
+    let normalized = candidate.replace(/\s+/g, ' ').trim();
+    if (!normalized || normalized.length < 2 || normalized.length > 140) return;
+    if (siteToken && !/(?:^|\s)site:/i.test(normalized)) {
+      normalized = `${normalized} ${siteToken}`;
+    }
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(normalized);
+  };
+
+  if (trimmedBase) pushUnique(trimmedBase);
+  for (const item of rawItems) {
+    if (out.length >= maxQueries) break;
+    if (typeof item === 'string') pushUnique(item);
+  }
+  return out.slice(0, maxQueries);
+}
+
+function fillRelatedQueriesToCount(
+  existing: string[],
+  baseQuery: string,
+  subject: string | undefined,
+  maxQueries: number
+): string[] {
+  const result = [...existing];
+  const seen = new Set(result.map(q => q.toLowerCase()));
+  const cleanBase = baseQuery.replace(/\s+/g, ' ').trim();
+  const cleanSubject = subject?.replace(/\s+/g, ' ').trim();
+  const baseWords = new Set(cleanBase.toLowerCase().split(/\s+/));
+
+  const tryPush = (candidate: string) => {
+    const clean = candidate.replace(/\s+/g, ' ').trim();
+    if (!clean || result.length >= maxQueries) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  };
+
+  if (cleanSubject && !cleanBase.toLowerCase().includes(cleanSubject.toLowerCase())) {
+    tryPush(`${cleanSubject} ${cleanBase}`);
+  }
+
+  for (const facet of RELATED_QUERY_FACETS) {
+    if (result.length >= maxQueries) break;
+    const facetTokens = facet.split(' ');
+    if (facetTokens.every(tok => baseWords.has(tok))) continue;
+    tryPush(`${cleanBase} ${facet}`);
+  }
+
+  return result.slice(0, maxQueries);
+}
+
+export async function generateRelatedSearchQueries(input: {
+  query: string;
+  subject?: string;
+  maxQueries?: number;
+  timestamp?: string;
+  signal?: AbortSignal;
+}): Promise<string[]> {
+  if (input.signal?.aborted) {
+    throw new Error('Request cancelled');
+  }
+  const baseQuery = input.query.trim();
+  if (!baseQuery) return [];
+  const maxQueries = Math.max(1, input.maxQueries ?? 10);
+
+  const loaded = await LLMService.isModelLoaded?.().catch(() => false);
+  const busy = await LLMService.isGenerating?.().catch(() => false);
+  if (!loaded || busy) {
+    return [baseQuery];
+  }
+
+  const { systemInstruction, userPrompt } = buildRelatedSearchQueriesPrompts(baseQuery, {
+    timestamp: input.timestamp || formatCurrentTimestamp(),
+    subject: input.subject,
+    maxQueries,
+  });
+
+  let parsed: string[] = [baseQuery];
+  try {
+    const raw = await LLMService.routeTurn(userPrompt, systemInstruction);
+    if (input.signal?.aborted) {
+      throw new Error('Request cancelled');
+    }
+    parsed = parseRelatedSearchQueries(raw, baseQuery, maxQueries);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    if (input.signal?.aborted || /cancel/i.test(msg)) {
+      throw err;
+    }
+  }
+
+  return fillRelatedQueriesToCount(parsed, baseQuery, input.subject, maxQueries);
 }

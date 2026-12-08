@@ -124,3 +124,21 @@ export function buildRouterPrompts(
     userPrompt: userMessage.trim(),
   };
 }
+
+export function buildRelatedSearchQueriesPrompts(
+  query: string,
+  ctx: { timestamp?: string; subject?: string; maxQueries?: number } = {}
+): { systemInstruction: string; userPrompt: string } {
+  const timestamp = ctx.timestamp || formatCurrentTimestamp();
+  const maxQueries = ctx.maxQueries ?? 10;
+  const subjectLine = ctx.subject?.trim() ? `Subject: ${ctx.subject.trim()}\n` : '';
+  return {
+    systemInstruction: [
+      `Now: ${timestamp}`,
+      `${subjectLine}Generate ${maxQueries} diverse web search queries to find comprehensive URLs for answering the user query.`,
+      'Keep the core subject and timeframe accurate. Output ONE JSON object only, no prose:',
+      '{"queries":["query 1","query 2",...]}',
+    ].join('\n'),
+    userPrompt: query.trim(),
+  };
+}
