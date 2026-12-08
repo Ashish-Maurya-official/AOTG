@@ -29,6 +29,7 @@ export interface MessageRendererProps {
     onPressCitation?: (citationNumber: number, source: EvidenceSource) => void;
     onPressImage?: (uri: string) => void;
     isStreaming?: boolean;
+    thinkingStartedAt?: number;
     textColor?: string;
     depth?: number;
 }
@@ -40,6 +41,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = memo(({
     onPressCitation,
     onPressImage,
     isStreaming = false,
+    thinkingStartedAt,
     textColor,
     depth = 0,
 }) => {
@@ -204,6 +206,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = memo(({
                                 key={block.id}
                                 content={block.content}
                                 isStreaming={hasOpenStreamingThink && isLastBlock}
+                                startedAt={thinkingStartedAt}
                             />
                         );
                     case 'text':

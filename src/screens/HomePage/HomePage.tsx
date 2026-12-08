@@ -166,17 +166,28 @@ function resolvePersistedToolActivity(
     activity: ToolActivity | null
 ): ToolActivity | undefined {
     if (!activity || activity.state === 'idle') return undefined;
-    return activity;
+    if (
+        activity.activeUrl === undefined &&
+        activity.activeIconUrl === undefined &&
+        activity.visitingSites === undefined
+    ) {
+        return activity;
+    }
+    const persisted: ToolActivity = { ...activity };
+    delete persisted.activeUrl;
+    delete persisted.activeIconUrl;
+    delete persisted.visitingSites;
+    return persisted;
 }
 
 const STREAMING_STAGE_LABELS: Record<TaskStageKind, string> = {
-    thinking: 'Thinking',
-    web_search: 'Searching web',
-    visit_website: 'Visiting websites',
-    read_document: 'Reading document',
-    analyze_media: 'Analyzing media',
-    summarizing: 'Synthesizing sources',
-    answering: 'Answering',
+    thinking: 'Thinking it through',
+    web_search: 'Exploring the web',
+    visit_website: 'Exploring multiple sources',
+    read_document: 'Reviewing your document',
+    analyze_media: 'Understanding your image',
+    summarizing: 'Bringing everything together',
+    answering: 'Preparing your answer',
 };
 
 function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): string {
@@ -243,6 +254,7 @@ interface ChatMessageItemProps {
     isLiveStreaming?: boolean;
     liveHeaderStage?: TaskStageKind;
     liveHeaderLabel?: string;
+    thinkingStartedAt?: number;
     onCopy: (id: string, text: string) => void;
     onShare: (text: string) => void;
     onRegenerate: (id: string) => void;
@@ -262,6 +274,7 @@ const ChatMessageItem = memo(({
     isLiveStreaming = false,
     liveHeaderStage,
     liveHeaderLabel,
+    thinkingStartedAt,
     onCopy,
     onShare,
     onRegenerate,
@@ -454,6 +467,7 @@ const ChatMessageItem = memo(({
                     onPressCitation={handlePressCitation}
                     onPressImage={onImagePress}
                     isStreaming={isLiveStreaming}
+                    thinkingStartedAt={thinkingStartedAt}
                 />
             ) : null}
 
@@ -618,6 +632,7 @@ const HomePage = ({
     const [streamingAssistantId, setStreamingAssistantId] = useState<string | null>(null);
     const streamedTextRef = useRef('');
     const turnToolActivityRef = useRef<ToolActivity | null>(null);
+    const turnStartedAtRef = useRef<number | undefined>(undefined);
     const turnAbortControllerRef = useRef<AbortController | null>(null);
     const activeTurnSeqRef = useRef(0);
     const isTurnInFlightRef = useRef(false);
@@ -1642,6 +1657,8 @@ const HomePage = ({
 
         const turnController = new AbortController();
         turnAbortControllerRef.current = turnController;
+        const turnStartedAt = Date.now();
+        turnStartedAtRef.current = turnStartedAt;
         resetStreamedText();
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
@@ -1677,7 +1694,8 @@ const HomePage = ({
                     generationId: assistantMsgId,
                     toolName: 'router',
                     stage: 'thinking',
-                    statusLabel: 'Thinking',
+                    statusLabel: 'Figuring out what you need',
+                    startedAt: turnStartedAt,
                     mode: 'chat',
                     state: 'running',
                     sources: [],
@@ -1744,16 +1762,19 @@ const HomePage = ({
                                 : 'read_document',
                     statusLabel:
                         toolName === 'web_search'
-                            ? 'Searching the web'
+                            ? 'Exploring the web'
                             : toolName === 'web_read'
-                                ? 'Reading webpage'
-                                : 'Checking saved pages',
+                                ? 'Reading from'
+                                : 'Finding relevant knowledge',
                     detail:
                         toolName === 'web_read'
                             ? extractSourceHost(decision.url)
                             : toolName === 'web_search'
                                 ? 'Discovering relevant links'
                                 : 'Searching offline archive',
+                    ...(toolName === 'web_read'
+                        ? { activeUrl: decision.url, visitingSites: [{ url: decision.url }] }
+                        : {}),
                     mode: 'chat',
                     state: 'running',
                     sources: [],
@@ -1769,14 +1790,20 @@ const HomePage = ({
                     signal: turnController.signal,
                     maxResultBytes: 18000,
                     turn: {},
-                    onProgress: ({ stage, statusLabel, detail, progressRatio, sources }) => {
+                    onProgress: ({ stage, statusLabel, detail, progressRatio, activeUrl, activeIconUrl, visitingSites, sources }) => {
                         if (turnController.signal.aborted || isSuperseded()) return;
+                        const nextStage = stage ?? localToolActivity?.stage ?? runningActivity.stage;
+                        const baseActivity = localToolActivity ?? runningActivity;
+                        const clearedVisit = nextStage !== 'visit_website';
                         localToolActivity = {
-                            ...(localToolActivity ?? runningActivity),
+                            ...baseActivity,
                             ...(stage ? { stage } : {}),
                             ...(statusLabel ? { statusLabel } : {}),
                             ...(detail !== undefined ? { detail } : {}),
                             ...(progressRatio !== undefined ? { progressRatio } : {}),
+                            activeUrl: clearedVisit ? undefined : (activeUrl ?? baseActivity.activeUrl),
+                            activeIconUrl: clearedVisit ? undefined : (activeIconUrl ?? (activeUrl ? undefined : baseActivity.activeIconUrl)),
+                            visitingSites: clearedVisit ? undefined : (visitingSites ?? baseActivity.visitingSites),
                             ...(sources ? { sources } : {}),
                         };
                         turnToolActivityRef.current = localToolActivity;
@@ -1822,10 +1849,13 @@ const HomePage = ({
                 setChatToolActivity({
                     ...localToolActivity,
                     stage: 'summarizing',
-                    statusLabel: 'Synthesizing sources',
+                    statusLabel: srcCount > 0 ? 'Making sense of the details' : 'Organizing findings',
                     detail: srcCount
                         ? `Preparing answer from ${srcCount} verified ${srcCount === 1 ? 'source' : 'sources'}`
                         : 'Organizing verified findings',
+                    activeUrl: undefined,
+                    activeIconUrl: undefined,
+                    visitingSites: undefined,
                     progressRatio: 0.96,
                     state: 'running',
                 });
@@ -1877,6 +1907,16 @@ const HomePage = ({
                     );
                 }
 
+                setChatToolActivity({
+                    ...localToolActivity,
+                    stage: 'answering',
+                    statusLabel: 'Bringing everything together',
+                    activeUrl: undefined,
+                    activeIconUrl: undefined,
+                    visitingSites: undefined,
+                    progressRatio: 0.98,
+                    state: 'running',
+                });
                 response = await generate(groundedPrompt, trackToken);
                 }
             } else if ((decision.route === 'vision' || decision.route === 'audio') && attachment) {
@@ -1886,7 +1926,7 @@ const HomePage = ({
                     generationId: assistantMsgId,
                     toolName: decision.route,
                     stage: 'analyze_media',
-                    statusLabel: decision.route === 'vision' ? 'Analyzing image' : 'Listening to audio',
+                    statusLabel: decision.route === 'vision' ? 'Understanding your image' : 'Listening to audio',
                     detail: attachment.name,
                     mode: 'chat',
                     state: 'running',
@@ -1939,7 +1979,7 @@ const HomePage = ({
                     generationId: assistantMsgId,
                     toolName: 'doc_rag',
                     stage: 'read_document',
-                    statusLabel: 'Reading document',
+                    statusLabel: 'Reviewing your document',
                     detail: attachment.name,
                     mode: 'chat',
                     state: 'running',
@@ -1955,7 +1995,7 @@ const HomePage = ({
                         generationId: assistantMsgId,
                         toolName: 'doc_rag',
                         stage: 'read_document',
-                        statusLabel: 'Reading document',
+                        statusLabel: 'Reviewing your document',
                         detail: ev?.message || attachment.name,
                         ...(ratio !== undefined ? { progressRatio: ratio } : {}),
                         mode: 'chat',
@@ -1976,7 +2016,7 @@ const HomePage = ({
                         generationId: assistantMsgId,
                         toolName: 'doc_rag',
                         stage: 'summarizing',
-                        statusLabel: 'Selecting key sections',
+                        statusLabel: 'Finding relevant knowledge',
                         detail: attachment.name,
                         progressRatio: 0.92,
                         mode: 'chat',
@@ -2064,6 +2104,7 @@ const HomePage = ({
                     toolName: 'direct',
                     stage: 'thinking',
                     statusLabel: useThinking ? 'Thinking deeply' : 'Thinking',
+                    startedAt: turnStartedAt,
                     mode: 'chat',
                     state: 'running',
                     sources: [],
@@ -2975,6 +3016,7 @@ const HomePage = ({
                                             isLiveStreaming={isStreamingTurn}
                                             liveHeaderStage={isStreamingTurn ? liveHeaderStage : undefined}
                                             liveHeaderLabel={isStreamingTurn ? liveHeaderLabel : undefined}
+                                            thinkingStartedAt={isStreamingTurn ? turnStartedAtRef.current : undefined}
                                             onCopy={handleCopyMessage}
                                             onShare={handleShareMessage}
                                             onRegenerate={handleRegenerateMessage}

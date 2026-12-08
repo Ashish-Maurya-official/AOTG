@@ -1,8 +1,8 @@
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
 import { chunkText, lexicalRetriever } from '../../rag/retrieval';
 import { utf8Length } from '../../agentCore/registry';
-import { subscribeWebProgress } from '../../agentCore/webProgressBus';
-import type { AgentPlugin, EvidenceSource, JsonValue, ToolContext, ToolResult } from '../../agentCore/types';
+import { mergeVisitingSite, subscribeWebProgress } from '../../agentCore/webProgressBus';
+import type { AgentPlugin, EvidenceSource, JsonValue, ToolContext, ToolResult, VisitingSiteInfo } from '../../agentCore/types';
 import { fuseCrossSiteEvidence } from './crossSiteFusion';
 import {
   BLOCKED_TITLE_RE,
@@ -260,8 +260,10 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
 
   context.onProgress?.({
     stage: 'visit_website',
-    statusLabel: 'Reading webpage',
+    statusLabel: 'Reading from',
     detail: targetHost,
+    activeUrl: address,
+    visitingSites: [{ url: address }],
     sources: [{ id: context.requestId, title: targetHost, url: address, fetchedAt: '' }],
   });
 
@@ -287,13 +289,17 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
       (page.text.trim().length < 80 || isJavaScriptShell(page)));
 
   if (shouldRender) {
+    const activeVisitUrl = page ? page.url : address;
     context.onProgress?.({
       stage: 'visit_website',
-      statusLabel: 'Loading dynamic page',
+      statusLabel: 'Reading from',
       detail: targetHost,
+      activeUrl: activeVisitUrl,
+      ...(page?.iconUrl ? { activeIconUrl: page.iconUrl } : {}),
+      visitingSites: [{ url: activeVisitUrl, ...(page?.iconUrl ? { iconUrl: page.iconUrl } : {}) }],
     });
     try {
-      page = await fetchPage(page ? page.url : address, context, true, context.requestId, SEARCH_TIMEOUT_MS);
+      page = await fetchPage(activeVisitUrl, context, true, context.requestId, SEARCH_TIMEOUT_MS);
     } catch (error) {
       if (context.signal.aborted) throw error;
       if (!page || page.text.trim().length < 80 || isJavaScriptShell(page)) {
@@ -325,6 +331,14 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
   if (!shouldRender && !BLOCKED_TITLE_RE.test(page.title) && isHtml && NativeAgentTools?.renderPage) {
     const quickMatch = buildPageEvidence(page, question, evidenceBudget);
     if (!quickMatch && page.text.length > 600) {
+      context.onProgress?.({
+        stage: 'visit_website',
+        statusLabel: 'Reading from',
+        detail: targetHost,
+        activeUrl: page.url,
+        ...(page.iconUrl ? { activeIconUrl: page.iconUrl } : {}),
+        visitingSites: [{ url: page.url, ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}) }],
+      });
       try {
         const rendered = await fetchPage(page.url, context, true, context.requestId, SEARCH_TIMEOUT_MS);
         if (rendered.text.trim().length >= 80 && !BLOCKED_TITLE_RE.test(rendered.title)) {
@@ -422,6 +436,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   let verifiedCount = 0;
   let waveBaseScraped = 0;
   let inWaveFetch = false;
+  let visitingSites: VisitingSiteInfo[] = [];
   const verifiedPreview: EvidenceSource[] = [];
 
   const suppliedRelated = Array.isArray(input.related_queries)
@@ -435,7 +450,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   if (!suppliedRelated.length) {
     context.onProgress?.({
       stage: 'web_search',
-      statusLabel: 'Planning searches',
+      statusLabel: 'Finding relevant sources',
       detail: 'Asking model for 10 related search queries',
       progressRatio: 0.02,
     });
@@ -474,21 +489,39 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     customLabel?: string,
     stage: 'web_search' | 'visit_website' | 'summarizing' = 'visit_website',
     customDetail?: string,
-    progressRatio?: number
+    progressRatio?: number,
+    activeUrl?: string,
+    activeIconUrl?: string
   ) => {
+    if (stage === 'visit_website' && activeUrl) {
+      visitingSites = mergeVisitingSite(visitingSites, activeUrl, activeIconUrl);
+    }
+    const lastVisited =
+      stage === 'visit_website'
+        ? (activeUrl
+            ? { url: activeUrl, iconUrl: activeIconUrl }
+            : visitingSites[visitingSites.length - 1])
+        : undefined;
     context.onProgress?.({
       stage,
-      statusLabel: customLabel ?? 'Visiting websites',
+      statusLabel: customLabel ?? 'Exploring multiple sources',
       detail:
         customDetail ??
         `Reading ${scrapedCount} of ${targetCount} websites · ${verifiedCount} verified`,
       ...(progressRatio !== undefined ? { progressRatio } : {}),
+      ...(stage === 'visit_website' && lastVisited
+        ? {
+            activeUrl: lastVisited.url,
+            ...(lastVisited.iconUrl ? { activeIconUrl: lastVisited.iconUrl } : {}),
+            visitingSites,
+          }
+        : {}),
       ...(verifiedPreview.length ? { sources: verifiedPreview.slice(0, 25) } : {}),
     });
   };
 
   emitSearchProgress(
-    'Searching the web',
+    'Exploring the web',
     'web_search',
     searchQueries.length > 1
       ? `Searching ${searchQueries.length} related queries to gather URLs`
@@ -498,14 +531,17 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   const unsubProgress = subscribeWebProgress(context.requestId, payload => {
     if (!inWaveFetch || context.signal.aborted) return;
     if (payload.batchId?.includes(':discover')) return;
-    if (typeof payload.completed === 'number') {
-      const liveScraped = Math.min(targetCount, waveBaseScraped + payload.completed);
+    if (typeof payload.completed === 'number' || typeof payload.activeUrl === 'string') {
+      const completedCount = typeof payload.completed === 'number' ? payload.completed : 0;
+      const liveScraped = Math.min(targetCount, waveBaseScraped + completedCount);
       const ratio = targetCount > 0 ? Math.min(0.85, (liveScraped / targetCount) * 0.85) : undefined;
       emitSearchProgress(
-        'Visiting websites',
+        'Gathering information',
         'visit_website',
         `Reading ${liveScraped} of ${targetCount} websites · ${verifiedCount} verified`,
-        ratio
+        ratio,
+        payload.activeUrl,
+        payload.activeIconUrl
       );
     }
   });
@@ -546,7 +582,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
     discoveredCount = candidates.length;
     targetCount = Math.min(MAX_TARGET_SITES, discoveredCount);
-    emitSearchProgress('Visiting websites', 'visit_website', `Found ${discoveredCount} candidate links`, 0.05);
+    emitSearchProgress('Exploring multiple sources', 'visit_website', `Found ${discoveredCount} candidate links`, 0.05);
 
     const queue: SearchCandidate[] = [...candidates];
     const queuedOrVisited = new Set<string>(candidates.map(c => c.url));
@@ -615,6 +651,15 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
       waveBaseScraped = scrapedCount;
       inWaveFetch = true;
+      if (waveBatch[0]?.url) {
+        emitSearchProgress(
+          'Exploring multiple sources',
+          'visit_website',
+          `Reading ${scrapedCount} of ${targetCount} websites · ${verifiedCount} verified`,
+          targetCount > 0 ? Math.min(0.85, (scrapedCount / targetCount) * 0.85) : undefined,
+          waveBatch[0].url
+        );
+      }
       let fetchedWave: ScrapedWebPage[];
       try {
         fetchedWave = await fetchWaveBatch(
@@ -627,6 +672,11 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       }
       if (context.signal.aborted) throw new Error('Request cancelled');
       scrapedCount = visitedUrls.size;
+      for (let i = 0; i < waveBatch.length; i += 1) {
+        const fetchedPage = fetchedWave[i];
+        const siteUrl = fetchedPage?.url || waveBatch[i].url;
+        visitingSites = mergeVisitingSite(visitingSites, siteUrl, fetchedPage?.iconUrl);
+      }
 
       const waveScrapedPages: ScrapedWebPage[] = [];
       for (let i = 0; i < waveBatch.length; i += 1) {
@@ -675,7 +725,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       }
 
       emitSearchProgress(
-        'Visiting websites',
+        'Picking out key details',
         'visit_website',
         `Reading ${scrapedCount} of ${targetCount} websites · ${verifiedCount} verified`,
         targetCount > 0 ? Math.min(0.85, (scrapedCount / targetCount) * 0.85) : undefined
@@ -697,13 +747,24 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
         if (verifiedCount >= 12 || (!renderQueue.length && verifiedCount >= 2)) break;
         renderedAttempted += 1;
         emitSearchProgress(
-          'Loading protected pages',
+          'Gathering information',
           'visit_website',
           `Rendering ${renderedAttempted} of ${renderCandidates.length} interactive sites`,
-          0.85 + (renderedAttempted / Math.max(1, renderCandidates.length)) * 0.08
+          0.85 + (renderedAttempted / Math.max(1, renderCandidates.length)) * 0.08,
+          candidate.url
         );
         try {
           const rendered = await fetchPage(candidate.url, context, true, context.requestId, SEARCH_TIMEOUT_MS);
+          if (rendered.iconUrl || rendered.url !== candidate.url) {
+            emitSearchProgress(
+              'Gathering information',
+              'visit_website',
+              `Rendering ${renderedAttempted} of ${renderCandidates.length} interactive sites`,
+              0.85 + (renderedAttempted / Math.max(1, renderCandidates.length)) * 0.08,
+              rendered.url,
+              rendered.iconUrl
+            );
+          }
           recordScrapedPage(rendered);
         } catch (error) {
           if (context.signal.aborted) throw error;
@@ -713,7 +774,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     }
 
     emitSearchProgress(
-      'Synthesizing sources',
+      verifiedCount > 0 ? 'Cross-checking findings' : 'Organizing findings',
       'summarizing',
       verifiedCount > 0
         ? `Comparing findings across ${verifiedCount} verified ${verifiedCount === 1 ? 'site' : 'sites'}`
@@ -798,7 +859,7 @@ const webPlugin: AgentPlugin = {
     {
       name: 'web_read',
       description: 'Read full text and links from an HTTPS page. Use another URL if info is missing, pass offset=nextOffset on long pages, or render=true for JS.',
-      statusLabel: 'Reading page…',
+      statusLabel: 'Reading from',
       parameters: {
         type: 'object',
         properties: {
@@ -815,7 +876,7 @@ const webPlugin: AgentPlugin = {
     {
       name: 'web_recall',
       description: 'Search saved offline pages on this phone.',
-      statusLabel: 'Checking saved sources…',
+      statusLabel: 'Finding relevant knowledge',
       parameters: {
         type: 'object',
         properties: {
@@ -850,7 +911,7 @@ const webPlugin: AgentPlugin = {
     {
       name: 'web_search',
       description: 'Discover links across search engines, visit and scrape up to 100 websites, and return verified passages.',
-      statusLabel: 'Searching related sites…',
+      statusLabel: 'Exploring the web',
       parameters: {
         type: 'object',
         properties: {

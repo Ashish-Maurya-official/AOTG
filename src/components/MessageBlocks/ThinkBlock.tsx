@@ -8,6 +8,7 @@ import Reanimated, {
     withTiming,
 } from 'react-native-reanimated';
 import { useTheme } from '../../theme/ThemeProvider';
+import { formatThinkingDuration } from '../AgentToolActivity';
 import { ThinkingIcon, ChevronDownIcon } from '../SharedIcons';
 
 const ACCORDION_DURATION_MS = 240;
@@ -18,9 +19,10 @@ const getAccordionEasing = () =>
 interface ThinkBlockProps {
     content: string;
     isStreaming?: boolean;
+    startedAt?: number;
 }
 
-const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = false }) => {
+const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = false, startedAt }) => {
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
 
@@ -29,6 +31,38 @@ const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = fal
     const progressSV = useSharedValue(0);
     const contentHeightSV = useSharedValue(0);
     const contentHeightRef = useRef(0);
+
+    const startMsRef = useRef<number | null>(startedAt ?? (isStreaming ? Date.now() : null));
+    const wasStreamingRef = useRef(isStreaming);
+    const [elapsedSec, setElapsedSec] = useState(() =>
+        isStreaming && startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0,
+    );
+    const [completedSec, setCompletedSec] = useState<number | null>(null);
+
+    useEffect(() => {
+        if (isStreaming) {
+            const baseStart = startedAt ?? startMsRef.current ?? Date.now();
+            startMsRef.current = baseStart;
+            wasStreamingRef.current = true;
+            const syncElapsed = () => {
+                setElapsedSec(Math.max(0, Math.floor((Date.now() - baseStart) / 1000)));
+            };
+            syncElapsed();
+            const timerId = setInterval(syncElapsed, 1000);
+            return () => {
+                clearInterval(timerId);
+            };
+        }
+
+        if (wasStreamingRef.current) {
+            wasStreamingRef.current = false;
+            const baseStart = startedAt ?? startMsRef.current;
+            if (baseStart !== null && baseStart !== undefined) {
+                setCompletedSec(Math.max(0, Math.floor((Date.now() - baseStart) / 1000)));
+            }
+        }
+        return undefined;
+    }, [isStreaming, startedAt]);
 
     useEffect(() => {
         return () => {
@@ -76,11 +110,15 @@ const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = fal
     }, [progressSV]);
 
     const headerLabel = useMemo(() => {
-        if (isStreaming) return 'Thinking...';
+        if (isStreaming) return `Thinking for ${formatThinkingDuration(elapsedSec)}`;
         const words = content.trim() ? content.trim().split(/\s+/).length : 0;
-        if (words > 0) return `Thought process · ${words} ${words === 1 ? 'word' : 'words'}`;
-        return 'Thought process';
-    }, [content, isStreaming]);
+        const prefix =
+            completedSec !== null
+                ? `Thought for ${formatThinkingDuration(completedSec)}`
+                : 'Thought process';
+        if (words > 0) return `${prefix} · ${words} ${words === 1 ? 'word' : 'words'}`;
+        return prefix;
+    }, [completedSec, content, elapsedSec, isStreaming]);
 
     const palette = useMemo(
         () => ({

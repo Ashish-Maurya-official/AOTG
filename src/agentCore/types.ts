@@ -47,11 +47,19 @@ export interface ToolResult {
   sources?: EvidenceSource[];
 }
 
+export interface VisitingSiteInfo {
+  url: string;
+  iconUrl?: string;
+}
+
 export interface ToolProgressUpdate {
   stage?: TaskStageKind;
   statusLabel?: string;
   detail?: string;
   progressRatio?: number;
+  activeUrl?: string;
+  activeIconUrl?: string;
+  visitingSites?: VisitingSiteInfo[];
   sources?: EvidenceSource[];
 }
 
@@ -89,6 +97,10 @@ export interface ToolActivity {
   detail?: string;
   progressRatio?: number;
   userMessage?: string;
+  startedAt?: number;
+  activeUrl?: string;
+  activeIconUrl?: string;
+  visitingSites?: VisitingSiteInfo[];
   mode: 'chat' | 'live';
   state: 'idle' | 'running' | 'complete' | 'partial' | 'no_evidence' | 'failed' | 'cancelled' | 'timeout';
   sources: EvidenceSource[];

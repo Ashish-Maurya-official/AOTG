@@ -115,7 +115,7 @@ describe('shared chat and voice tool execution', () => {
     expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
       state: 'running',
       stage: 'visit_website',
-      statusLabel: 'Visiting websites',
+      statusLabel: 'Exploring multiple sources',
       detail: 'Reading 46 of 100 websites · 12 verified',
     });
 
@@ -124,12 +124,19 @@ describe('shared chat and voice tool execution', () => {
       completed: 18,
       total: 25,
       succeeded: 15,
+      activeUrl: 'https://news.example.org/story',
+      activeIconUrl: 'https://news.example.org/favicon.png',
     });
     expect(activity.mock.calls.at(-1)?.[0]).toMatchObject({
       state: 'running',
       stage: 'visit_website',
-      statusLabel: 'Visiting websites',
+      statusLabel: 'Exploring multiple sources',
       detail: 'Reading 18 of 25 websites',
+      activeUrl: 'https://news.example.org/story',
+      activeIconUrl: 'https://news.example.org/favicon.png',
+      visitingSites: [
+        { url: 'https://news.example.org/story', iconUrl: 'https://news.example.org/favicon.png' },
+      ],
     });
 
     finish({ status: 'ok', content: 'Done' });

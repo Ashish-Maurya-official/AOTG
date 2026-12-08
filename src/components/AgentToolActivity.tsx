@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dimensions, LayoutChangeEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, {
@@ -13,7 +13,7 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import { extractSourceHost, groupSourcesByDomain } from '../agentCore/sourceFooter';
 import { subscribeToolActivity } from '../agentCore/toolRuntime';
-import type { TaskStageKind, ToolActivity } from '../agentCore/types';
+import type { TaskStageKind, ToolActivity, VisitingSiteInfo } from '../agentCore/types';
 import { useTheme } from '../theme/ThemeProvider';
 import GroupedSourcesBar from './GroupedSourcesBar';
 import SourcesSheetModal from './SourcesSheetModal';
@@ -25,6 +25,7 @@ const SHIMMER_BEAM_WIDTH = 96;
 const SHIMMER_WING_WIDTH = 900;
 const SHIMMER_SWEEP_MS = 1600;
 const SHIMMER_PAUSE_MS = 200;
+const VISIT_STEP_INTERVAL_MS = 110;
 const SHIMMER_START = { x: 0, y: 0.5 };
 const SHIMMER_END = { x: 1, y: 0.5 };
 
@@ -60,9 +61,16 @@ interface ShimmerStepTextProps {
   textStyle: StyleProp<TextStyle>;
   surfaceColor: string;
   isDark: boolean;
+  ellipsizeMode?: 'head' | 'middle' | 'tail' | 'clip';
 }
 
-const ShimmerStepText = memo(({ text, textStyle, surfaceColor, isDark }: ShimmerStepTextProps) => {
+const ShimmerStepText = memo(({
+  text,
+  textStyle,
+  surfaceColor,
+  isDark,
+  ellipsizeMode = 'tail',
+}: ShimmerStepTextProps) => {
   const widthSV = useSharedValue(0);
   const phaseSV = useSharedValue(0);
 
@@ -131,7 +139,7 @@ const ShimmerStepText = memo(({ text, textStyle, surfaceColor, isDark }: Shimmer
 
   return (
     <View onLayout={handleLayout} style={styles.shimmerClip}>
-      <Text style={mergedTextStyle} numberOfLines={1}>
+      <Text style={mergedTextStyle} numberOfLines={1} ellipsizeMode={ellipsizeMode}>
         {text}
       </Text>
       <Reanimated.View
@@ -155,23 +163,23 @@ const ShimmerStepText = memo(({ text, textStyle, surfaceColor, isDark }: Shimmer
 
 const ACTIVITY_LABELS: Record<ToolActivity['state'], string> = {
   idle: '',
-  running: 'Working on request',
+  running: 'Working on your request',
   complete: 'Sources ready',
   partial: 'Partial sources retrieved',
   no_evidence: 'No matching sources found',
-  timeout: 'Source request timed out',
+  timeout: 'Waiting for a connection',
   cancelled: 'Search cancelled',
   failed: 'Could not retrieve sources',
 };
 
 const STAGE_DEFAULT_LABELS: Record<TaskStageKind, string> = {
-  thinking: 'Thinking',
-  web_search: 'Searching the web',
-  visit_website: 'Visiting websites',
-  read_document: 'Reading document',
-  analyze_media: 'Analyzing attachment',
-  summarizing: 'Synthesizing sources',
-  answering: 'Answering',
+  thinking: 'Thinking it through',
+  web_search: 'Exploring the web',
+  visit_website: 'Exploring multiple sources',
+  read_document: 'Reviewing your document',
+  analyze_media: 'Understanding your image',
+  summarizing: 'Cross-checking findings',
+  answering: 'Preparing your answer',
 };
 
 function resolveStage(activity: ToolActivity): TaskStageKind {
@@ -183,9 +191,34 @@ function resolveStage(activity: ToolActivity): TaskStageKind {
   return 'thinking';
 }
 
-function resolveSingleStepLabel(activity: ToolActivity, stage: TaskStageKind): string {
+export function formatThinkingDuration(elapsedSeconds: number): string {
+  const safe = Math.max(0, Math.floor(elapsedSeconds));
+  if (safe < 60) return `${safe}s`;
+  if (safe < 3600) {
+    const mins = Math.floor(safe / 60);
+    const secs = safe % 60;
+    return `${mins}m ${secs}s`;
+  }
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  return `${hrs}h ${mins}m`;
+}
+
+function resolveSingleStepLabel(
+  activity: ToolActivity,
+  stage: TaskStageKind,
+  thinkingElapsedSeconds: number = 0
+): string {
   if (activity.state !== 'running') {
     return activity.userMessage || ACTIVITY_LABELS[activity.state];
+  }
+
+  if (stage === 'thinking') {
+    const label = activity.statusLabel?.trim();
+    if (!label || label === 'Thinking' || label === 'Thinking deeply') {
+      return `Thinking for ${formatThinkingDuration(thinkingElapsedSeconds)}`;
+    }
+    return label;
   }
 
   if (stage === 'visit_website') {
@@ -193,12 +226,12 @@ function resolveSingleStepLabel(activity: ToolActivity, stage: TaskStageKind): s
     if (sources && sources.length > 0) {
       const latestHost = extractSourceHost(sources[sources.length - 1].url);
       if (latestHost) {
-        return `Searching ${latestHost}`;
+        return `Searching on ${latestHost}`;
       }
     }
     const detail = activity.detail?.trim();
     if (detail && /^[\w.-]+\.[a-z]{2,}$/i.test(detail)) {
-      return `Searching ${detail}`;
+      return `Searching on ${detail}`;
     }
   }
 
@@ -226,6 +259,165 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
 
   const activity = activityOverride ?? liveActivity;
   const activeStage = activity ? resolveStage(activity) : 'thinking';
+  const isRunning = activity?.state === 'running';
+  const isThinkingRunning = Boolean(isRunning && activeStage === 'thinking');
+  const thinkingGenId = activity?.generationId;
+  const explicitStartMs = activity?.startedAt;
+
+  const fallbackStartRef = useRef<{ genId?: string; startMs: number }>({
+    genId: undefined,
+    startMs: 0,
+  });
+  const [thinkingElapsedSec, setThinkingElapsedSec] = useState(() =>
+    isThinkingRunning && explicitStartMs && Number.isFinite(explicitStartMs) && explicitStartMs > 0
+      ? Math.max(0, Math.floor((Date.now() - explicitStartMs) / 1000))
+      : 0
+  );
+
+  const isVisitRunning = Boolean(isRunning && activeStage === 'visit_website');
+  const visitQueueRef = useRef<VisitingSiteInfo[]>([]);
+  const seenVisitUrlsRef = useRef<{ genId?: string; seen: Set<string> }>({
+    genId: undefined,
+    seen: new Set(),
+  });
+  const visitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastVisitShownAtRef = useRef(0);
+  const currentVisitSiteRef = useRef<VisitingSiteInfo | null>(null);
+  const [currentVisitSite, setCurrentVisitSite] = useState<VisitingSiteInfo | null>(null);
+
+  const initialVisitFallback = useMemo<VisitingSiteInfo | null>(() => {
+    if (!isVisitRunning || !activity) return null;
+    if (activity.activeUrl) {
+      return { url: activity.activeUrl, iconUrl: activity.activeIconUrl };
+    }
+    const list = activity.visitingSites;
+    return list && list.length > 0 ? list[list.length - 1] : null;
+  }, [activity, isVisitRunning]);
+
+  useEffect(() => {
+    if (!isVisitRunning || !activity) {
+      if (visitTimerRef.current) {
+        clearTimeout(visitTimerRef.current);
+        visitTimerRef.current = null;
+      }
+      visitQueueRef.current = [];
+      seenVisitUrlsRef.current = { genId: undefined, seen: new Set() };
+      lastVisitShownAtRef.current = 0;
+      currentVisitSiteRef.current = null;
+      setCurrentVisitSite(null);
+      return undefined;
+    }
+
+    if (seenVisitUrlsRef.current.genId !== activity.generationId) {
+      if (visitTimerRef.current) {
+        clearTimeout(visitTimerRef.current);
+        visitTimerRef.current = null;
+      }
+      visitQueueRef.current = [];
+      seenVisitUrlsRef.current = { genId: activity.generationId, seen: new Set() };
+      lastVisitShownAtRef.current = 0;
+      currentVisitSiteRef.current = null;
+      setCurrentVisitSite(null);
+    }
+
+    const incoming: VisitingSiteInfo[] = [];
+    if (activity.visitingSites?.length) {
+      incoming.push(...activity.visitingSites);
+    }
+    if (activity.activeUrl) {
+      incoming.push({ url: activity.activeUrl, iconUrl: activity.activeIconUrl });
+    }
+
+    const { seen } = seenVisitUrlsRef.current;
+    for (const site of incoming) {
+      if (!site?.url) continue;
+      if (!seen.has(site.url)) {
+        seen.add(site.url);
+        visitQueueRef.current.push(site);
+      } else if (site.iconUrl) {
+        const qIdx = visitQueueRef.current.findIndex((item) => item.url === site.url);
+        if (qIdx >= 0 && visitQueueRef.current[qIdx].iconUrl !== site.iconUrl) {
+          visitQueueRef.current[qIdx] = { ...visitQueueRef.current[qIdx], iconUrl: site.iconUrl };
+        }
+        if (
+          currentVisitSiteRef.current?.url === site.url &&
+          currentVisitSiteRef.current.iconUrl !== site.iconUrl
+        ) {
+          const enriched = { ...currentVisitSiteRef.current, iconUrl: site.iconUrl };
+          currentVisitSiteRef.current = enriched;
+          setCurrentVisitSite(enriched);
+        }
+      }
+    }
+
+    const flushNextVisit = () => {
+      visitTimerRef.current = null;
+      if (visitQueueRef.current.length === 0) return;
+
+      const now = Date.now();
+      const sinceLast = now - lastVisitShownAtRef.current;
+      if (lastVisitShownAtRef.current > 0 && sinceLast < VISIT_STEP_INTERVAL_MS) {
+        visitTimerRef.current = setTimeout(flushNextVisit, VISIT_STEP_INTERVAL_MS - sinceLast);
+        return;
+      }
+
+      const next = visitQueueRef.current.shift()!;
+      lastVisitShownAtRef.current = now;
+      currentVisitSiteRef.current = next;
+      setCurrentVisitSite(next);
+
+      if (visitQueueRef.current.length > 0) {
+        visitTimerRef.current = setTimeout(flushNextVisit, VISIT_STEP_INTERVAL_MS);
+      }
+    };
+
+    if (!visitTimerRef.current && visitQueueRef.current.length > 0) {
+      flushNextVisit();
+    }
+
+    return undefined;
+  }, [activity, isVisitRunning]);
+
+  useEffect(() => {
+    return () => {
+      if (visitTimerRef.current) {
+        clearTimeout(visitTimerRef.current);
+        visitTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isThinkingRunning) {
+      fallbackStartRef.current = { genId: undefined, startMs: 0 };
+      setThinkingElapsedSec(0);
+      return undefined;
+    }
+
+    if (
+      explicitStartMs !== undefined &&
+      Number.isFinite(explicitStartMs) &&
+      explicitStartMs > 0
+    ) {
+      fallbackStartRef.current = { genId: thinkingGenId, startMs: explicitStartMs };
+    } else if (
+      fallbackStartRef.current.genId !== thinkingGenId ||
+      fallbackStartRef.current.startMs <= 0
+    ) {
+      fallbackStartRef.current = { genId: thinkingGenId, startMs: Date.now() };
+    }
+
+    const startMs = fallbackStartRef.current.startMs;
+    const syncElapsed = () => {
+      setThinkingElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    };
+
+    syncElapsed();
+    const timerId = setInterval(syncElapsed, 1000);
+    return () => {
+      clearInterval(timerId);
+    };
+  }, [explicitStartMs, isThinkingRunning, thinkingGenId]);
   const domainGroups = useMemo(
     () => (activity?.sources?.length ? groupSourcesByDomain(activity.sources) : []),
     [activity?.sources]
@@ -265,10 +457,40 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
     ) : null;
   }
 
-  const isRunning = activity.state === 'running';
   const isErrorLike = activity.state === 'failed' || activity.state === 'timeout';
-  const singleStepLabel = resolveSingleStepLabel(activity, activeStage);
+  const effectiveVisitingSite = isVisitRunning ? (currentVisitSite ?? initialVisitFallback) : null;
+  const singleStepLabel = resolveSingleStepLabel(activity, activeStage, thinkingElapsedSec);
   const overflowCount = Math.max(0, domainGroups.length - previewGroups.length);
+
+  const renderVisitingRow = (site: VisitingSiteInfo, isLiveMode: boolean) => {
+    const surfaceColor = isLiveMode ? colors.card : colors.background;
+    const textStyle = isLiveMode ? styles.liveStepText : styles.chatSingleText;
+    return (
+      <View testID="visiting-website-row" style={styles.visitingRow}>
+        <ShimmerStepText
+          text="Reading from"
+          textStyle={textStyle}
+          surfaceColor={surfaceColor}
+          isDark={themeMode === 'dark'}
+        />
+        <WebsiteFavicon
+          url={site.url}
+          iconUrl={site.iconUrl}
+          size={isLiveMode ? 14 : 16}
+          borderColor={surfaceColor}
+        />
+        <View style={styles.visitingUrlWrap}>
+          <ShimmerStepText
+            text={site.url}
+            textStyle={textStyle}
+            surfaceColor={surfaceColor}
+            isDark={themeMode === 'dark'}
+            ellipsizeMode="middle"
+          />
+        </View>
+      </View>
+    );
+  };
 
   if (mode === 'chat') {
     const textColor = isRunning
@@ -280,24 +502,30 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
 
     return (
       <View style={styles.chatSingleRow} accessibilityLiveRegion="polite">
-        {isRunning ? (
-          activeStage !== 'thinking' ? (
-            <TaskStageIcon stage={iconStage} color={colors.secondaryText} size={17} />
-          ) : null
+        {isRunning && effectiveVisitingSite ? (
+          renderVisitingRow(effectiveVisitingSite, false)
         ) : (
-          <AlertCircleIcon color={textColor} size={16} />
-        )}
-        {isRunning ? (
-          <ShimmerStepText
-            text={singleStepLabel}
-            textStyle={styles.chatSingleText}
-            surfaceColor={colors.background}
-            isDark={themeMode === 'dark'}
-          />
-        ) : (
-          <Text style={[styles.chatSingleText, { color: textColor }]} numberOfLines={1}>
-            {singleStepLabel}
-          </Text>
+          <>
+            {isRunning ? (
+              activeStage !== 'thinking' ? (
+                <TaskStageIcon stage={iconStage} color={colors.secondaryText} size={17} />
+              ) : null
+            ) : (
+              <AlertCircleIcon color={textColor} size={16} />
+            )}
+            {isRunning ? (
+              <ShimmerStepText
+                text={singleStepLabel}
+                textStyle={styles.chatSingleText}
+                surfaceColor={colors.background}
+                isDark={themeMode === 'dark'}
+              />
+            ) : (
+              <Text style={[styles.chatSingleText, { color: textColor }]} numberOfLines={1}>
+                {singleStepLabel}
+              </Text>
+            )}
+          </>
         )}
       </View>
     );
@@ -306,25 +534,31 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
   return (
     <View style={containerStyle} accessibilityLiveRegion="polite">
       <View style={styles.liveStepRow}>
-        {isRunning ? (
-          <TaskStageIcon stage={activeStage} color={colors.secondaryText} size={16} />
+        {isRunning && effectiveVisitingSite ? (
+          renderVisitingRow(effectiveVisitingSite, true)
         ) : (
-          <AlertCircleIcon
-            color={isErrorLike ? colors.error : colors.secondaryText}
-            size={16}
-          />
-        )}
-        {isRunning ? (
-          <ShimmerStepText
-            text={singleStepLabel}
-            textStyle={styles.liveStepText}
-            surfaceColor={colors.card}
-            isDark={themeMode === 'dark'}
-          />
-        ) : (
-          <Text style={[styles.liveStepText, { color: isErrorLike ? colors.error : colors.text }]} numberOfLines={1}>
-            {singleStepLabel}
-          </Text>
+          <>
+            {isRunning ? (
+              <TaskStageIcon stage={activeStage} color={colors.secondaryText} size={16} />
+            ) : (
+              <AlertCircleIcon
+                color={isErrorLike ? colors.error : colors.secondaryText}
+                size={16}
+              />
+            )}
+            {isRunning ? (
+              <ShimmerStepText
+                text={singleStepLabel}
+                textStyle={styles.liveStepText}
+                surfaceColor={colors.card}
+                isDark={themeMode === 'dark'}
+              />
+            ) : (
+              <Text style={[styles.liveStepText, { color: isErrorLike ? colors.error : colors.text }]} numberOfLines={1}>
+                {singleStepLabel}
+              </Text>
+            )}
+          </>
         )}
       </View>
 
@@ -381,6 +615,18 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-start',
     overflow: 'hidden',
     flexShrink: 1,
+    maxWidth: '100%',
+  },
+  visitingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+    minWidth: 0,
+  },
+  visitingUrlWrap: {
+    flex: 1,
+    minWidth: 0,
   },
   shimmerTrack: {
     position: 'absolute',

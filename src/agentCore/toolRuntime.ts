@@ -14,9 +14,10 @@ function getNativeLiveAudio():
   }
 }
 import type { ToolRegistry } from './registry';
-import type { EvidenceSource, ToolActivity } from './types';
+import type { EvidenceSource, ToolActivity, VisitingSiteInfo } from './types';
 import {
   hasWebProgressSubscriber,
+  mergeVisitingSite,
   publishWebProgress,
   type WebSearchProgressPayload,
 } from './webProgressBus';
@@ -26,6 +27,7 @@ export const areToolsAvailable = Platform.OS === 'android' && !!NativeAgentTools
 const requests = new Map<string, AbortController>();
 const abortReasons = new Map<string, 'timeout' | 'cancelled'>();
 const turnSources = new Map<string, EvidenceSource>();
+const requestVisitingSites = new Map<string, VisitingSiteInfo[]>();
 const listeners = new Set<(activity: ToolActivity) => void>();
 const enabledListeners = new Set<(value: boolean) => void>();
 let initialization: Promise<ToolRegistry> | undefined;
@@ -89,6 +91,9 @@ async function handleRequest(
   let latestStatusLabel = activity.statusLabel;
   let latestDetail = activity.detail;
   let latestProgressRatio = activity.progressRatio;
+  let latestActiveUrl = activity.activeUrl;
+  let latestActiveIconUrl = activity.activeIconUrl;
+  let latestVisitingSites = activity.visitingSites;
   const timer = setTimeout(() => {
     if (!abortReasons.has(event.requestId)) abortReasons.set(event.requestId, 'timeout');
     controller.abort();
@@ -111,12 +116,23 @@ async function handleRequest(
         if (update.statusLabel) latestStatusLabel = update.statusLabel;
         if (update.detail !== undefined) latestDetail = update.detail;
         if (update.progressRatio !== undefined) latestProgressRatio = update.progressRatio;
+        if (update.activeUrl !== undefined) latestActiveUrl = update.activeUrl;
+        if (update.activeIconUrl !== undefined) latestActiveIconUrl = update.activeIconUrl;
+        if (update.visitingSites !== undefined) latestVisitingSites = update.visitingSites;
+        if (update.stage && update.stage !== 'visit_website') {
+          latestActiveUrl = undefined;
+          latestActiveIconUrl = undefined;
+          latestVisitingSites = undefined;
+        }
         emit({
           ...activity,
           ...(latestStage ? { stage: latestStage } : {}),
           statusLabel: latestStatusLabel,
           ...(latestDetail !== undefined ? { detail: latestDetail } : {}),
           ...(latestProgressRatio !== undefined ? { progressRatio: latestProgressRatio } : {}),
+          ...(latestActiveUrl !== undefined ? { activeUrl: latestActiveUrl } : {}),
+          ...(latestActiveIconUrl !== undefined ? { activeIconUrl: latestActiveIconUrl } : {}),
+          ...(latestVisitingSites !== undefined ? { visitingSites: latestVisitingSites } : {}),
           sources: mergeTurnSources(update.sources),
         });
       },
@@ -152,6 +168,7 @@ async function handleRequest(
     clearTimeout(timer);
     controller.signal.removeEventListener('abort', rejectAbort);
     requests.delete(event.requestId);
+    requestVisitingSites.delete(event.requestId);
     const abortReason = abortReasons.get(event.requestId) ?? 'cancelled';
     abortReasons.delete(event.requestId);
     if (controller.signal.aborted) {
@@ -217,17 +234,28 @@ export function initializeTools(): Promise<ToolRegistry> {
             ? [...requests.keys()].find(id => payload.batchId === id || payload.batchId!.startsWith(`${id}:`))
             : undefined;
         if (!targetId || !requests.has(targetId) || hasWebProgressSubscriber(targetId)) return;
+        const isDiscover = Boolean(payload.batchId?.includes(':discover'));
+        const activeUrl = !isDiscover && typeof payload.activeUrl === 'string' ? payload.activeUrl : undefined;
+        const activeIconUrl =
+          !isDiscover && typeof payload.activeIconUrl === 'string' && payload.activeIconUrl
+            ? payload.activeIconUrl
+            : undefined;
+        let visitingList = requestVisitingSites.get(targetId) ?? [];
+        if (activeUrl) {
+          visitingList = mergeVisitingSite(visitingList, activeUrl, activeIconUrl);
+          requestVisitingSites.set(targetId, visitingList);
+        }
         const detail =
           typeof payload.discovered === 'number' && typeof payload.scraped === 'number' && typeof payload.total === 'number'
             ? `Reading ${payload.scraped} of ${payload.total} websites · ${payload.verified ?? 0} verified`
-            : typeof payload.completed === 'number' && typeof payload.total === 'number' && !payload.batchId?.includes(':discover')
+            : typeof payload.completed === 'number' && typeof payload.total === 'number' && !isDiscover
               ? `Reading ${payload.completed} of ${payload.total} websites`
               : undefined;
         const label =
           typeof payload.statusLabel === 'string' && payload.statusLabel
             ? payload.statusLabel
-            : detail
-              ? 'Visiting websites'
+            : detail || activeUrl
+              ? 'Exploring multiple sources'
               : undefined;
         if (!label) return;
         const progressRatio =
@@ -238,9 +266,12 @@ export function initializeTools(): Promise<ToolRegistry> {
           requestId: targetId,
           generationId: lastActivity?.requestId === targetId ? lastActivity.generationId : (activeGenerationId ?? ''),
           toolName: lastActivity?.requestId === targetId && lastActivity.toolName ? lastActivity.toolName : 'web_search',
-          stage: detail ? 'visit_website' : 'web_search',
+          stage: detail || activeUrl ? 'visit_website' : 'web_search',
           statusLabel: label,
           ...(detail ? { detail } : {}),
+          ...(activeUrl ? { activeUrl } : {}),
+          ...(activeIconUrl ? { activeIconUrl } : {}),
+          ...(visitingList.length ? { visitingSites: visitingList } : {}),
           ...(progressRatio !== undefined ? { progressRatio } : {}),
           mode: lastActivity?.requestId === targetId ? lastActivity.mode : 'chat',
           state: 'running',

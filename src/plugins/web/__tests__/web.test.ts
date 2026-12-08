@@ -566,3 +566,86 @@ it('generates 10 related search queries, searches them for URLs, visits discover
   expect(parsed.pages?.[0]?.text).toContain('verified Q>1 plasma confinement stability in 2026');
   expect(res.sources?.length).toBeGreaterThanOrEqual(1);
 });
+
+it('streams active visiting website URLs and favicons in real time for web_read and web_search', async () => {
+  const { publishWebProgress } = require('../../../agentCore/webProgressBus') as typeof import('../../../agentCore/webProgressBus');
+  const readUpdates: Array<{ stage?: string; activeUrl?: string; visitingSites?: Array<{ url: string; iconUrl?: string }> }> = [];
+
+  const readRes = await registry.execute(
+    'web_read',
+    { url: page.url, question: 'Delhi weather' },
+    {
+      ...context(),
+      onProgress: update => {
+        readUpdates.push({
+          stage: update.stage,
+          activeUrl: update.activeUrl,
+          visitingSites: update.visitingSites,
+        });
+      },
+    }
+  );
+  expect(readRes.status).toBe('ok');
+  expect(readUpdates.some(u => u.stage === 'visit_website' && u.activeUrl === page.url)).toBe(true);
+
+  const searchUpdates: Array<{ stage?: string; activeUrl?: string; activeIconUrl?: string; visitingSites?: Array<{ url: string; iconUrl?: string }> }> = [];
+  (native.fetchBatch as jest.Mock).mockImplementation(async (batchId: string, requestsJson: string) => {
+    const items = JSON.parse(requestsJson) as Array<{ id?: string; url: string }>;
+    if (!batchId.includes(':discover')) {
+      for (let i = 0; i < items.length; i += 1) {
+        publishWebProgress({
+          batchId,
+          completed: i + 1,
+          total: items.length,
+          succeeded: i + 1,
+          activeUrl: items[i].url,
+          activeIconUrl: `${new URL(items[i].url).origin}/custom-icon.png`,
+        });
+      }
+    }
+    return JSON.stringify(
+      items.map(item => {
+        if (item.url.includes('duckduckgo.com') || item.url.includes('bing.com') || item.url.includes('mojeek.com')) {
+          return {
+            ...page,
+            url: item.url,
+            links: [
+              { url: 'https://alpha.example.org/delhi-report', title: 'Delhi Alpha' },
+              { url: 'https://beta.example.org/delhi-forecast', title: 'Delhi Beta' },
+            ],
+          };
+        }
+        return {
+          ...page,
+          url: item.url,
+          iconUrl: `${new URL(item.url).origin}/custom-icon.png`,
+          text: 'Published: 2026-12-08. Delhi weather is sunny at 25 degrees across all stations.',
+          links: [],
+        };
+      })
+    );
+  });
+
+  const searchRes = await registry.execute(
+    'web_search',
+    { query: 'Delhi weather', subject: 'Delhi' },
+    {
+      ...context(),
+      maxResultBytes: 12000,
+      onProgress: update => {
+        searchUpdates.push({
+          stage: update.stage,
+          activeUrl: update.activeUrl,
+          activeIconUrl: update.activeIconUrl,
+          visitingSites: update.visitingSites,
+        });
+      },
+    }
+  );
+  expect(searchRes.status).toBe('ok');
+  const seenUrls = new Set(searchUpdates.map(u => u.activeUrl).filter(Boolean));
+  expect(seenUrls.has('https://alpha.example.org/delhi-report')).toBe(true);
+  expect(seenUrls.has('https://beta.example.org/delhi-forecast')).toBe(true);
+  const lastVisitUpdate = [...searchUpdates].reverse().find(u => u.stage === 'visit_website');
+  expect(lastVisitUpdate?.visitingSites?.some(s => s.iconUrl === 'https://beta.example.org/custom-icon.png')).toBe(true);
+});

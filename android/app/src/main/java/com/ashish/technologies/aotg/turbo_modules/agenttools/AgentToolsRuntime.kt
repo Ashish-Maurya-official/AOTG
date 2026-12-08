@@ -1,7 +1,6 @@
 package com.ashish.technologies.aotg.turbo_modules.agenttools
 
 import android.content.Context
-import android.os.SystemClock
 import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAssistantConfigStore
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
@@ -18,6 +17,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -185,28 +185,23 @@ internal object AgentToolsRuntime {
             try {
                 val completed = AtomicInteger(0)
                 val succeeded = AtomicInteger(0)
-                val emitLock = Any()
-                var lastEmitMs = 0L
 
-                fun maybeEmitProgress(force: Boolean) {
+                fun emitSiteProgress(activeUrl: String? = null, activeIconUrl: String? = null) {
                     val done = completed.get()
                     val ok = succeeded.get()
-                    val now = SystemClock.elapsedRealtime()
-                    val shouldEmit = synchronized(emitLock) {
-                        if (force || done == total || done % 2 == 1 || now - lastEmitMs >= 120L) {
-                            lastEmitMs = now
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    if (shouldEmit && context.hasActiveReactInstance()) {
+                    if (context.hasActiveReactInstance()) {
                         context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
                             .emit("onWebSearchProgress", Arguments.createMap().apply {
                                 putString("batchId", batchId)
                                 putInt("completed", done)
                                 putInt("total", total)
                                 putInt("succeeded", ok)
+                                if (!activeUrl.isNullOrBlank()) {
+                                    putString("activeUrl", activeUrl)
+                                }
+                                if (!activeIconUrl.isNullOrBlank()) {
+                                    putString("activeIconUrl", activeIconUrl)
+                                }
                             })
                     }
                 }
@@ -229,12 +224,19 @@ internal object AgentToolsRuntime {
                             null
                         }
 
+                        var visitedUrl = rawUrl
+                        var visitedIconUrl: String? = null
+                        var wasCancelled = false
                         try {
                             web.prepare(reqId)
                             val jsonStr = web.fetch(reqId, rawUrl, formParams = formMap)
                             succeeded.incrementAndGet()
-                            JSONObject(jsonStr)
+                            JSONObject(jsonStr).also { parsed ->
+                                parsed.optString("url").takeIf { it.isNotBlank() }?.let { visitedUrl = it }
+                                parsed.optString("iconUrl").takeIf { it.isNotBlank() }?.let { visitedIconUrl = it }
+                            }
                         } catch (cancelErr: CancellationException) {
+                            wasCancelled = true
                             throw cancelErr
                         } catch (err: Exception) {
                             val msg = safeWebMessage(err, "ERR_FETCH_FAILED")
@@ -249,13 +251,15 @@ internal object AgentToolsRuntime {
                                 web.release(reqId)
                             }
                             completed.incrementAndGet()
-                            maybeEmitProgress(force = false)
+                            if (!wasCancelled && isActive && visitedUrl.isNotBlank()) {
+                                emitSiteProgress(activeUrl = visitedUrl, activeIconUrl = visitedIconUrl)
+                            }
                         }
                     }
                 }
 
                 val resolved = deferredResults.awaitAll()
-                maybeEmitProgress(force = true)
+                emitSiteProgress()
                 val out = JSONArray()
                 resolved.forEach { out.put(it) }
                 if (settled.compareAndSet(false, true)) promise.resolve(out.toString())
