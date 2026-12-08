@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
 import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
+import { CodeTokenKind, getCodePalette, tokenizeCode } from './codeSyntaxHighlighter';
 
 interface CodeBlockProps {
     content: string;
@@ -80,8 +81,9 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
         return lineCount > 0 ? `${base} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}` : base;
     }, [content, language, title]);
 
-    const { containerStyle, codeTextStyle } = useMemo(
-        () => ({
+    const { containerStyle, codeTextStyle, tokenStyles } = useMemo(() => {
+        const palette = getCodePalette(isDark, colors.text);
+        return {
             containerStyle: [
                 styles.container,
                 {
@@ -91,10 +93,42 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
             ],
             codeTextStyle: [
                 styles.codeText,
-                { color: isDark ? '#E5E7EB' : colors.text },
+                { color: palette.plain },
             ],
-        }),
-        [colors.text, isDark],
+            tokenStyles: {
+                plain: { color: palette.plain },
+                comment: { color: palette.comment },
+                control: { color: palette.control },
+                keyword: { color: palette.keyword },
+                constant: { color: palette.constant },
+                string: { color: palette.string },
+                number: { color: palette.number },
+                type: { color: palette.type },
+                function: { color: palette.function },
+                property: { color: palette.property },
+                tag: { color: palette.tag },
+                attribute: { color: palette.attribute },
+                operator: { color: palette.operator },
+            } as Record<CodeTokenKind, { color: string }>,
+        };
+    }, [colors.text, isDark]);
+
+    const tokens = useMemo(() => tokenizeCode(content, language), [content, language]);
+
+    const renderedContent = useMemo(
+        () =>
+            tokens.length > 0
+                ? tokens.map((token, i) =>
+                    token.kind === 'plain' ? (
+                        token.text
+                    ) : (
+                        <Text key={i} style={tokenStyles[token.kind]}>
+                            {token.text}
+                        </Text>
+                    ),
+                )
+                : content,
+        [content, tokenStyles, tokens],
     );
 
     return (
@@ -115,13 +149,13 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
                     showsHorizontalScrollIndicator={true}
                     contentContainerStyle={styles.scrollContent}>
                     <Text selectable style={codeTextStyle}>
-                        {content}
+                        {renderedContent}
                     </Text>
                 </ScrollView>
             ) : (
                 <View style={styles.wrapContent}>
                     <Text selectable style={codeTextStyle}>
-                        {content}
+                        {renderedContent}
                     </Text>
                 </View>
             )}
