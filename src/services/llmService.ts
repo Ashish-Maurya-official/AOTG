@@ -5,7 +5,11 @@ import NativeLLM, {
   ContextUsage,
 } from '../native/turbo_modules/LLM/NativeLLM';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
-import { extractLastTwoChats, type SeedTurn } from '../prompts/contextBuilders';
+import {
+  buildSessionSeedHistory,
+  extractLastTwoChats,
+  type SeedTurn,
+} from '../prompts/contextBuilders';
 import type { ChatMessage } from './chatStorageService';
 
 export type { ContextUsage };
@@ -860,9 +864,18 @@ class LLMServiceImpl {
       enableTools?: boolean;
       excludeMessageId?: string;
       ownerId?: string;
+      maxHistoryTokens?: number;
+      maxPairs?: number;
     },
   ): Promise<boolean> {
-    const seedHistory = extractLastTwoChats(messages, opts?.excludeMessageId).toSeedMessages();
+    const seedHistory =
+      opts?.maxHistoryTokens !== undefined || opts?.maxPairs !== undefined
+        ? buildSessionSeedHistory(messages, {
+            excludeMessageId: opts?.excludeMessageId,
+            maxHistoryTokens: opts?.maxHistoryTokens,
+            maxPairs: opts?.maxPairs,
+          }).turns
+        : extractLastTwoChats(messages, opts?.excludeMessageId).toSeedMessages();
     return this.configureConversation(
       {
         systemInstruction,

@@ -4,16 +4,19 @@ import {
     BackHandler,
     FlatList,
     Image,
+    Modal,
     NativeModules,
     PanResponder,
     Platform,
     Pressable,
+    Share,
     StyleSheet,
     Text,
+    TextInput,
     View,
     useWindowDimensions,
 } from 'react-native';
-import { notifyAlert } from '../services/appNotificationService';
+import { notifyAlert, showAppToast } from '../services/appNotificationService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
 import LinearGradient from 'react-native-linear-gradient';
@@ -34,7 +37,21 @@ import { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
 import LLMService from '../services/llmService';
 import { AgentIcon, CloseIcon, PlusIcon } from './SharedIcons';
-import { ChatSession, deleteSession, loadSessions } from '../services/chatStorageService';
+import {
+    ChatSession,
+    ChatSessionSummary,
+    deleteSession,
+    formatSessionAsMarkdown,
+    loadSessionById,
+    loadSessionIndex,
+    loadSessions,
+    renameSession,
+    searchSessions,
+    subscribeSessionChanges,
+    toggleArchiveSession,
+    togglePinSession,
+} from '../services/chatStorageService';
+import { DEFAULT_PERSONALIZATION_STATE } from '../services/personalizationService';
 import NativeMemory from '../native/turbo_modules/Memory/NativeMemory';
 import OneUiFluidProgressBar from './OneUiFluidProgressBar';
 
@@ -162,12 +179,50 @@ const SettingsGearIcon = memo(({ color, size = 18 }: { color: string; size?: num
     </Svg>
 ));
 
+const SearchLensIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Circle cx={11} cy={11} r={7} stroke={color} strokeWidth={2} />
+        <Path d="M20 20l-3.5-3.5" stroke={color} strokeWidth={2} strokeLinecap="round" />
+    </Svg>
+));
+
+const PinGlyphIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Path
+            d="M15 4l5 5-3.5 3.5L17 17l-4.5-4.5L7 18l-1-1 5.5-5.5L7 7l4.5.5L15 4z"
+            stroke={color}
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+        />
+    </Svg>
+));
+
+const MoreHorizontalIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Circle cx={6} cy={12} r={1.6} fill={color} />
+        <Circle cx={12} cy={12} r={1.6} fill={color} />
+        <Circle cx={18} cy={12} r={1.6} fill={color} />
+    </Svg>
+));
+
+const PersonalizeUserIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+        <Circle cx={12} cy={8} r={4} stroke={color} strokeWidth={1.8} />
+        <Path d="M5 20a7 7 0 0 1 14 0" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
+    </Svg>
+));
+
 // ── Types ───────────────────────────────────────────────────────────
+
+type HistoryFilter = 'all' | 'pinned' | 'archived';
 
 interface ChatItemData {
     id: string;
     title: string;
     time: string;
+    pinned?: boolean;
+    archived?: boolean;
     isActive?: boolean;
 }
 
@@ -180,6 +235,7 @@ export interface DrawerMenuProps {
     onClose: () => void;
     onOpenAgent?: () => void;
     onOpenSettings?: () => void;
+    onOpenPersonalization?: () => void;
     onNewChat?: () => void;
     onOpenModelSelector?: () => void;
     activeSessionId?: string | null;
@@ -259,9 +315,12 @@ interface DrawerTelemetryFooterProps {
     activeDisplayModelSize?: string;
     isModelActiveInMemory: boolean;
     realHardwareLabel: string;
+    personalizationLabel: string;
+    personalizationBadge: string;
     themeStyles: DrawerThemeStyles;
     onToggleTheme: () => void;
     onOpenSettings: () => void;
+    onOpenPersonalization?: () => void;
 }
 
 const DrawerTelemetryFooter = memo(
@@ -274,9 +333,12 @@ const DrawerTelemetryFooter = memo(
         activeDisplayModelSize,
         isModelActiveInMemory,
         realHardwareLabel,
+        personalizationLabel,
+        personalizationBadge,
         themeStyles,
         onToggleTheme,
         onOpenSettings,
+        onOpenPersonalization,
     }: DrawerTelemetryFooterProps) => {
         const [telemetry, setTelemetry] = useState<RealMemoryTelemetry>({
             totalGB: 8.0,
@@ -470,6 +532,30 @@ const DrawerTelemetryFooter = memo(
                     </View>
                 </View>
 
+                {onOpenPersonalization ? (
+                    <Pressable
+                        testID="drawer-personalization-shortcut"
+                        accessibilityRole="button"
+                        accessibilityLabel="Open Personalization and Memory"
+                        onPress={onOpenPersonalization}
+                        style={[styles.personalizationBar, themeStyles.subSurface]}>
+                        <View style={styles.personalizationBarLeft}>
+                            <PersonalizeUserIcon color={primaryInk} size={14} />
+                            <Text
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                style={[styles.personalizationBarTitle, themeStyles.primaryText]}>
+                                {personalizationLabel}
+                            </Text>
+                        </View>
+                        <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
+                            <Text numberOfLines={1} style={[styles.navBadgeText, themeStyles.secondaryText]}>
+                                {personalizationBadge}
+                            </Text>
+                        </View>
+                    </Pressable>
+                ) : null}
+
                 {/* Device Info & Theme / Settings Quick Controls */}
                 <View style={styles.deviceRow}>
                     <View style={styles.deviceInfoGroup}>
@@ -516,14 +602,27 @@ interface DrawerChatItemProps {
     mutedInk: string;
     themeStyles: DrawerThemeStyles;
     onPress: (id: string) => void;
+    onOpenActions?: (item: ChatItemData) => void;
     onDelete?: (id: string, title: string) => void;
 }
 
 const DrawerChatItem = memo(
-    ({ item, primaryInk, mutedInk, themeStyles, onPress, onDelete }: DrawerChatItemProps) => {
+    ({ item, primaryInk, mutedInk, themeStyles, onPress, onOpenActions, onDelete }: DrawerChatItemProps) => {
         const handlePress = useCallback(() => {
             onPress(item.id);
         }, [item.id, onPress]);
+
+        const handleLongPress = useCallback(() => {
+            onOpenActions?.(item);
+        }, [item, onOpenActions]);
+
+        const handleActionsPress = useCallback(
+            (e: any) => {
+                e?.stopPropagation?.();
+                onOpenActions?.(item);
+            },
+            [item, onOpenActions],
+        );
 
         const handleDelete = useCallback(
             (e: any) => {
@@ -543,10 +642,14 @@ const DrawerChatItem = memo(
         );
 
         return (
-            <Pressable style={getRowStyle} onPress={handlePress}>
+            <Pressable style={getRowStyle} onPress={handlePress} onLongPress={handleLongPress}>
                 {item.isActive ? <View style={[styles.activeAccentBar, themeStyles.accentBar]} /> : null}
                 <View style={styles.chatIconWrapper}>
-                    <ChatBubbleIcon color={item.isActive ? primaryInk : mutedInk} size={15} />
+                    {item.pinned ? (
+                        <PinGlyphIcon color={primaryInk} size={14} />
+                    ) : (
+                        <ChatBubbleIcon color={item.isActive ? primaryInk : mutedInk} size={15} />
+                    )}
                 </View>
                 <Text
                     style={[
@@ -561,6 +664,16 @@ const DrawerChatItem = memo(
                 <Text style={[styles.chatTime, item.isActive ? themeStyles.primaryText : themeStyles.secondaryText]}>
                     {item.time}
                 </Text>
+                {onOpenActions ? (
+                    <Pressable
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Manage chat ${item.title}`}
+                        onPress={handleActionsPress}
+                        style={styles.chatDeleteBtn}>
+                        <MoreHorizontalIcon size={13} color={mutedInk} />
+                    </Pressable>
+                ) : null}
                 {onDelete ? (
                     <Pressable
                         hitSlop={8}
@@ -601,6 +714,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     onClose,
     onOpenAgent,
     onOpenSettings,
+    onOpenPersonalization,
     onNewChat,
     onOpenModelSelector,
     activeSessionId,
@@ -625,10 +739,16 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     const drawerWidthRef = useRef(drawerWidth);
     drawerWidthRef.current = drawerWidth;
 
-    const [sessions, setSessions] = useState<ChatSession[]>([]);
+    const [sessions, setSessions] = useState<Array<ChatSessionSummary | ChatSession>>([]);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('all');
+    const [actionTarget, setActionTarget] = useState<ChatItemData | null>(null);
+    const [isRenaming, setIsRenaming] = useState(false);
+    const [renameDraft, setRenameDraft] = useState('');
     const [isPointerActive, setIsPointerActive] = useState(isVisible);
     const [isOpenSettled, setIsOpenSettled] = useState(isVisible);
 
+    const historyReqSeqRef = useRef(0);
     const isClosingRef = useRef(false);
     const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -652,13 +772,42 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
     useEffect(() => clearTimers, [clearTimers]);
 
+    const refreshHistory = useCallback(
+        (queryText: string = searchQuery, filterMode: HistoryFilter = historyFilter) => {
+            const seq = ++historyReqSeqRef.current;
+            const trimmed = queryText.trim();
+            const loader =
+                trimmed.length > 0 && typeof searchSessions === 'function'
+                    ? searchSessions(trimmed, { includeArchived: filterMode === 'archived' })
+                    : typeof loadSessionIndex === 'function'
+                        ? loadSessionIndex()
+                        : loadSessions();
+            loader
+                .then((list) => {
+                    if (historyReqSeqRef.current === seq) {
+                        setSessions(list);
+                    }
+                })
+                .catch(() => {});
+        },
+        [historyFilter, searchQuery],
+    );
+
     useEffect(() => {
         if (isVisible) {
-            loadSessions()
-                .then(setSessions)
-                .catch(() => {});
+            refreshHistory(searchQuery, historyFilter);
         }
-    }, [isVisible]);
+    }, [historyFilter, isVisible, refreshHistory, searchQuery]);
+
+    useEffect(() => {
+        if (!isVisible || typeof subscribeSessionChanges !== 'function') return undefined;
+        return subscribeSessionChanges(() => {
+            refreshHistory(searchQuery, historyFilter);
+        });
+    }, [historyFilter, isVisible, refreshHistory, searchQuery]);
+
+    const personalization =
+        useSelector((state: RootState) => state.personalization) ?? DEFAULT_PERSONALIZATION_STATE;
 
     const selectedModelId = useSelector((state: RootState) => state.llm.selectedModelId);
     const loadedModelId = useSelector((state: RootState) => state.llm.loadedModelId);
@@ -877,14 +1026,13 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                         onPress: async () => {
                             await deleteSession(id);
                             onDeleteSession?.(id);
-                            const updated = await loadSessions();
-                            setSessions(updated);
+                            refreshHistory(searchQuery, historyFilter);
                         },
                     },
                 ],
             );
         },
-        [onDeleteSession],
+        [historyFilter, onDeleteSession, refreshHistory, searchQuery],
     );
 
     const handleOpenSettings = useCallback(() => {
@@ -893,6 +1041,98 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         });
     }, [closeDrawer, onOpenSettings]);
 
+    const handleOpenPersonalization = useCallback(() => {
+        if (!onOpenPersonalization) return;
+        closeDrawer(() => {
+            onOpenPersonalization();
+        });
+    }, [closeDrawer, onOpenPersonalization]);
+
+    const handleOpenActions = useCallback((item: ChatItemData) => {
+        setActionTarget(item);
+        setRenameDraft(item.title);
+        setIsRenaming(false);
+    }, []);
+
+    const handleCloseActions = useCallback(() => {
+        setActionTarget(null);
+        setIsRenaming(false);
+    }, []);
+
+    const handleTogglePinAction = useCallback(async () => {
+        if (!actionTarget) return;
+        const nextPinned = await togglePinSession(actionTarget.id);
+        setActionTarget(null);
+        refreshHistory(searchQuery, historyFilter);
+        showAppToast({
+            title: nextPinned ? 'Conversation pinned' : 'Conversation unpinned',
+            message: actionTarget.title,
+            tone: 'info',
+            durationMs: 2000,
+        });
+    }, [actionTarget, historyFilter, refreshHistory, searchQuery]);
+
+    const handleStartRenameAction = useCallback(() => {
+        if (!actionTarget) return;
+        setRenameDraft(actionTarget.title);
+        setIsRenaming(true);
+    }, [actionTarget]);
+
+    const handleSaveRenameAction = useCallback(async () => {
+        if (!actionTarget) return;
+        const updated = await renameSession(actionTarget.id, renameDraft);
+        setActionTarget(null);
+        setIsRenaming(false);
+        if (updated) {
+            refreshHistory(searchQuery, historyFilter);
+        }
+    }, [actionTarget, historyFilter, refreshHistory, renameDraft, searchQuery]);
+
+    const handleExportMarkdownAction = useCallback(async () => {
+        if (!actionTarget) return;
+        const target = actionTarget;
+        setActionTarget(null);
+        const full =
+            typeof loadSessionById === 'function'
+                ? await loadSessionById(target.id)
+                : (await loadSessions()).find((s) => s.id === target.id) ?? null;
+        if (!full) return;
+        const markdown = formatSessionAsMarkdown(full);
+        await Share.share({ message: markdown, title: full.title });
+    }, [actionTarget]);
+
+    const handleToggleArchiveAction = useCallback(async () => {
+        if (!actionTarget) return;
+        const nextArchived = await toggleArchiveSession(actionTarget.id);
+        setActionTarget(null);
+        refreshHistory(searchQuery, historyFilter);
+        showAppToast({
+            title: nextArchived ? 'Conversation archived' : 'Conversation restored',
+            message: actionTarget.title,
+            tone: 'info',
+            durationMs: 2000,
+        });
+    }, [actionTarget, historyFilter, refreshHistory, searchQuery]);
+
+    const handleDeleteFromActions = useCallback(() => {
+        if (!actionTarget) return;
+        const target = actionTarget;
+        setActionTarget(null);
+        handleDeleteChat(target.id, target.title);
+    }, [actionTarget, handleDeleteChat]);
+
+    const handleSelectAllFilter = useCallback(() => setHistoryFilter('all'), []);
+    const handleSelectPinnedFilter = useCallback(() => setHistoryFilter('pinned'), []);
+    const handleSelectArchivedFilter = useCallback(() => setHistoryFilter('archived'), []);
+    const handleClearSearch = useCallback(() => setSearchQuery(''), []);
+
+    const showFilterStrip = useMemo(
+        () =>
+            historyFilter !== 'all' ||
+            sessions.some((s) => Boolean(s.pinned) || Boolean(s.archived)),
+        [historyFilter, sessions],
+    );
+
     const historyEntries = useMemo<DrawerHistoryEntry[]>(() => {
         const now = new Date();
         const startOfToday = new Date(
@@ -900,6 +1140,10 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             now.getMonth(),
             now.getDate(),
         ).getTime();
+        const dayMs = 24 * 60 * 60 * 1000;
+        const startOfYesterday = startOfToday - dayMs;
+        const startOfSevenDaysAgo = startOfToday - 7 * dayMs;
+        const startOfThirtyDaysAgo = startOfToday - 30 * dayMs;
 
         const formatTime = (timestamp: number): string => {
             const diffMs = Math.max(0, Date.now() - timestamp);
@@ -911,48 +1155,95 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             return `${diffDays}d`;
         };
 
+        const trimmedQuery = searchQuery.trim().toLowerCase();
+        const matchesQuery = (s: ChatSessionSummary | ChatSession): boolean => {
+            if (!trimmedQuery || typeof searchSessions === 'function') return true;
+            return (
+                (s.title || '').toLowerCase().includes(trimmedQuery) ||
+                (s.lastPreview || '').toLowerCase().includes(trimmedQuery)
+            );
+        };
+
+        const toChatItem = (s: ChatSessionSummary | ChatSession): ChatItemData => ({
+            id: s.id,
+            title: s.title || 'Untitled Chat',
+            time: formatTime(s.updatedAt || s.createdAt),
+            pinned: Boolean(s.pinned),
+            archived: Boolean(s.archived),
+            isActive: s.id === activeSessionId,
+        });
+
+        const pushSection = (
+            entries: DrawerHistoryEntry[],
+            id: string,
+            title: string,
+            items: ChatItemData[],
+        ) => {
+            if (items.length === 0) return;
+            entries.push({
+                kind: 'header',
+                id,
+                title,
+                badge: `${items.length} SESSIONS`,
+            });
+            items.forEach((chat) => entries.push({ kind: 'chat', id: chat.id, chat }));
+        };
+
+        if (historyFilter === 'archived') {
+            const archived = sessions
+                .filter((s) => Boolean(s.archived) && matchesQuery(s))
+                .map(toChatItem);
+            const entries: DrawerHistoryEntry[] = [];
+            pushSection(entries, 'section-archived', 'ARCHIVED', archived);
+            return entries;
+        }
+
+        if (historyFilter === 'pinned') {
+            const pinned = sessions
+                .filter((s) => !s.archived && Boolean(s.pinned) && matchesQuery(s))
+                .map(toChatItem);
+            const entries: DrawerHistoryEntry[] = [];
+            pushSection(entries, 'section-pinned', 'PINNED', pinned);
+            return entries;
+        }
+
+        const pinned: ChatItemData[] = [];
         const today: ChatItemData[] = [];
-        const previous: ChatItemData[] = [];
+        const yesterday: ChatItemData[] = [];
+        const previous7: ChatItemData[] = [];
+        const previous30: ChatItemData[] = [];
+        const older: ChatItemData[] = [];
 
         sessions.forEach((s) => {
-            const item: ChatItemData = {
-                id: s.id,
-                title: s.title || 'Untitled Chat',
-                time: formatTime(s.updatedAt || s.createdAt),
-                isActive: s.id === activeSessionId,
-            };
-            if ((s.updatedAt || s.createdAt) >= startOfToday) {
+            if (s.archived || !matchesQuery(s)) return;
+            const item = toChatItem(s);
+            if (s.pinned) {
+                pinned.push(item);
+                return;
+            }
+            const ts = s.updatedAt || s.createdAt;
+            if (ts >= startOfToday) {
                 today.push(item);
+            } else if (ts >= startOfYesterday) {
+                yesterday.push(item);
+            } else if (ts >= startOfSevenDaysAgo) {
+                previous7.push(item);
+            } else if (ts >= startOfThirtyDaysAgo) {
+                previous30.push(item);
             } else {
-                previous.push(item);
+                older.push(item);
             }
         });
 
         const entries: DrawerHistoryEntry[] = [];
-        if (today.length > 0) {
-            entries.push({
-                kind: 'header',
-                id: 'section-today',
-                title: 'TODAY',
-                badge: `${today.length} SESSIONS`,
-            });
-            today.forEach((chat) =>
-                entries.push({ kind: 'chat', id: chat.id, chat }),
-            );
-        }
-        if (previous.length > 0) {
-            entries.push({
-                kind: 'header',
-                id: 'section-previous',
-                title: 'PREVIOUS 7 DAYS',
-                badge: `${previous.length} SESSIONS`,
-            });
-            previous.forEach((chat) =>
-                entries.push({ kind: 'chat', id: chat.id, chat }),
-            );
-        }
+        pushSection(entries, 'section-pinned', 'PINNED', pinned);
+        pushSection(entries, 'section-today', 'TODAY', today);
+        pushSection(entries, 'section-yesterday', 'YESTERDAY', yesterday);
+        pushSection(entries, 'section-previous', 'PREVIOUS 7 DAYS', previous7);
+        pushSection(entries, 'section-previous-30', 'PREVIOUS 30 DAYS', previous30);
+        pushSection(entries, 'section-older', 'OLDER', older);
         return entries;
-    }, [sessions, activeSessionId]);
+    }, [activeSessionId, historyFilter, searchQuery, sessions]);
 
     const realBackendTag = useMemo(() => {
         if (isModelActiveInMemory) {
@@ -1148,22 +1439,29 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     mutedInk={mutedInk}
                     themeStyles={themeStyles}
                     onPress={handleSelectChat}
+                    onOpenActions={handleOpenActions}
                     onDelete={handleDeleteChat}
                 />
             );
         },
-        [handleDeleteChat, handleSelectChat, mutedInk, primaryInk, themeStyles],
+        [handleDeleteChat, handleOpenActions, handleSelectChat, mutedInk, primaryInk, themeStyles],
     );
 
     const emptyHistoryComponent = useMemo(
         () => (
             <View style={styles.emptyContainer}>
                 <Text style={[styles.emptyHistoryText, themeStyles.secondaryText]}>
-                    No conversations yet. Start a chat to see history.
+                    {searchQuery.trim()
+                        ? 'No matching conversations found.'
+                        : historyFilter === 'archived'
+                            ? 'No archived conversations.'
+                            : historyFilter === 'pinned'
+                                ? 'No pinned conversations yet.'
+                                : 'No conversations yet. Start a chat to see history.'}
                 </Text>
             </View>
         ),
-        [themeStyles.secondaryText],
+        [historyFilter, searchQuery, themeStyles.secondaryText],
     );
 
     return (
@@ -1320,6 +1618,79 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                             </View>
                         </Pressable>
                     </View>
+
+                    {/* History Search & Filter Strip */}
+                    <View style={[styles.searchBoxRow, themeStyles.subSurface]}>
+                        <SearchLensIcon color={mutedInk} size={14} />
+                        <TextInput
+                            testID="drawer-history-search"
+                            value={searchQuery}
+                            onChangeText={setSearchQuery}
+                            placeholder="Search conversations..."
+                            placeholderTextColor={mutedInk}
+                            style={[styles.searchInput, themeStyles.primaryText]}
+                        />
+                        {searchQuery.length > 0 ? (
+                            <Pressable
+                                hitSlop={8}
+                                accessibilityRole="button"
+                                accessibilityLabel="Clear history search"
+                                onPress={handleClearSearch}
+                                style={styles.searchClearBtn}>
+                                <CloseIcon size={12} color={mutedInk} />
+                            </Pressable>
+                        ) : null}
+                    </View>
+
+                    {showFilterStrip ? (
+                        <View style={styles.filterPillsRow}>
+                            <Pressable
+                                onPress={handleSelectAllFilter}
+                                accessibilityRole="button"
+                                style={[
+                                    styles.filterChip,
+                                    historyFilter === 'all' ? themeStyles.pillSolid : themeStyles.pillSubtle,
+                                ]}>
+                                <Text
+                                    style={[
+                                        styles.filterChipText,
+                                        historyFilter === 'all' ? themeStyles.pillSolidText : themeStyles.secondaryText,
+                                    ]}>
+                                    All
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                onPress={handleSelectPinnedFilter}
+                                accessibilityRole="button"
+                                style={[
+                                    styles.filterChip,
+                                    historyFilter === 'pinned' ? themeStyles.pillSolid : themeStyles.pillSubtle,
+                                ]}>
+                                <Text
+                                    style={[
+                                        styles.filterChipText,
+                                        historyFilter === 'pinned' ? themeStyles.pillSolidText : themeStyles.secondaryText,
+                                    ]}>
+                                    Pinned
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                onPress={handleSelectArchivedFilter}
+                                accessibilityRole="button"
+                                style={[
+                                    styles.filterChip,
+                                    historyFilter === 'archived' ? themeStyles.pillSolid : themeStyles.pillSubtle,
+                                ]}>
+                                <Text
+                                    style={[
+                                        styles.filterChipText,
+                                        historyFilter === 'archived' ? themeStyles.pillSolidText : themeStyles.secondaryText,
+                                    ]}>
+                                    Archived
+                                </Text>
+                            </Pressable>
+                        </View>
+                    ) : null}
                 </View>
 
                 {/* Virtualized Grouped Session History */}
@@ -1347,11 +1718,119 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     activeDisplayModelSize={activeDisplayModel?.size}
                     isModelActiveInMemory={isModelActiveInMemory}
                     realHardwareLabel={realHardwareLabel}
+                    personalizationLabel={personalization.displayName || 'Personalization & Memory'}
+                    personalizationBadge={
+                        personalization.enabled
+                            ? `${personalization.memories.length} Saved`
+                            : 'Paused'
+                    }
                     themeStyles={themeStyles}
                     onToggleTheme={handleToggleTheme}
                     onOpenSettings={handleOpenSettings}
+                    onOpenPersonalization={onOpenPersonalization ? handleOpenPersonalization : undefined}
                 />
             </Reanimated.View>
+
+            {/* Frosted Conversation Actions / Rename Modal */}
+            <Modal
+                visible={actionTarget !== null}
+                transparent
+                animationType="fade"
+                onRequestClose={handleCloseActions}>
+                <View style={[styles.actionModalBackdrop, themeStyles.backdropBg]}>
+                    <View
+                        style={[
+                            styles.actionModalCard,
+                            isTablet ? styles.actionModalCardTablet : null,
+                            themeStyles.drawerSurface,
+                        ]}>
+                        <View style={styles.actionModalHeader}>
+                            <Text
+                                numberOfLines={1}
+                                style={[styles.actionModalTitle, themeStyles.primaryText]}>
+                                {isRenaming ? 'Rename Conversation' : actionTarget?.title || ''}
+                            </Text>
+                            <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel="Close Conversation Actions"
+                                onPress={handleCloseActions}
+                                style={[styles.closeButton, themeStyles.subSurface]}>
+                                <CloseIcon size={13} color={mutedInk} />
+                            </Pressable>
+                        </View>
+
+                        {isRenaming ? (
+                            <View style={styles.renameSection}>
+                                <TextInput
+                                    testID="drawer-rename-input"
+                                    value={renameDraft}
+                                    onChangeText={setRenameDraft}
+                                    placeholder="Conversation title..."
+                                    placeholderTextColor={mutedInk}
+                                    maxLength={64}
+                                    autoFocus
+                                    style={[styles.renameInput, themeStyles.subSurface, themeStyles.primaryText]}
+                                />
+                                <View style={styles.renameButtonsRow}>
+                                    <Pressable
+                                        onPress={handleCloseActions}
+                                        style={[styles.renameBtn, themeStyles.pillSubtle]}>
+                                        <Text style={[styles.renameBtnText, themeStyles.primaryText]}>
+                                            Cancel
+                                        </Text>
+                                    </Pressable>
+                                    <Pressable
+                                        testID="drawer-rename-save-btn"
+                                        onPress={handleSaveRenameAction}
+                                        style={[styles.renameBtn, themeStyles.pillSolid]}>
+                                        <Text style={[styles.renameBtnText, themeStyles.pillSolidText]}>
+                                            Save
+                                        </Text>
+                                    </Pressable>
+                                </View>
+                            </View>
+                        ) : (
+                            <View style={styles.actionSheetList}>
+                                <Pressable
+                                    onPress={handleTogglePinAction}
+                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                        {actionTarget?.pinned ? 'Unpin Conversation' : 'Pin to Top'}
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    onPress={handleStartRenameAction}
+                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                        Rename Conversation
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    onPress={handleExportMarkdownAction}
+                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                        Export Markdown
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    onPress={handleToggleArchiveAction}
+                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                        {actionTarget?.archived ? 'Unarchive Conversation' : 'Archive Conversation'}
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    onPress={handleDeleteFromActions}
+                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                        Delete Conversation
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        )}
+                    </View>
+                </View>
+            </Modal>
         </View>
     );
 };
@@ -1807,6 +2286,129 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    searchBoxRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginTop: 8,
+        paddingHorizontal: 11,
+        borderRadius: 12,
+        borderWidth: 1,
+        minHeight: 36,
+    },
+    searchInput: {
+        flex: 1,
+        fontSize: 12.5,
+        paddingVertical: 6,
+    },
+    searchClearBtn: {
+        padding: 4,
+    },
+    filterPillsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 7,
+    },
+    filterChip: {
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+    },
+    filterChipText: {
+        fontSize: 10.5,
+        fontWeight: '700',
+    },
+    personalizationBar: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+        paddingHorizontal: 11,
+        paddingVertical: 8,
+        borderRadius: 12,
+        borderWidth: 1,
+        marginBottom: 9,
+    },
+    personalizationBarLeft: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 7,
+        flex: 1,
+        minWidth: 0,
+    },
+    personalizationBarTitle: {
+        fontSize: 11.5,
+        fontWeight: '600',
+        flexShrink: 1,
+    },
+    actionModalBackdrop: {
+        flex: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: 20,
+    },
+    actionModalCard: {
+        width: '100%',
+        maxWidth: 340,
+        borderRadius: 22,
+        borderWidth: 1,
+        padding: 16,
+        gap: 12,
+    },
+    actionModalCardTablet: {
+        maxWidth: 380,
+    },
+    actionModalHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 10,
+    },
+    actionModalTitle: {
+        fontSize: 15,
+        fontWeight: '700',
+        flex: 1,
+    },
+    actionSheetList: {
+        gap: 8,
+    },
+    actionSheetItem: {
+        borderRadius: 12,
+        borderWidth: 1,
+        paddingHorizontal: 14,
+        paddingVertical: 11,
+    },
+    actionSheetItemText: {
+        fontSize: 13.5,
+        fontWeight: '600',
+    },
+    renameSection: {
+        gap: 10,
+    },
+    renameInput: {
+        borderRadius: 12,
+        borderWidth: 1,
+        paddingHorizontal: 12,
+        paddingVertical: 9,
+        fontSize: 13.5,
+    },
+    renameButtonsRow: {
+        flexDirection: 'row',
+        justifyContent: 'flex-end',
+        gap: 8,
+    },
+    renameBtn: {
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+    },
+    renameBtnText: {
+        fontSize: 12.5,
+        fontWeight: '700',
     },
 });
 

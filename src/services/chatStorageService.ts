@@ -1,200 +1,746 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { ToolActivity } from '../agentCore/types';
+import NativeChatMemoryStorage from '../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage';
+import { PERSONALIZATION_STORAGE_KEY } from './personalizationService';
 
-const SESSIONS_STORAGE_KEY = '@aotg/chat_sessions';
+const LEGACY_SESSIONS_STORAGE_KEY = '@aotg/chat_sessions';
+const SESSION_INDEX_STORAGE_KEY = '@aotg/chat_session_index_v2';
+const SESSION_BODY_PREFIX = '@aotg/chat_session_';
 const ACTIVE_SESSION_STORAGE_KEY = '@aotg/active_session_id';
-const MAX_SESSIONS = 50;
+export const MAX_SESSIONS = 200;
 
 export interface Attachment {
-    uri: string;
-    name: string;
-    type: string;
-    size?: number;
-    mediaType?: 'image' | 'video' | 'videoNote';
-    duration?: number;
+  uri: string;
+  name: string;
+  type: string;
+  size?: number;
+  mediaType?: 'image' | 'video' | 'videoNote';
+  duration?: number;
 }
 
 export interface ChatMessage {
-    id: string;
-    role: 'user' | 'assistant';
-    text: string;
-    attachment?: Attachment;
-    modelName?: string;
-    backend?: string;
-    toolActivity?: ToolActivity;
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  attachment?: Attachment;
+  modelName?: string;
+  backend?: string;
+  toolActivity?: ToolActivity;
+}
+
+export interface ChatSessionSummary {
+  id: string;
+  title: string;
+  titleLocked?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  pinned?: boolean;
+  archived?: boolean;
+  messageCount: number;
+  lastPreview: string;
+  modelName?: string;
+  backend?: string;
+  rollingSummary?: string;
 }
 
 export interface ChatSession {
-    id: string;
-    title: string;
-    createdAt: number;
-    updatedAt: number;
-    messages: ChatMessage[];
-    modelName?: string;
-    backend?: string;
+  id: string;
+  title: string;
+  titleLocked?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  pinned?: boolean;
+  archived?: boolean;
+  messageCount?: number;
+  lastPreview?: string;
+  rollingSummary?: string;
+  messages: ChatMessage[];
+  modelName?: string;
+  backend?: string;
 }
 
-// In-memory fallback stores to guarantee zero-crash operation even if native AsyncStorage module is unavailable
-let memorySessions: ChatSession[] = [];
+type SessionChangeListener = () => void;
+
+const sessionChangeListeners = new Set<SessionChangeListener>();
+const memorySessionMap = new Map<string, ChatSession>();
 let memoryActiveSessionId: string | null = null;
+let asyncStorageUnavailable = false;
 let hasLoggedStorageWarning = false;
+let legacySqliteMigrated = false;
+let storageQueue: Promise<void> = Promise.resolve();
+
+function emitSessionChanges(): void {
+  sessionChangeListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber UI errors
+    }
+  });
+}
+
+export function subscribeSessionChanges(listener: SessionChangeListener): () => void {
+  sessionChangeListeners.add(listener);
+  return () => {
+    sessionChangeListeners.delete(listener);
+  };
+}
 
 /**
  * Reset in-memory storage (used for unit tests).
  */
 export function resetMemoryStoreForTesting(): void {
-    memorySessions = [];
-    memoryActiveSessionId = null;
-    hasLoggedStorageWarning = false;
-    storageQueue = Promise.resolve();
+  memorySessionMap.clear();
+  memoryActiveSessionId = null;
+  asyncStorageUnavailable = false;
+  hasLoggedStorageWarning = false;
+  legacySqliteMigrated = false;
+  storageQueue = Promise.resolve();
+  sessionChangeListeners.clear();
 }
 
-/**
- * Load all persisted chat sessions, sorted with newest first.
- * Falls back to in-memory store if native AsyncStorage is unavailable.
- */
-export async function loadSessions(): Promise<ChatSession[]> {
-    try {
-        const raw = await AsyncStorage.getItem(SESSIONS_STORAGE_KEY);
-        if (!raw) return memorySessions;
-        const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) return memorySessions;
-        const sorted = parsed.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-        memorySessions = sorted;
-        return sorted;
-    } catch {
-        return memorySessions;
+function logStorageFallbackWarning(err: unknown): void {
+  if (!hasLoggedStorageWarning) {
+    hasLoggedStorageWarning = true;
+    console.warn('[chatStorageService] Storage fallback active:', err);
+  }
+}
+
+function hasNativeDb(): boolean {
+  return (
+    typeof NativeChatMemoryStorage?.listSessionIndexJson === 'function' &&
+    typeof NativeChatMemoryStorage?.upsertSessionJson === 'function'
+  );
+}
+
+function enqueueStorage<T>(fn: () => Promise<T>): Promise<T> {
+  const result = storageQueue.then(fn);
+  storageQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+export function deriveSessionTitle(text?: string, attachmentName?: string): string {
+  const cleaned = (text || '')
+    .replace(/^[#>*\-\s]+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length > 0) {
+    return cleaned.length > 32 ? `${cleaned.substring(0, 32)}...` : cleaned;
+  }
+  const att = attachmentName?.trim();
+  return att || 'New Chat';
+}
+
+export function deriveLastPreview(messages: ChatMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg || msg.id.endsWith('-ctx') || msg.id.endsWith('-warn')) continue;
+    const clean = (msg.text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length > 0) {
+      return clean.length <= 90 ? clean : `${clean.slice(0, 89).trimEnd()}…`;
     }
+    if (msg.attachment?.name?.trim()) {
+      return `[Attachment: ${msg.attachment.name.trim()}]`;
+    }
+  }
+  return '';
 }
 
-let storageQueue: Promise<void> = Promise.resolve();
+function toSummary(session: ChatSession): ChatSessionSummary {
+  return {
+    id: session.id,
+    title: session.title || 'New Chat',
+    ...(session.titleLocked ? { titleLocked: true } : {}),
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    ...(session.pinned ? { pinned: true } : {}),
+    ...(session.archived ? { archived: true } : {}),
+    messageCount: session.messages.length,
+    lastPreview: session.lastPreview ?? deriveLastPreview(session.messages),
+    ...(session.modelName ? { modelName: session.modelName } : {}),
+    ...(session.backend ? { backend: session.backend } : {}),
+    ...(session.rollingSummary ? { rollingSummary: session.rollingSummary } : {}),
+  };
+}
+
+function sortSessionsByOrder<T extends { pinned?: boolean; updatedAt?: number; createdAt?: number }>(
+  list: T[],
+): T[] {
+  return [...list].sort((a, b) => {
+    const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+    if (pinDiff !== 0) return pinDiff;
+    return (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+  });
+}
+
+function sortSessionsByUpdatedDesc<T extends { updatedAt?: number; createdAt?: number }>(
+  list: T[],
+): T[] {
+  return [...list].sort(
+    (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0),
+  );
+}
+
+async function readFallbackSessionsMap(): Promise<Map<string, ChatSession>> {
+  try {
+    const rawIndex = await AsyncStorage.getItem(SESSION_INDEX_STORAGE_KEY);
+    if (rawIndex) {
+      const summaries = JSON.parse(rawIndex);
+      if (Array.isArray(summaries)) {
+        const entries = await Promise.all(
+          summaries.map(async (summary: ChatSessionSummary) => {
+            if (!summary?.id) return null;
+            const rawBody = await AsyncStorage.getItem(`${SESSION_BODY_PREFIX}${summary.id}`);
+            if (rawBody) {
+              try {
+                const body = JSON.parse(rawBody) as ChatSession;
+                return { ...summary, ...body, messages: Array.isArray(body.messages) ? body.messages : [] };
+              } catch {
+                return { ...summary, messages: [] };
+              }
+            }
+            return { ...summary, messages: [] };
+          }),
+        );
+        const map = new Map<string, ChatSession>();
+        entries.forEach((s) => {
+          if (s?.id) map.set(s.id, s);
+        });
+        memorySessionMap.clear();
+        map.forEach((val, key) => memorySessionMap.set(key, val));
+        asyncStorageUnavailable = false;
+        return map;
+      }
+    }
+
+    const legacyRaw = await AsyncStorage.getItem(LEGACY_SESSIONS_STORAGE_KEY);
+    asyncStorageUnavailable = false;
+    if (!legacyRaw) {
+      return new Map();
+    }
+    const parsed = JSON.parse(legacyRaw);
+    if (!Array.isArray(parsed)) {
+      return new Map();
+    }
+    const map = new Map<string, ChatSession>();
+    parsed.forEach((rawSession: ChatSession) => {
+      if (rawSession?.id) {
+        map.set(rawSession.id, {
+          ...rawSession,
+          messages: Array.isArray(rawSession.messages) ? rawSession.messages : [],
+        });
+      }
+    });
+    return map;
+  } catch (err) {
+    asyncStorageUnavailable = true;
+    logStorageFallbackWarning(err);
+    return new Map(memorySessionMap);
+  }
+}
+
+async function readFallbackIndexOnly(): Promise<ChatSessionSummary[]> {
+  try {
+    const rawIndex = await AsyncStorage.getItem(SESSION_INDEX_STORAGE_KEY);
+    asyncStorageUnavailable = false;
+    if (rawIndex) {
+      const parsed = JSON.parse(rawIndex);
+      if (Array.isArray(parsed)) {
+        return sortSessionsByOrder(
+          parsed.filter((item): item is ChatSessionSummary => Boolean(item && item.id)),
+        );
+      }
+    }
+    const legacyRaw = await AsyncStorage.getItem(LEGACY_SESSIONS_STORAGE_KEY);
+    if (!legacyRaw) return [];
+    const legacyParsed = JSON.parse(legacyRaw);
+    if (!Array.isArray(legacyParsed)) return [];
+    return sortSessionsByOrder(
+      legacyParsed
+        .filter((s): s is ChatSession => Boolean(s && s.id))
+        .map((s) => toSummary({ ...s, messages: Array.isArray(s.messages) ? s.messages : [] })),
+    );
+  } catch (err) {
+    asyncStorageUnavailable = true;
+    logStorageFallbackWarning(err);
+    return sortSessionsByOrder(Array.from(memorySessionMap.values()).map(toSummary));
+  }
+}
+
+async function persistFallbackIndex(summaries: ChatSessionSummary[]): Promise<void> {
+  await AsyncStorage.setItem(SESSION_INDEX_STORAGE_KEY, JSON.stringify(summaries));
+  await AsyncStorage.removeItem(LEGACY_SESSIONS_STORAGE_KEY).catch(() => {});
+}
+
+function pruneFallbackMap(map: Map<string, ChatSession>): string[] {
+  if (map.size <= MAX_SESSIONS) return [];
+  const candidates = Array.from(map.values())
+    .filter((s) => !s.pinned)
+    .sort((a, b) => {
+      const archDiff = Number(Boolean(b.archived)) - Number(Boolean(a.archived));
+      if (archDiff !== 0) return archDiff;
+      return (a.updatedAt || a.createdAt || 0) - (b.updatedAt || b.createdAt || 0);
+    });
+  const removedIds: string[] = [];
+  let excess = map.size - MAX_SESSIONS;
+  for (const item of candidates) {
+    if (excess <= 0) break;
+    map.delete(item.id);
+    removedIds.push(item.id);
+    excess -= 1;
+  }
+  return removedIds;
+}
+
+async function ensureLegacyMigratedToSqlite(): Promise<void> {
+  if (legacySqliteMigrated || !hasNativeDb()) return;
+  legacySqliteMigrated = true;
+  try {
+    const legacyMap = await readFallbackSessionsMap();
+    const legacyList = Array.from(legacyMap.values());
+    const legacyActive = (await AsyncStorage.getItem(ACTIVE_SESSION_STORAGE_KEY)) || '';
+    const legacyPers = (await AsyncStorage.getItem(PERSONALIZATION_STORAGE_KEY)) || '';
+    if (legacyList.length > 0 || legacyActive || legacyPers) {
+      await NativeChatMemoryStorage!.migrateLegacyJson(
+        legacyList.length > 0 ? JSON.stringify(legacyList) : '',
+        legacyActive,
+        legacyPers,
+      );
+      await Promise.all([
+        AsyncStorage.removeItem(LEGACY_SESSIONS_STORAGE_KEY).catch(() => {}),
+        AsyncStorage.removeItem(SESSION_INDEX_STORAGE_KEY).catch(() => {}),
+        AsyncStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY).catch(() => {}),
+        AsyncStorage.removeItem(PERSONALIZATION_STORAGE_KEY).catch(() => {}),
+        ...legacyList.map((s) => AsyncStorage.removeItem(`${SESSION_BODY_PREFIX}${s.id}`).catch(() => {})),
+      ]);
+    }
+  } catch {
+    // Non-fatal migration failure; fallback stays safe
+  }
+}
 
 /**
- * Persist or update a chat session. Capped at MAX_SESSIONS (50), pruning oldest.
- * Serialized via storageQueue to prevent race conditions during rapid message saving.
- * Seamlessly falls back to in-memory store if native AsyncStorage module is null/unlinked.
+ * Load lightweight session metadata sorted with pinned first, then updatedAt descending.
+ */
+export function loadSessionIndex(): Promise<ChatSessionSummary[]> {
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        const raw = await NativeChatMemoryStorage!.listSessionIndexJson();
+        const parsed = JSON.parse(raw || '[]');
+        return Array.isArray(parsed) ? sortSessionsByOrder(parsed) : [];
+      } catch {
+        // Fall through to AsyncStorage fallback
+      }
+    }
+    return readFallbackIndexOnly();
+  });
+}
+
+/**
+ * Load a single full session by ID.
+ */
+export function loadSessionById(sessionId: string): Promise<ChatSession | null> {
+  return enqueueStorage(async () => {
+    if (!sessionId) return null;
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        const raw = await NativeChatMemoryStorage!.getSessionJson(sessionId);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as ChatSession;
+        return parsed?.id ? parsed : null;
+      } catch {
+        // Fall through
+      }
+    }
+    try {
+      const rawBody = await AsyncStorage.getItem(`${SESSION_BODY_PREFIX}${sessionId}`);
+      asyncStorageUnavailable = false;
+      if (rawBody) {
+        return JSON.parse(rawBody) as ChatSession;
+      }
+      const map = await readFallbackSessionsMap();
+      return map.get(sessionId) ?? null;
+    } catch {
+      asyncStorageUnavailable = true;
+      return memorySessionMap.get(sessionId) ?? null;
+    }
+  });
+}
+
+/**
+ * Load all persisted chat sessions sorted newest-first by updatedAt.
+ */
+export function loadSessions(): Promise<ChatSession[]> {
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        const raw = await NativeChatMemoryStorage!.exportAllSessionsJson();
+        const parsed = JSON.parse(raw || '[]');
+        return Array.isArray(parsed) ? sortSessionsByUpdatedDesc(parsed) : [];
+      } catch {
+        // Fall through
+      }
+    }
+    if (asyncStorageUnavailable && memorySessionMap.size > 0) {
+      return sortSessionsByUpdatedDesc(Array.from(memorySessionMap.values()));
+    }
+    const map = await readFallbackSessionsMap();
+    return sortSessionsByUpdatedDesc(Array.from(map.values()));
+  });
+}
+
+/**
+ * Persist or update a chat session, preserving existing metadata flags when omitted.
  */
 export function saveSession(session: ChatSession): Promise<void> {
-    storageQueue = storageQueue.then(async () => {
-        try {
-            const sessions = await loadSessions();
-            const existingIndex = sessions.findIndex((s) => s.id === session.id);
-            if (existingIndex >= 0) {
-                sessions[existingIndex] = session;
-            } else {
-                sessions.unshift(session);
-            }
-            // Keep sorted by updatedAt descending
-            sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-            const capped = sessions.slice(0, MAX_SESSIONS);
-            memorySessions = capped;
-            await AsyncStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(capped));
-        } catch (err) {
-            if (!hasLoggedStorageWarning) {
-                hasLoggedStorageWarning = true;
-                console.warn('[chatStorageService] Native AsyncStorage module is unavailable. Using in-memory fallback store:', err);
-            }
-        }
-    }).catch(() => {
-        // Prevent unhandled promise rejection in queue
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        await NativeChatMemoryStorage!.upsertSessionJson(JSON.stringify(session));
+        emitSessionChanges();
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+
+    const map = await readFallbackSessionsMap();
+    const existing = map.get(session.id);
+    const merged: ChatSession = {
+      ...existing,
+      ...session,
+      titleLocked: session.titleLocked ?? existing?.titleLocked,
+      pinned: session.pinned ?? existing?.pinned,
+      archived: session.archived ?? existing?.archived,
+      rollingSummary:
+        session.rollingSummary !== undefined ? session.rollingSummary : existing?.rollingSummary,
+      messages: Array.isArray(session.messages) ? session.messages : [],
+      messageCount: Array.isArray(session.messages) ? session.messages.length : 0,
+      lastPreview: session.lastPreview ?? deriveLastPreview(session.messages || []),
+    };
+    map.set(merged.id, merged);
+    const droppedIds = pruneFallbackMap(map);
+
+    memorySessionMap.clear();
+    map.forEach((val, key) => memorySessionMap.set(key, val));
+
+    try {
+      await AsyncStorage.setItem(`${SESSION_BODY_PREFIX}${merged.id}`, JSON.stringify(merged));
+      const indexList = sortSessionsByOrder(Array.from(map.values()).map(toSummary));
+      await persistFallbackIndex(indexList);
+      for (const droppedId of droppedIds) {
+        await AsyncStorage.removeItem(`${SESSION_BODY_PREFIX}${droppedId}`).catch(() => {});
+      }
+      asyncStorageUnavailable = false;
+    } catch (err) {
+      asyncStorageUnavailable = true;
+      logStorageFallbackWarning(err);
+    }
+    emitSessionChanges();
+  }).catch(() => {});
+}
+
+async function patchSessionFields(
+  sessionId: string,
+  patch: Partial<Pick<ChatSessionSummary, 'title' | 'titleLocked' | 'pinned' | 'archived' | 'rollingSummary'>>,
+): Promise<ChatSessionSummary | null> {
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        const raw = await NativeChatMemoryStorage!.updateSessionFieldsJson(
+          sessionId,
+          JSON.stringify(patch),
+        );
+        if (!raw) return null;
+        emitSessionChanges();
+        return JSON.parse(raw) as ChatSessionSummary;
+      } catch {
+        // Fall through
+      }
+    }
+
+    const map = await readFallbackSessionsMap();
+    const existing = map.get(sessionId);
+    if (!existing) return null;
+
+    const updated: ChatSession = {
+      ...existing,
+      ...(patch.title !== undefined && patch.title.trim() ? { title: patch.title.trim() } : {}),
+      ...(patch.titleLocked !== undefined ? { titleLocked: patch.titleLocked } : {}),
+      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+      ...(patch.rollingSummary !== undefined ? { rollingSummary: patch.rollingSummary } : {}),
+    };
+    map.set(sessionId, updated);
+    memorySessionMap.set(sessionId, updated);
+
+    try {
+      await AsyncStorage.setItem(`${SESSION_BODY_PREFIX}${sessionId}`, JSON.stringify(updated));
+      await persistFallbackIndex(sortSessionsByOrder(Array.from(map.values()).map(toSummary)));
+      asyncStorageUnavailable = false;
+    } catch (err) {
+      asyncStorageUnavailable = true;
+      logStorageFallbackWarning(err);
+    }
+
+    emitSessionChanges();
+    return toSummary(updated);
+  });
+}
+
+export async function renameSession(
+  sessionId: string,
+  newTitle: string,
+): Promise<ChatSessionSummary | null> {
+  const clean = newTitle.replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  return patchSessionFields(sessionId, {
+    title: clean.length > 64 ? `${clean.slice(0, 63).trimEnd()}…` : clean,
+    titleLocked: true,
+  });
+}
+
+export async function togglePinSession(sessionId: string): Promise<boolean> {
+  const index = await loadSessionIndex();
+  const current = index.find((s) => s.id === sessionId);
+  if (!current) return false;
+  const nextPinned = !current.pinned;
+  const updated = await patchSessionFields(sessionId, { pinned: nextPinned });
+  return Boolean(updated?.pinned);
+}
+
+export async function toggleArchiveSession(sessionId: string): Promise<boolean> {
+  const index = await loadSessionIndex();
+  const current = index.find((s) => s.id === sessionId);
+  if (!current) return false;
+  const nextArchived = !current.archived;
+  const updated = await patchSessionFields(sessionId, { archived: nextArchived });
+  return Boolean(updated?.archived);
+}
+
+export async function updateSessionSummary(
+  sessionId: string,
+  rollingSummary: string,
+): Promise<void> {
+  await patchSessionFields(sessionId, { rollingSummary: rollingSummary.trim() });
+}
+
+export function searchSessions(
+  query: string,
+  opts: { includeArchived?: boolean } = {},
+): Promise<ChatSessionSummary[]> {
+  const includeArchived = Boolean(opts.includeArchived);
+  return enqueueStorage(async () => {
+    const trimmed = query.trim();
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        const raw = await NativeChatMemoryStorage!.searchSessionsJson(trimmed, includeArchived);
+        const parsed = JSON.parse(raw || '[]');
+        return Array.isArray(parsed) ? sortSessionsByOrder(parsed) : [];
+      } catch {
+        // Fall through
+      }
+    }
+
+    const map = await readFallbackSessionsMap();
+    const needle = trimmed.toLowerCase();
+    const list = Array.from(map.values()).filter((s) => {
+      if (!includeArchived && s.archived) return false;
+      if (!needle) return true;
+      if ((s.title || '').toLowerCase().includes(needle)) return true;
+      if ((s.rollingSummary || '').toLowerCase().includes(needle)) return true;
+      return (s.messages || []).some((m) => (m.text || '').toLowerCase().includes(needle));
     });
-    return storageQueue;
+    return sortSessionsByOrder(list.map(toSummary));
+  });
+}
+
+export function formatSessionAsMarkdown(session: ChatSession): string {
+  const header = `# ${session.title || 'Untitled Chat'}\n`;
+  const lines = (session.messages || [])
+    .filter((m) => m && !m.id.endsWith('-ctx') && !m.id.endsWith('-warn'))
+    .map((m) => {
+      const speaker =
+        m.role === 'user' ? 'User' : `Assistant${m.modelName ? ` (${m.modelName})` : ''}`;
+      const body =
+        (m.text || '').trim() ||
+        (m.attachment?.name ? `[Attachment: ${m.attachment.name}]` : '');
+      return `## ${speaker}\n${body}`;
+    });
+  return [header, ...lines].join('\n\n').trim();
 }
 
 /**
  * Delete a specific chat session by ID.
- * Serialized via storageQueue to prevent race conditions.
  */
 export function deleteSession(sessionId: string): Promise<void> {
-    storageQueue = storageQueue.then(async () => {
-        try {
-            const sessions = await loadSessions();
-            const filtered = sessions.filter((s) => s.id !== sessionId);
-            memorySessions = filtered;
-            await AsyncStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(filtered));
-        } catch (err) {
-            if (!hasLoggedStorageWarning) {
-                hasLoggedStorageWarning = true;
-                console.warn('[chatStorageService] Native AsyncStorage module is unavailable. Using in-memory fallback store:', err);
-            }
-        }
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        await NativeChatMemoryStorage!.deleteSession(sessionId);
+        emitSessionChanges();
+        return;
+      } catch {
+        // Fall through
+      }
+    }
 
-        try {
-            const activeId = await loadActiveSessionId();
-            if (activeId === sessionId) {
-                await saveActiveSessionId(null);
-            }
-        } catch {
-            // In-memory fallback
-            if (memoryActiveSessionId === sessionId) {
-                memoryActiveSessionId = null;
-            }
-        }
-    }).catch(() => {
-        // Prevent unhandled promise rejection in queue
-    });
-    return storageQueue;
+    const map = await readFallbackSessionsMap();
+    map.delete(sessionId);
+    memorySessionMap.delete(sessionId);
+
+    try {
+      await AsyncStorage.removeItem(`${SESSION_BODY_PREFIX}${sessionId}`);
+      await persistFallbackIndex(sortSessionsByOrder(Array.from(map.values()).map(toSummary)));
+      const activeId = await AsyncStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+      if (activeId === sessionId) {
+        memoryActiveSessionId = null;
+        await AsyncStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      }
+      asyncStorageUnavailable = false;
+    } catch (err) {
+      asyncStorageUnavailable = true;
+      logStorageFallbackWarning(err);
+      if (memoryActiveSessionId === sessionId) {
+        memoryActiveSessionId = null;
+      }
+    }
+    emitSessionChanges();
+  }).catch(() => {});
+}
+
+/**
+ * Atomically remove all saved conversations and clear active session state.
+ */
+export function clearAllSessions(): Promise<void> {
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        await NativeChatMemoryStorage!.clearAllSessions();
+        memorySessionMap.clear();
+        memoryActiveSessionId = null;
+        emitSessionChanges();
+        return;
+      } catch {
+        // Fall through
+      }
+    }
+
+    const map = await readFallbackSessionsMap();
+    const ids = Array.from(map.keys());
+    memorySessionMap.clear();
+    memoryActiveSessionId = null;
+
+    try {
+      await Promise.all([
+        AsyncStorage.removeItem(SESSION_INDEX_STORAGE_KEY),
+        AsyncStorage.removeItem(LEGACY_SESSIONS_STORAGE_KEY),
+        AsyncStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY),
+        ...ids.map((id) => AsyncStorage.removeItem(`${SESSION_BODY_PREFIX}${id}`)),
+      ]);
+      asyncStorageUnavailable = false;
+    } catch (err) {
+      asyncStorageUnavailable = true;
+      logStorageFallbackWarning(err);
+    }
+    emitSessionChanges();
+  }).catch(() => {});
 }
 
 /**
  * Read the ID of the last active chat session.
  */
-export async function loadActiveSessionId(): Promise<string | null> {
-    try {
-        const stored = await AsyncStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
-        if (stored) {
-            memoryActiveSessionId = stored;
-            return stored;
-        }
-        return memoryActiveSessionId;
-    } catch {
-        return memoryActiveSessionId;
+export function loadActiveSessionId(): Promise<string | null> {
+  return enqueueStorage(async () => {
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        const stored = await NativeChatMemoryStorage!.getActiveSessionId();
+        const normalized = stored ? stored : null;
+        memoryActiveSessionId = normalized;
+        return normalized;
+      } catch {
+        // Fall through
+      }
     }
+
+    try {
+      const stored = await AsyncStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+      asyncStorageUnavailable = false;
+      memoryActiveSessionId = stored || null;
+      return memoryActiveSessionId;
+    } catch {
+      asyncStorageUnavailable = true;
+      return memoryActiveSessionId;
+    }
+  });
 }
 
 /**
  * Save the ID of the active chat session (or clear it if null).
  */
-export async function saveActiveSessionId(sessionId: string | null): Promise<void> {
+export function saveActiveSessionId(sessionId: string | null): Promise<void> {
+  return enqueueStorage(async () => {
     memoryActiveSessionId = sessionId;
-    try {
-        if (sessionId) {
-            await AsyncStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
-        } else {
-            await AsyncStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
-        }
-    } catch (err) {
-        if (!hasLoggedStorageWarning) {
-            hasLoggedStorageWarning = true;
-            console.warn('[chatStorageService] Native AsyncStorage module is unavailable. Using in-memory fallback store:', err);
-        }
+    if (hasNativeDb()) {
+      try {
+        await ensureLegacyMigratedToSqlite();
+        await NativeChatMemoryStorage!.setActiveSessionId(sessionId ?? '');
+        return;
+      } catch {
+        // Fall through
+      }
     }
+
+    try {
+      if (sessionId) {
+        await AsyncStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
+      } else {
+        await AsyncStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      }
+      asyncStorageUnavailable = false;
+    } catch (err) {
+      asyncStorageUnavailable = true;
+      logStorageFallbackWarning(err);
+    }
+  });
 }
 
 /**
  * Generate a new ChatSession with an optional initial user message.
  */
 export function createSession(
-    initialMessage?: ChatMessage,
-    modelName?: string,
-    backend?: string
+  initialMessage?: ChatMessage,
+  modelName?: string,
+  backend?: string,
 ): ChatSession {
-    const now = Date.now();
-    let title = 'New Chat';
-    if (initialMessage?.text && initialMessage.text.trim().length > 0) {
-        const trimmed = initialMessage.text.trim();
-        title = trimmed.length > 32 ? `${trimmed.substring(0, 32)}...` : trimmed;
-    } else if (initialMessage?.attachment?.name) {
-        title = initialMessage.attachment.name;
-    }
+  const now = Date.now();
+  const messages = initialMessage ? [initialMessage] : [];
+  const title = deriveSessionTitle(initialMessage?.text, initialMessage?.attachment?.name);
 
-    return {
-        id: `${now}-${Math.random().toString(36).substring(2, 9)}`,
-        title,
-        createdAt: now,
-        updatedAt: now,
-        messages: initialMessage ? [initialMessage] : [],
-        modelName,
-        backend,
-    };
+  return {
+    id: `${now}-${Math.random().toString(36).substring(2, 9)}`,
+    title,
+    createdAt: now,
+    updatedAt: now,
+    pinned: false,
+    archived: false,
+    messageCount: messages.length,
+    lastPreview: deriveLastPreview(messages),
+    messages,
+    modelName,
+    backend,
+  };
 }

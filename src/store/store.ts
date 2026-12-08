@@ -3,6 +3,7 @@ import themeReducer from './slices/themeSlice';
 import llmReducer from './slices/llmSlice';
 import agentReducer from './slices/agentSlice';
 import liveTalkReducer from './slices/liveTalkSlice';
+import personalizationReducer from './slices/personalizationSlice';
 
 export const store = configureStore({
   reducer: {
@@ -10,6 +11,7 @@ export const store = configureStore({
     llm: llmReducer,
     agent: agentReducer,
     liveTalk: liveTalkReducer,
+    personalization: personalizationReducer,
   },
 });
 

@@ -11,9 +11,11 @@ export interface InferencePrefs {
   documentChunkSize: number;
   streamingMode: StreamingMode;
   responseTone: ResponseTone;
+  thinkingEnabled: boolean;
 }
 
 export const INFERENCE_PREFS_STORAGE_KEY = '@aotg/inference_prefs';
+export const PREFERRED_BACKEND_STORAGE_KEY = '@aotg/preferred_backend';
 
 export const DEFAULT_INFERENCE_PREFS: InferencePrefs = {
   contextCap: 4096,
@@ -21,6 +23,7 @@ export const DEFAULT_INFERENCE_PREFS: InferencePrefs = {
   documentChunkSize: 512,
   streamingMode: 'Smooth Typewriter',
   responseTone: 'concise',
+  thinkingEnabled: false,
 };
 
 function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
@@ -46,7 +49,11 @@ function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
     candidate.responseTone === 'concise' || candidate.responseTone === 'balanced' || candidate.responseTone === 'detailed'
       ? candidate.responseTone
       : DEFAULT_INFERENCE_PREFS.responseTone;
-  return { contextCap, temperature, documentChunkSize, streamingMode, responseTone };
+  const thinkingEnabled =
+    typeof candidate.thinkingEnabled === 'boolean'
+      ? candidate.thinkingEnabled
+      : DEFAULT_INFERENCE_PREFS.thinkingEnabled;
+  return { contextCap, temperature, documentChunkSize, streamingMode, responseTone, thinkingEnabled };
 }
 
 export async function loadPersistedInferencePrefs(): Promise<InferencePrefs> {
@@ -62,6 +69,24 @@ export async function loadPersistedInferencePrefs(): Promise<InferencePrefs> {
 export async function savePersistedInferencePrefs(prefs: InferencePrefs): Promise<void> {
   try {
     await AsyncStorage.setItem(INFERENCE_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {}
+}
+
+export async function loadPersistedPreferredBackend(): Promise<BackendType> {
+  try {
+    const raw = await AsyncStorage.getItem(PREFERRED_BACKEND_STORAGE_KEY);
+    if (raw === 'AUTO' || raw === 'NPU' || raw === 'GPU' || raw === 'CPU') {
+      return raw;
+    }
+    return 'AUTO';
+  } catch {
+    return 'AUTO';
+  }
+}
+
+export async function savePersistedPreferredBackend(backend: BackendType): Promise<void> {
+  try {
+    await AsyncStorage.setItem(PREFERRED_BACKEND_STORAGE_KEY, backend);
   } catch {}
 }
 
@@ -2465,8 +2490,12 @@ const llmSlice = createSlice({
     setSelectedModel: (state, action: PayloadAction<string>) => {
       state.selectedModelId = action.payload;
     },
+    hydratePreferredBackend: (state, action: PayloadAction<BackendType>) => {
+      state.preferredBackend = action.payload;
+    },
     setPreferredBackend: (state, action: PayloadAction<BackendType>) => {
       state.preferredBackend = action.payload;
+      savePersistedPreferredBackend(action.payload);
     },
     setActiveBackend: (state, action: PayloadAction<string | null>) => {
       state.activeBackend = action.payload;
@@ -2848,6 +2877,10 @@ const llmSlice = createSlice({
       state.inferencePrefs.responseTone = action.payload;
       savePersistedInferencePrefs({ ...state.inferencePrefs });
     },
+    setThinkingEnabled: (state, action: PayloadAction<boolean>) => {
+      state.inferencePrefs.thinkingEnabled = Boolean(action.payload);
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
     resetInferencePrefs: (state) => {
       state.inferencePrefs = { ...DEFAULT_INFERENCE_PREFS };
       savePersistedInferencePrefs(state.inferencePrefs);
@@ -2857,6 +2890,7 @@ const llmSlice = createSlice({
 
 export const {
   setSelectedModel,
+  hydratePreferredBackend,
   setPreferredBackend,
   setActiveBackend,
   startDownload,
@@ -2884,6 +2918,7 @@ export const {
   setDocumentChunkSize,
   setStreamingMode,
   setResponseTone,
+  setThinkingEnabled,
   resetInferencePrefs,
 } = llmSlice.actions;
 

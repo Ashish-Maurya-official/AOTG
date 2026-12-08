@@ -68,14 +68,18 @@ jest.mock('react-native-linear-gradient', () => {
 jest.mock('react-native-svg', () => {
   const mockReact = require('react');
   const { View } = require('react-native');
-  const mockSvg = (props: Record<string, unknown>) => mockReact.createElement(View, props);
+  class MockSvgElement extends mockReact.Component<Record<string, unknown>> {
+    render() {
+      return mockReact.createElement(View, this.props, this.props.children);
+    }
+  }
   return {
     __esModule: true,
-    default: mockSvg,
-    Svg: mockSvg,
-    Path: mockSvg,
-    Circle: mockSvg,
-    Rect: mockSvg,
+    default: MockSvgElement,
+    Svg: MockSvgElement,
+    Path: MockSvgElement,
+    Circle: MockSvgElement,
+    Rect: MockSvgElement,
   };
 });
 
@@ -89,7 +93,12 @@ jest.mock('react-native-reanimated', () => {
     Easing: {
       out: () => jest.fn(),
       cubic: jest.fn(),
+      bezier: () => jest.fn(),
     },
+    Extrapolation: {
+      CLAMP: 'clamp',
+    },
+    cancelAnimation: jest.fn(),
     interpolate: (val: number, _input: number[], output: number[]) =>
       val <= 0 ? output[0] : output[1],
     useSharedValue: (initial: number) => ({ value: initial }),
@@ -121,9 +130,13 @@ const mockLoadSessions = jest.fn(async () => [
   { id: 'sess_1', title: 'Chat 1', createdAt: 1, updatedAt: 1, messages: [] },
 ]);
 const mockDeleteSession = jest.fn(async (_id: string) => {});
+const mockClearAllSessions = jest.fn(async () => {});
 jest.mock('../../../services/chatStorageService', () => ({
   loadSessions: () => mockLoadSessions(),
+  loadSessionIndex: () => mockLoadSessions(),
   deleteSession: (id: string) => mockDeleteSession(id),
+  clearAllSessions: () => mockClearAllSessions(),
+  subscribeSessionChanges: jest.fn(() => () => {}),
 }));
 
 jest.mock('../../../agentCore/toolRuntime', () => ({
@@ -160,6 +173,7 @@ import SettingsPage from '../SettingsPage';
 import llmReducer, { DEFAULT_INFERENCE_PREFS, syncModelStatus } from '../../../store/slices/llmSlice';
 import themeReducer from '../../../store/slices/themeSlice';
 import liveTalkReducer from '../../../store/slices/liveTalkSlice';
+import personalizationReducer from '../../../store/slices/personalizationSlice';
 
 function createTestStore() {
   const store = configureStore({
@@ -167,6 +181,7 @@ function createTestStore() {
       llm: llmReducer,
       theme: themeReducer,
       liveTalk: liveTalkReducer,
+      personalization: personalizationReducer,
     },
   });
   store.dispatch(
@@ -221,16 +236,17 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
 
     const initialText = collectText(tree.root);
-    // All 5 category titles exist
+    // All 6 category titles exist
     expect(initialText).toContain('Appearance');
+    expect(initialText).toContain('Personalization & Memory');
     expect(initialText).toContain('AI Engine & Inference');
     expect(initialText).toContain('Voice & Hands-Free Assistant');
     expect(initialText).toContain('Online Tools & Device Agent');
     expect(initialText).toContain('Storage, Data & Privacy');
 
     // Default expanded state shows AI Engine controls
-    expect(tree.root.findByProps({ testID: 'settings-category-body-engine' })).toBeDefined();
-    expect(() => tree.root.findByProps({ testID: 'settings-category-body-appearance' })).toThrow();
+    expect(tree.root.findByProps({ testID: 'settings-category-body-engine' }).props.accessibilityElementsHidden).toBe(false);
+    expect(tree.root.findByProps({ testID: 'settings-category-body-appearance' }).props.accessibilityElementsHidden).toBe(true);
 
     // Dead / unusable settings must never appear
     expect(initialText).not.toContain('Token Generation Cadence');
@@ -293,11 +309,9 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     expect(store.getState().llm.inferencePrefs.documentChunkSize).toBe(1024);
 
     // Trigger sliding pill layout measurement safely
-    const chunkGroup = tree.root.find(
-      n =>
-        n.props?.accessibilityLabel === 'Document Chunk Size' &&
-        typeof n.props?.onLayout === 'function',
-    );
+    const chunkGroup = tree.root
+      .findByProps({ accessibilityLabel: 'Document Chunk Size' })
+      .find(n => typeof n.props?.onLayout === 'function');
     act(() => {
       chunkGroup.props.onLayout({ nativeEvent: { layout: { width: 320 } } });
     });
@@ -333,15 +347,15 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     act(() => {
       tree.root
         .findByProps({ testID: 'settings-category-voice' })
-        .findByProps({ accessibilityRole: 'button' })
+        .findAllByProps({ accessibilityRole: 'button' })[0]
         .props.onPress();
       tree.root
         .findByProps({ testID: 'settings-category-agent' })
-        .findByProps({ accessibilityRole: 'button' })
+        .findAllByProps({ accessibilityRole: 'button' })[0]
         .props.onPress();
       tree.root
         .findByProps({ testID: 'settings-category-storage' })
-        .findByProps({ accessibilityRole: 'button' })
+        .findAllByProps({ accessibilityRole: 'button' })[0]
         .props.onPress();
     });
 
@@ -365,7 +379,7 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
     expect(mockClipboardSetString).toHaveBeenCalledWith('/data/user/0/ai.aotg.mobile/files/models');
 
-    // Purge All Chats confirmation executes deleteSession
+    // Purge All Chats confirmation executes atomic clearAllSessions
     act(() => {
       tree.root.findByProps({ accessibilityLabel: 'Purge All Chats' }).props.onPress();
     });
@@ -375,8 +389,7 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     await act(async () => {
       await confirmPurgeBtn?.onPress?.();
     });
-    expect(mockLoadSessions).toHaveBeenCalledTimes(1);
-    expect(mockDeleteSession).toHaveBeenCalledWith('sess_1');
+    expect(mockClearAllSessions).toHaveBeenCalledTimes(1);
 
     // Reset Defaults confirmation resets Redux state
     act(() => {
@@ -390,6 +403,73 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     expect(store.getState().theme.themeMode).toBe('system');
     expect(store.getState().llm.preferredBackend).toBe('AUTO');
     expect(store.getState().llm.inferencePrefs).toEqual(DEFAULT_INFERENCE_PREFS);
+
+    alertSpy.mockRestore();
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('opens Personalization & Memory section directly and supports profile editing and memory CRUD', async () => {
+    const store = createTestStore();
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} initialCategory="personalization" />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(tree.root.findByProps({ testID: 'settings-category-body-personalization' })).toBeDefined();
+
+    // Update name, role, and custom instructions, then save
+    act(() => {
+      tree.root.findByProps({ testID: 'personalization-name-input' }).props.onChangeText('Ashish');
+      tree.root.findByProps({ testID: 'personalization-role-input' }).props.onChangeText('Android & RN Engineer');
+      tree.root.findByProps({ testID: 'personalization-instructions-input' }).props.onChangeText('Prefer TypeScript.');
+    });
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Save Personalization Profile' }).props.onPress();
+    });
+
+    expect(store.getState().personalization.displayName).toBe('Ashish');
+    expect(store.getState().personalization.roleOrContext).toBe('Android & RN Engineer');
+    expect(store.getState().personalization.customInstructions).toBe('Prefer TypeScript.');
+
+    // Add a manual memory via modal
+    act(() => {
+      tree.root.findByProps({ testID: 'personalization-add-memory-btn' }).props.onPress();
+    });
+    act(() => {
+      tree.root.findByProps({ testID: 'memory-modal-text-input' }).props.onChangeText('Uses SQLite FTS4 for search');
+    });
+    act(() => {
+      tree.root.findByProps({ testID: 'memory-modal-save-btn' }).props.onPress();
+    });
+    expect(store.getState().personalization.memories).toHaveLength(1);
+    expect(collectText(tree.root)).toContain('Uses SQLite FTS4 for search');
+
+    // Toggle pin & delete
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Pin memory Uses SQLite FTS4 for search' }).props.onPress();
+    });
+    expect(store.getState().personalization.memories[0].pinned).toBe(true);
+
+    // Clear all memories confirmation
+    act(() => {
+      tree.root.findByProps({ testID: 'personalization-clear-memories-btn' }).props.onPress();
+    });
+    const clearArgs = alertSpy.mock.calls[0];
+    const confirmClearBtn = clearArgs[2]?.find((b) => b.text === 'Clear All');
+    act(() => {
+      confirmClearBtn?.onPress?.();
+    });
+    expect(store.getState().personalization.memories).toEqual([]);
 
     alertSpy.mockRestore();
     act(() => {

@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Alert, BackHandler, Dimensions, FlatList, Text } from 'react-native';
+import { Alert, BackHandler, Dimensions, FlatList, Share, Text, TextInput } from 'react-native';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import DrawerMenu from '../DrawerMenu';
@@ -10,7 +10,21 @@ import llmReducer, {
     setLoadedModel,
 } from '../../store/slices/llmSlice';
 import themeReducer from '../../store/slices/themeSlice';
-import { loadSessions, deleteSession, type ChatSession } from '../../services/chatStorageService';
+import personalizationReducer, {
+    updateUserProfile,
+    upsertMemory,
+} from '../../store/slices/personalizationSlice';
+import {
+    loadSessions,
+    loadSessionIndex,
+    loadSessionById,
+    searchSessions,
+    togglePinSession,
+    toggleArchiveSession,
+    renameSession,
+    deleteSession,
+    type ChatSession,
+} from '../../services/chatStorageService';
 import NativeMemory from '../../native/turbo_modules/Memory/NativeMemory';
 import LLMService from '../../services/llmService';
 
@@ -121,7 +135,24 @@ jest.mock('../../theme/ThemeProvider', () => ({
 
 jest.mock('../../services/chatStorageService', () => ({
     loadSessions: jest.fn(async () => []),
+    loadSessionIndex: jest.fn(async () => []),
+    loadSessionById: jest.fn(async () => null),
+    searchSessions: jest.fn(async () => []),
+    togglePinSession: jest.fn(async () => true),
+    toggleArchiveSession: jest.fn(async () => true),
+    renameSession: jest.fn(async (id: string, title: string) => ({
+        id,
+        title,
+        titleLocked: true,
+        createdAt: 1,
+        updatedAt: 1,
+        messageCount: 0,
+        lastPreview: '',
+    })),
+    formatSessionAsMarkdown: (session: ChatSession) =>
+        `# ${session.title}\n\n${(session.messages || []).map((m) => `## ${m.role}\n${m.text}`).join('\n\n')}`,
     deleteSession: jest.fn(async () => undefined),
+    subscribeSessionChanges: jest.fn(() => () => {}),
 }));
 
 jest.mock('../../native/turbo_modules/Memory/NativeMemory', () => ({
@@ -144,6 +175,12 @@ jest.mock('../../services/llmService', () => ({
 }));
 
 const mockLoadSessions = jest.mocked(loadSessions);
+const mockLoadSessionIndex = jest.mocked(loadSessionIndex);
+const mockLoadSessionById = jest.mocked(loadSessionById);
+const mockSearchSessions = jest.mocked(searchSessions);
+const mockTogglePinSession = jest.mocked(togglePinSession);
+const mockToggleArchiveSession = jest.mocked(toggleArchiveSession);
+const mockRenameSession = jest.mocked(renameSession);
 const mockDeleteSession = jest.mocked(deleteSession);
 
 function collectAllText(node: TestRenderer.ReactTestInstance): string {
@@ -180,6 +217,7 @@ function createTestStore() {
         reducer: {
             llm: llmReducer,
             theme: themeReducer,
+            personalization: personalizationReducer,
         },
     });
 }
@@ -192,6 +230,7 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         jest.useFakeTimers();
         mockThemeMode = 'dark';
         mockLoadSessions.mockResolvedValue([]);
+        mockLoadSessionIndex.mockImplementation(() => mockLoadSessions() as never);
     });
 
     afterEach(() => {
@@ -469,6 +508,183 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         expect(tabletStyle.width).toBe(390);
         await act(async () => {
             tabletRenderer.unmount();
+        });
+    });
+
+    it('supports search, pinned/archived filters, accurate calendar buckets, conversation actions, and personalization shortcut', async () => {
+        const now = Date.now();
+        const dayMs = 24 * 60 * 60 * 1000;
+        const sampleSessions = [
+            {
+                id: 's-pinned',
+                title: 'Pinned Architecture Spec',
+                createdAt: now - 40 * dayMs,
+                updatedAt: now - 40 * dayMs,
+                pinned: true,
+                archived: false,
+                messageCount: 4,
+                lastPreview: 'SQLite schema',
+            },
+            {
+                id: 's-yesterday',
+                title: 'Yesterday Debugging',
+                createdAt: now - dayMs,
+                updatedAt: now - dayMs,
+                pinned: false,
+                archived: false,
+                messageCount: 2,
+                lastPreview: 'Trace checked',
+            },
+            {
+                id: 's-older',
+                title: 'Old Archived Design',
+                createdAt: now - 45 * dayMs,
+                updatedAt: now - 45 * dayMs,
+                pinned: false,
+                archived: true,
+                messageCount: 1,
+                lastPreview: 'Legacy notes',
+            },
+        ];
+        mockLoadSessionIndex.mockResolvedValue(sampleSessions);
+        mockSearchSessions.mockResolvedValue([sampleSessions[1]]);
+        mockLoadSessionById.mockResolvedValue({
+            ...(sampleSessions[1] as unknown as ChatSession),
+            messages: [{ id: 'm1', role: 'user', text: 'Inspect crash log' }],
+        });
+        const shareSpy = jest
+            .spyOn(Share, 'share')
+            .mockResolvedValue({ action: Share.sharedAction, activityType: undefined });
+
+        const store = createTestStore();
+        store.dispatch(updateUserProfile({ displayName: 'Ashish' }));
+        store.dispatch(upsertMemory({ id: 'mem1', text: 'Uses Kotlin SQLite', category: 'project', source: 'manual' }));
+
+        const onOpenPersonalization = jest.fn();
+        let renderer!: TestRenderer.ReactTestRenderer;
+        await act(async () => {
+            renderer = TestRenderer.create(
+                <Provider store={store}>
+                    <DrawerMenu
+                        isVisible
+                        onClose={jest.fn()}
+                        onOpenPersonalization={onOpenPersonalization}
+                    />
+                </Provider>,
+            );
+            for (let i = 0; i < 15; i += 1) {
+                await Promise.resolve();
+            }
+        });
+
+        const initialText = collectAllText(renderer.root);
+        expect(initialText).toContain('PINNED');
+        expect(initialText).toContain('YESTERDAY');
+        expect(initialText).not.toContain('Old Archived Design');
+        expect(initialText).toContain('Ashish');
+        expect(initialText).toContain('1 Saved');
+
+        // Filter Archived displays archived items
+        act(() => {
+            findButtonByText(renderer.root, 'Archived').props.onPress();
+        });
+        expect(collectAllText(renderer.root)).toContain('Old Archived Design');
+
+        // Switch back to All filter and search
+        act(() => {
+            findButtonByText(renderer.root, 'All').props.onPress();
+        });
+        const searchInput = renderer.root.findByProps({ testID: 'drawer-history-search' });
+        await act(async () => {
+            searchInput.props.onChangeText('Debugging');
+            for (let i = 0; i < 15; i += 1) {
+                await Promise.resolve();
+            }
+        });
+        expect(mockSearchSessions).toHaveBeenCalledWith('Debugging', { includeArchived: false });
+        await act(async () => {
+            searchInput.props.onChangeText('');
+            for (let i = 0; i < 15; i += 1) {
+                await Promise.resolve();
+            }
+        });
+
+        // Open Conversation Actions sheet for Yesterday Debugging -> Rename
+        act(() => {
+            renderer.root
+                .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
+                .props.onPress({ stopPropagation: jest.fn() });
+        });
+        act(() => {
+            findButtonByText(renderer.root, 'Rename Conversation').props.onPress();
+        });
+        const renameInput = renderer.root.findByProps({ testID: 'drawer-rename-input' });
+        act(() => {
+            renameInput.props.onChangeText('Renamed Debugging Session');
+        });
+        await act(async () => {
+            renderer.root.findByProps({ testID: 'drawer-rename-save-btn' }).props.onPress();
+            for (let i = 0; i < 10; i += 1) {
+                await Promise.resolve();
+            }
+        });
+        expect(mockRenameSession).toHaveBeenCalledWith('s-yesterday', 'Renamed Debugging Session');
+
+        // Re-open actions -> Pin -> Export Markdown -> Archive
+        act(() => {
+            renderer.root
+                .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
+                .props.onPress({ stopPropagation: jest.fn() });
+        });
+        await act(async () => {
+            findButtonByText(renderer.root, 'Pin to Top').props.onPress();
+            await Promise.resolve();
+        });
+        expect(mockTogglePinSession).toHaveBeenCalledWith('s-yesterday');
+
+        act(() => {
+            renderer.root
+                .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
+                .props.onPress({ stopPropagation: jest.fn() });
+        });
+        await act(async () => {
+            findButtonByText(renderer.root, 'Export Markdown').props.onPress();
+            for (let i = 0; i < 10; i += 1) {
+                await Promise.resolve();
+            }
+        });
+        expect(shareSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: 'Yesterday Debugging',
+                message: expect.stringContaining('Inspect crash log'),
+            }),
+        );
+
+        act(() => {
+            renderer.root
+                .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
+                .props.onPress({ stopPropagation: jest.fn() });
+        });
+        await act(async () => {
+            findButtonByText(renderer.root, 'Archive Conversation').props.onPress();
+            await Promise.resolve();
+        });
+        expect(mockToggleArchiveSession).toHaveBeenCalledWith('s-yesterday');
+
+        // Footer personalization shortcut triggers navigation after drawer closes
+        act(() => {
+            renderer.root.findByProps({ testID: 'drawer-personalization-shortcut' }).props.onPress();
+        });
+        await act(async () => {
+            jest.advanceTimersByTime(230);
+        });
+        expect(onOpenPersonalization).toHaveBeenCalledTimes(1);
+
+        // Touch TextInput import for TS check
+        expect(TextInput).toBeDefined();
+        shareSpy.mockRestore();
+        await act(async () => {
+            renderer.unmount();
         });
     });
 });

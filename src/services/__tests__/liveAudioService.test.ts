@@ -1,5 +1,9 @@
 jest.mock('react-native', () => ({
   Platform: { OS: 'android', Version: 34 },
+  TurboModuleRegistry: {
+    get: jest.fn(() => null),
+    getEnforcing: jest.fn(() => null),
+  },
   NativeEventEmitter: jest.fn().mockImplementation(() => ({
     addListener: jest.fn(() => ({ remove: jest.fn() })),
   })),
@@ -186,6 +190,10 @@ describe('Phase 1 Live Talk & LLM Service Contracts', () => {
     jest.resetModules();
     jest.doMock('react-native', () => ({
       Platform: { OS: 'ios', Version: '18.0' },
+      TurboModuleRegistry: {
+        get: jest.fn(() => null),
+        getEnforcing: jest.fn(() => null),
+      },
       NativeEventEmitter: jest.fn(() => {
         throw new Error('NativeEventEmitter must not be constructed on iOS for Android-only modules');
       }),

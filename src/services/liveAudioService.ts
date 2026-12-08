@@ -27,7 +27,7 @@ import type {
 import {
   ChatMessage,
   createSession,
-  loadSessions,
+  loadSessionById,
   saveActiveSessionId,
   saveSession,
 } from './chatStorageService';
@@ -526,10 +526,7 @@ class LiveAudioServiceImpl {
         return { sessionId: sessionId || '', addedMessages };
       }
 
-      const allSessions = await loadSessions();
-      const existing = sessionId
-        ? allSessions.find((s) => s.id === sessionId)
-        : undefined;
+      const existing = sessionId ? await loadSessionById(sessionId) : undefined;
 
       if (existing) {
         existing.messages = [...existing.messages, ...addedMessages];

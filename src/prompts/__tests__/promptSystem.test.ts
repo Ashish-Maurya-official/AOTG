@@ -1,14 +1,19 @@
 import {
+  buildFallbackTranscriptDigest,
   buildPersonalizationLine,
+  buildSessionSeedHistory,
   buildToolsSummary,
   extractLastTwoChats,
   formatCurrentTimestamp,
+  formatPersonalizationContext,
   getLocalCalendarDateKey,
   sanitizeAssistantHistoryText,
   stripThinkingTags,
 } from '../contextBuilders';
 import {
+  buildMemoryExtractionPrompts,
   buildRouterPrompts,
+  buildSessionSummaryPrompts,
   buildSystemPrompt,
   type RoutePromptId,
 } from '../promptRegistry';
@@ -177,5 +182,108 @@ describe('promptRegistry', () => {
     expect(systemInstruction).toContain('- search(q,s):');
     expect(systemInstruction).toContain('U1: hi\nA1: hello');
     expect(userPrompt).toBe('latest gold price');
+  });
+
+  it('formats personalization context boundedly and suppresses it when disabled', () => {
+    expect(
+      formatPersonalizationContext({
+        schemaVersion: 1,
+        enabled: false,
+        autoExtract: true,
+        displayName: 'Ashish',
+        roleOrContext: 'Engineer',
+        customInstructions: 'Always brief.',
+        memories: [{ id: '1', text: 'Uses React Native', category: 'project', source: 'manual', createdAt: 1, updatedAt: 1 }],
+      })
+    ).toBe('');
+
+    const formatted = formatPersonalizationContext(
+      {
+        schemaVersion: 1,
+        enabled: true,
+        autoExtract: true,
+        displayName: 'Ashish',
+        roleOrContext: 'Mobile AI Developer',
+        customInstructions: 'Prefer TypeScript examples.',
+        memories: [
+          { id: '1', text: 'Builds AOTG offline assistant', category: 'project', pinned: true, source: 'explicit', createdAt: 1, updatedAt: 1 },
+          { id: '2', text: 'Uses SQLite FTS4', category: 'fact', source: 'auto', createdAt: 2, updatedAt: 2 },
+        ],
+      },
+      260
+    );
+    expect(formatted).toContain('User Profile: Ashish (Mobile AI Developer)');
+    expect(formatted).toContain('User Instructions: Prefer TypeScript examples.');
+    expect(formatted).toContain('User Memories:');
+    expect(formatted.length).toBeLessThanOrEqual(260);
+  });
+
+  it('builds dynamic token-budgeted seed history, tracks dropped turns, and builds fallback digest', () => {
+    const messages: ChatMessage[] = [
+      { id: 'u1', role: 'user', text: 'Turn one user prompt' },
+      { id: 'a1', role: 'assistant', text: 'Turn one assistant answer' },
+      { id: 'a1-ctx', role: 'assistant', text: 'internal context notice' },
+      { id: 'u2', role: 'user', text: 'Turn two user prompt' },
+      { id: 'a2', role: 'assistant', text: 'Turn two assistant answer' },
+      { id: 'u3', role: 'user', text: 'Turn three user prompt' },
+      { id: 'a3', role: 'assistant', text: 'Turn three assistant answer' },
+      { id: 'u4', role: 'user', text: 'Turn four current question' },
+    ];
+
+    const seed = buildSessionSeedHistory(messages, {
+      excludeMessageId: 'u4',
+      maxHistoryTokens: 600,
+      maxPairs: 2,
+    });
+    expect(seed.turns).toEqual([
+      { role: 'user', text: 'Turn two user prompt' },
+      { role: 'assistant', text: 'Turn two assistant answer' },
+      { role: 'user', text: 'Turn three user prompt' },
+      { role: 'assistant', text: 'Turn three assistant answer' },
+    ]);
+    expect(seed.droppedCount).toBe(2);
+    expect(seed.oldestKeptIndex).toBe(3);
+
+    const digest = seed.buildFallbackDigest();
+    expect(digest).toContain('U: Turn one user prompt');
+    expect(digest).toContain('A: Turn one assistant answer');
+    expect(digest).not.toContain('internal context notice');
+    expect(buildFallbackTranscriptDigest([])).toBe('');
+  });
+
+  it('injects personalizationSummary and sessionSummary into answer/live prompts without touching router/agent prompts', () => {
+    const direct = buildSystemPrompt('chat_direct', {
+      timestamp: fixedTs,
+      toolsEnabled: false,
+      prefs: {
+        responseTone: 'concise',
+        personalizationSummary: 'User Profile: Ashish',
+      },
+      sessionSummary: 'Earlier user configured SQLite storage.',
+    });
+    expect(direct).toContain('User Profile: Ashish');
+    expect(direct).toContain('Earlier Chat Summary: Earlier user configured SQLite storage.');
+
+    const router = buildSystemPrompt('router', {
+      timestamp: fixedTs,
+      prefs: { personalizationSummary: 'User Profile: Ashish' },
+      sessionSummary: 'Should not appear in router',
+    });
+    expect(router).not.toContain('User Profile: Ashish');
+    expect(router).not.toContain('Earlier Chat Summary');
+
+    const extraction = buildMemoryExtractionPrompts(
+      'I build offline React Native apps.',
+      'Noted, React Native works well.',
+      [{ id: 'm1', text: 'Lives in India' }]
+    );
+    expect(extraction.systemInstruction).toContain('[m1] Lives in India');
+    expect(extraction.userPrompt).toContain('I build offline React Native apps.');
+
+    const summary = buildSessionSummaryPrompts('Earlier project context.', [
+      { role: 'user', text: 'Switch storage to SQLite FTS4' },
+    ]);
+    expect(summary.userPrompt).toContain('Earlier project context.');
+    expect(summary.userPrompt).toContain('User: Switch storage to SQLite FTS4');
   });
 });

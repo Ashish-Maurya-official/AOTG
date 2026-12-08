@@ -41,15 +41,21 @@ jest.mock('../../../native/turbo_modules/LLM/NativeLLM', () => ({
 import reducer, {
   DEFAULT_INFERENCE_PREFS,
   INFERENCE_PREFS_STORAGE_KEY,
+  PREFERRED_BACKEND_STORAGE_KEY,
   hydrateInferencePrefs,
+  hydratePreferredBackend,
   loadPersistedInferencePrefs,
+  loadPersistedPreferredBackend,
   resetInferencePrefs,
   savePersistedInferencePrefs,
+  savePersistedPreferredBackend,
   setContextCap,
   setDocumentChunkSize,
+  setPreferredBackend,
   setResponseTone,
   setStreamingMode,
   setTemperature,
+  setThinkingEnabled,
 } from '../llmSlice';
 import LLMService, { mapNativeErrorMessage } from '../../../services/llmService';
 import {
@@ -93,7 +99,14 @@ describe('llmSlice inferencePrefs persistence & reducers', () => {
 
     state = reducer(state, setStreamingMode(DEFAULT_INFERENCE_PREFS.streamingMode));
     expect(state.inferencePrefs.streamingMode).toBe(DEFAULT_INFERENCE_PREFS.streamingMode);
+
+    state = reducer(state, setThinkingEnabled(true));
+    expect(state.inferencePrefs.thinkingEnabled).toBe(true);
     expect(mockSetItem).toHaveBeenCalled();
+
+    state = reducer(state, setPreferredBackend('GPU'));
+    expect(state.preferredBackend).toBe('GPU');
+    expect(mockStorage.get(PREFERRED_BACKEND_STORAGE_KEY)).toBe('GPU');
 
     state = reducer(state, resetInferencePrefs());
     expect(state.inferencePrefs).toEqual(DEFAULT_INFERENCE_PREFS);
@@ -137,6 +150,19 @@ describe('llmSlice inferencePrefs persistence & reducers', () => {
 
     const hydrated = reducer(undefined, hydrateInferencePrefs(reloaded));
     expect(hydrated.inferencePrefs).toEqual(saved);
+  });
+
+  it('persists and sanitizes preferredBackend cleanly', async () => {
+    expect(await loadPersistedPreferredBackend()).toBe('AUTO');
+
+    await savePersistedPreferredBackend('NPU');
+    expect(await loadPersistedPreferredBackend()).toBe('NPU');
+
+    mockStorage.set(PREFERRED_BACKEND_STORAGE_KEY, 'INVALID_BACKEND');
+    expect(await loadPersistedPreferredBackend()).toBe('AUTO');
+
+    const hydrated = reducer(undefined, hydratePreferredBackend('CPU'));
+    expect(hydrated.preferredBackend).toBe('CPU');
   });
 });
 
@@ -198,6 +224,18 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
       { role: 'user', text: 'Second' },
       { role: 'assistant', text: 'Second reply' },
     ]);
+
+    await LLMService.rehydrateConversation(history, 'Dynamic sys prompt', {
+      enableThinking: true,
+      temperature: 0.7,
+      enableTools: false,
+      ownerId: 'chat-2',
+      maxHistoryTokens: 1200,
+      maxPairs: 3,
+    });
+    const dynamicCallConfig = JSON.parse(mockConfigureConversation.mock.calls[2][0]);
+    expect(dynamicCallConfig.seedHistory).toHaveLength(6);
+    expect(dynamicCallConfig.enableThinking).toBe(true);
   });
 
   it('maps native error codes into readable messages without leaking raw error tokens', () => {

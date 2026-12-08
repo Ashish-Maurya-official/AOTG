@@ -5,7 +5,7 @@ import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
 import { clearToolActivity, getToolsEnabled, prepareModelTools } from '../agentCore/toolRuntime';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
-import { extractLastTwoChats } from '../prompts/contextBuilders';
+import { buildSessionSeedHistory, formatPersonalizationContext } from '../prompts/contextBuilders';
 import {
   AVAILABLE_MODELS,
   setLoadedModel,
@@ -85,6 +85,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   const activeBackend = useSelector((state: RootState) => state.llm.activeBackend);
   const isGenerating = useSelector((state: RootState) => state.llm.isGenerating);
   const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
+  const personalization = useSelector((state: RootState) => state.personalization);
   const agentExecutionStatus = useSelector((state: RootState) => state.agent.executionStatus);
 
   const selectedModel = useMemo(() => {
@@ -644,7 +645,11 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       speechActiveRef.current = false;
       attachSessionListeners();
 
-      const seedHistory = extractLastTwoChats(messagesRef.current).toSeedMessages();
+      const seedHistory = buildSessionSeedHistory(messagesRef.current, {
+        maxHistoryTokens: 650,
+        maxPairs: 5,
+      }).turns;
+      const personalizationSummary = formatPersonalizationContext(personalization, 280);
       const liveToolsEnabled = (await getToolsEnabled().catch(() => false)) && !!model.supportsFunctionCalling;
 
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
@@ -655,7 +660,11 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         maxContextLength: model.maxContextLength,
         systemInstruction: '',
         toolsEnabled: liveToolsEnabled,
-        prefs: { responseTone: inferencePrefs.responseTone },
+        prefs: {
+          responseTone: inferencePrefs.responseTone,
+          language: languagePrefRef.current,
+          ...(personalizationSummary ? { personalizationSummary } : {}),
+        },
         seedHistory,
         vadSensitivity: 0.55,
         speakerRoute: liveTalk.preferredRoute,
@@ -717,6 +726,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     messagesRef,
     modelStatuses,
     onOpenModelSelector,
+    personalization,
     preferredBackend,
     syncReduxIfNativeUnloaded,
   ]);

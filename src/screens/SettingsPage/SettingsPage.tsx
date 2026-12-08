@@ -32,7 +32,9 @@ import {
     ContextCap,
     ResponseTone,
     hydrateInferencePrefs,
+    hydratePreferredBackend,
     loadPersistedInferencePrefs,
+    loadPersistedPreferredBackend,
     resetInferencePrefs,
     setContextCap,
     setDocumentChunkSize,
@@ -40,10 +42,24 @@ import {
     setResponseTone,
     setTemperature,
 } from '../../store/slices/llmSlice';
+import { hydratePersonalization } from '../../store/slices/personalizationSlice';
+import {
+    DEFAULT_PERSONALIZATION_STATE,
+    loadPersonalizationState,
+    type UserPersonalizationState,
+} from '../../services/personalizationService';
+import { formatPersonalizationContext } from '../../prompts/contextBuilders';
+import liveAudioService from '../../services/liveAudioService';
 import { ThemeMode, setTheme } from '../../store/slices/themeSlice';
 import AccessibilityService from '../../services/accessibilityService';
 import LLMService from '../../services/llmService';
-import { loadSessions, deleteSession } from '../../services/chatStorageService';
+import {
+    clearAllSessions,
+    deleteSession,
+    loadSessionIndex,
+    loadSessions,
+    subscribeSessionChanges,
+} from '../../services/chatStorageService';
 import { BackArrowIcon } from '../../components/SharedIcons';
 import CpuIcon from '../../static/images/SVG/CpuIcon';
 import GpuIcon from '../../static/images/SVG/GpuIcon';
@@ -54,14 +70,24 @@ import ReloadIcon from '../../static/images/SVG/ReloadIcon';
 import DeleteIcon from '../../static/images/SVG/DeleteIcon';
 import AgentToolSettings from '../../components/AgentToolSettings';
 import AssistantSettingsSection from '../../components/AssistantSettingsSection';
+import PersonalizationSettingsSection from '../../components/PersonalizationSettingsSection';
 import MonochromeSegmentedPills from '../../components/MonochromeSegmentedPills';
 import { areToolsAvailable, getToolsEnabled, subscribeToolsEnabled } from '../../agentCore/toolRuntime';
 
+export type SettingsCategoryId =
+    | 'appearance'
+    | 'personalization'
+    | 'engine'
+    | 'voice'
+    | 'agent'
+    | 'storage';
+
 export interface SettingsPageProps {
     onBack: () => void;
+    initialCategory?: SettingsCategoryId;
 }
 
-type CategoryId = 'appearance' | 'engine' | 'voice' | 'agent' | 'storage';
+type CategoryId = SettingsCategoryId;
 
 interface BackendOption {
     key: BackendType;
@@ -132,6 +158,18 @@ const CategoryIcon = memo(({ id, color }: { id: CategoryId; color: string }) => 
                 <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
                     <Circle cx={12} cy={12} r={8} stroke={color} strokeWidth={1.9} />
                     <Path d="M12 4a8 8 0 0 1 0 16V4z" fill={color} />
+                </Svg>
+            );
+        case 'personalization':
+            return (
+                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                    <Circle cx={12} cy={8} r={4} stroke={color} strokeWidth={1.8} />
+                    <Path
+                        d="M5 20a7 7 0 0 1 14 0"
+                        stroke={color}
+                        strokeWidth={1.8}
+                        strokeLinecap="round"
+                    />
                 </Svg>
             );
         case 'engine':
@@ -473,7 +511,7 @@ const TemperatureChip = memo(
     },
 );
 
-const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
+const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) => {
     const { mode } = useTheme();
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
@@ -486,6 +524,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
     const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
     const liveTalk = useSelector((state: RootState) => state.liveTalk);
+    const personalization =
+        useSelector((state: RootState) => state.personalization) ?? DEFAULT_PERSONALIZATION_STATE;
 
     const selectedContextCap = inferencePrefs.contextCap;
     const temperature = inferencePrefs.temperature;
@@ -496,7 +536,34 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     const [toolsEnabledState, setToolsEnabledState] = useState(false);
     const [modelsDirectory, setModelsDirectory] = useState('');
     const [copiedPath, setCopiedPath] = useState(false);
+    const [savedChatCount, setSavedChatCount] = useState(0);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const syncAssistantInstructions = useCallback(
+        async (nextTone: ResponseTone, nextPers: UserPersonalizationState) => {
+            try {
+                if (typeof liveAudioService?.isSupported !== 'function' || !liveAudioService.isSupported()) {
+                    return;
+                }
+                const cfg = await liveAudioService.getAssistantConfig();
+                if (!cfg) return;
+                const toolsAllowed = Boolean(
+                    cfg.toolsEnabledInBackground && cfg.defaultSupportsFunctionCalling,
+                );
+                const persSummary = formatPersonalizationContext(nextPers, 280);
+                await liveAudioService.setAssistantConfig({
+                    ...cfg,
+                    spokenInstructions: liveAudioService.buildSpokenInstructions(toolsAllowed, '', {
+                        responseTone: nextTone,
+                        ...(persSummary ? { personalizationSummary: persSummary } : {}),
+                    }),
+                });
+            } catch {
+                // Non-fatal assistant config sync
+            }
+        },
+        [],
+    );
 
     useEffect(() => {
         let cancelled = false;
@@ -506,6 +573,30 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                 dispatch(hydrateInferencePrefs(prefs));
             }
         });
+        loadPersistedPreferredBackend().then(backend => {
+            if (!cancelled) {
+                dispatch(hydratePreferredBackend(backend));
+            }
+        });
+        loadPersonalizationState().then(persState => {
+            if (!cancelled) {
+                dispatch(hydratePersonalization(persState));
+            }
+        });
+
+        const refreshSessionCount = () => {
+            const loader = typeof loadSessionIndex === 'function' ? loadSessionIndex : loadSessions;
+            loader()
+                .then(list => {
+                    if (!cancelled) setSavedChatCount(list.length);
+                })
+                .catch(() => {});
+        };
+        refreshSessionCount();
+        const unsubSessions =
+            typeof subscribeSessionChanges === 'function'
+                ? subscribeSessionChanges(refreshSessionCount)
+                : () => {};
 
         const refreshAccessibility = () => {
             AccessibilityService.isServiceEnabled()
@@ -546,6 +637,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
         return () => {
             cancelled = true;
             unsubTools();
+            unsubSessions();
             appStateSub.remove();
             if (copyTimerRef.current) {
                 clearTimeout(copyTimerRef.current);
@@ -599,8 +691,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     const handleSelectTone = useCallback(
         (tone: ResponseTone) => {
             dispatch(setResponseTone(tone));
+            syncAssistantInstructions(tone, personalization);
         },
-        [dispatch],
+        [dispatch, personalization, syncAssistantInstructions],
     );
 
     const handleSelectChunkSize = useCallback(
@@ -630,17 +723,22 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
     const handlePurgeChats = useCallback(() => {
         notifyAlert(
             'Purge All Chat History',
-            'Are you sure you want to delete all saved conversations? This action cannot be undone.',
+            'Are you sure you want to delete all saved conversations? Personal memories and instructions will be preserved.',
             [
                 { text: 'Cancel', style: 'cancel' },
                 {
                     text: 'Purge All',
                     style: 'destructive',
                     onPress: async () => {
-                        const sessions = await loadSessions();
-                        for (const s of sessions) {
-                            await deleteSession(s.id);
+                        if (typeof clearAllSessions === 'function') {
+                            await clearAllSessions();
+                        } else {
+                            const sessions = await loadSessions();
+                            for (const s of sessions) {
+                                await deleteSession(s.id);
+                            }
                         }
+                        setSavedChatCount(0);
                         notifyAlert('Success', 'All chat history has been cleared.');
                     },
                 },
@@ -661,11 +759,12 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         dispatch(setTheme('system'));
                         dispatch(setPreferredBackend('AUTO'));
                         dispatch(resetInferencePrefs());
+                        syncAssistantInstructions('concise', personalization);
                     },
                 },
             ],
         );
-    }, [dispatch]);
+    }, [dispatch, personalization, syncAssistantInstructions]);
 
     const ambientColors = useMemo(
         () =>
@@ -792,6 +891,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
             : 'System';
 
     const engineSummaryPill = `${preferredBackend} · ${selectedContextCap}`;
+    const personalizationSummaryPill = personalization.enabled
+        ? `${personalization.memories.length} Saved`
+        : 'Off';
     const vramLabel =
         selectedContextCap === 2048
             ? '~0.8 GB'
@@ -856,6 +958,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         id="appearance"
                         title="Appearance"
                         summaryPill={appearanceSummaryPill}
+                        defaultExpanded={initialCategory === 'appearance'}
                         isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
@@ -879,12 +982,29 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         />
                     </GlassCategorySection>
 
-                    {/* 2. AI Engine & Inference */}
+                    {/* 2. Personalization & Cross-Session Memory */}
+                    <GlassCategorySection
+                        id="personalization"
+                        title="Personalization & Memory"
+                        summaryPill={personalizationSummaryPill}
+                        defaultExpanded={initialCategory === 'personalization'}
+                        isDark={isDark}
+                        cardStyle={monochromeTheme.cardBase}
+                        cardExpandedStyle={monochromeTheme.cardExpanded}
+                        iconBoxStyle={monochromeTheme.subSurfaceBox}
+                        titleStyle={monochromeTheme.primaryText}
+                        pillStyle={monochromeTheme.pillIdle}
+                        pillTextStyle={monochromeTheme.secondaryText}
+                        dividerStyle={monochromeTheme.dividerLine}>
+                        <PersonalizationSettingsSection isDark={isDark} isTablet={isTablet} />
+                    </GlassCategorySection>
+
+                    {/* 3. AI Engine & Inference */}
                     <GlassCategorySection
                         id="engine"
                         title="AI Engine & Inference"
                         summaryPill={engineSummaryPill}
-                        defaultExpanded
+                        defaultExpanded={!initialCategory || initialCategory === 'engine'}
                         isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
@@ -1096,6 +1216,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack }) => {
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
                         dividerStyle={monochromeTheme.dividerLine}>
+                        <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
+                            <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
+                                History &amp; Personal Memories
+                            </Text>
+                            <Text style={[styles.metricBoxValue, monochromeTheme.primaryText]}>
+                                {savedChatCount} {savedChatCount === 1 ? 'Chat' : 'Chats'} · {personalization.memories.length} {personalization.memories.length === 1 ? 'Memory' : 'Memories'}
+                            </Text>
+                        </View>
+
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
                                 Downloaded Footprint

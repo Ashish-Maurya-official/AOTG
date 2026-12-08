@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../services/chatStorageService';
+import type { UserPersonalizationState } from '../services/personalizationService';
 
 export interface SeedTurn {
   role: 'user' | 'assistant';
@@ -8,12 +9,21 @@ export interface SeedTurn {
 export interface PromptPrefs {
   responseTone?: 'concise' | 'balanced' | 'detailed';
   language?: 'auto' | 'en' | 'hi';
+  personalizationSummary?: string;
 }
 
 export interface LastTwoChatsResult {
   turns: SeedTurn[];
   toSeedMessages: () => SeedTurn[];
   formatRecentChatsInline: () => string;
+}
+
+export interface SessionSeedResult {
+  turns: SeedTurn[];
+  droppedCount: number;
+  oldestKeptIndex: number;
+  droppedMessages: ChatMessage[];
+  buildFallbackDigest: (maxChars?: number) => string;
 }
 
 const DAYS_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -87,6 +97,177 @@ export function buildPersonalizationLine(prefs?: PromptPrefs): string {
     return `Prefs: tone=${tone}, lang=${prefs.language}`;
   }
   return `Prefs: tone=${tone}`;
+}
+
+export function formatPersonalizationContext(
+  state?: UserPersonalizationState | null,
+  maxChars: number = 420,
+): string {
+  if (!state || !state.enabled || maxChars < 40) return '';
+
+  const sections: string[] = [];
+  const name = state.displayName.trim();
+  const role = state.roleOrContext.trim();
+  if (name || role) {
+    const profileText = name && role ? `${name} (${role})` : name || role;
+    sections.push(`User Profile: ${profileText}`);
+  }
+
+  const instructions = state.customInstructions.replace(/\s+/g, ' ').trim();
+  if (instructions) {
+    sections.push(`User Instructions: ${truncateClean(instructions, Math.min(220, maxChars - 20))}`);
+  }
+
+  if (state.memories.length > 0) {
+    const usedSoFar = sections.join('\n').length;
+    const remainingForMem = maxChars - usedSoFar - (sections.length > 0 ? 12 : 0);
+    if (remainingForMem >= 28) {
+      const memLines: string[] = [];
+      let memLen = 'User Memories:'.length;
+      for (const mem of state.memories) {
+        const line = `- ${mem.text}`;
+        if (memLen + 1 + line.length > remainingForMem) {
+          if (memLines.length === 0) {
+            const clipped = truncateClean(line, remainingForMem - memLen - 1);
+            if (clipped.length > 4) memLines.push(clipped);
+          }
+          break;
+        }
+        memLines.push(line);
+        memLen += 1 + line.length;
+      }
+      if (memLines.length > 0) {
+        sections.push(`User Memories:\n${memLines.join('\n')}`);
+      }
+    }
+  }
+
+  if (!sections.length) return '';
+  return truncateClean(sections.join('\n'), maxChars);
+}
+
+export function buildFallbackTranscriptDigest(
+  messages: ChatMessage[],
+  maxChars: number = 460,
+): string {
+  const cleaned = messages
+    .filter((m) => m && !m.id.endsWith('-ctx') && !m.id.endsWith('-warn'))
+    .map((m) => {
+      const raw =
+        m.role === 'user'
+          ? m.text.trim() || (m.attachment?.name ? `[Attachment: ${m.attachment.name}]` : '')
+          : sanitizeAssistantHistoryText(m.text);
+      const compact = raw.replace(/\s+/g, ' ').trim();
+      return { role: m.role, text: compact };
+    })
+    .filter((entry) => entry.text.length > 0);
+
+  if (!cleaned.length) return '';
+
+  const parts: string[] = [];
+  let total = 0;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const entry = cleaned[i];
+    const prefix = entry.role === 'user' ? 'U: ' : 'A: ';
+    const snippet = `${prefix}${truncateClean(entry.text, entry.role === 'user' ? 95 : 120)}`;
+    const nextTotal = total + (parts.length > 0 ? 3 : 0) + snippet.length;
+    if (nextTotal > maxChars) {
+      if (parts.length === 0) {
+        parts.push(truncateClean(snippet, maxChars));
+      }
+      break;
+    }
+    parts.push(snippet);
+    total = nextTotal;
+  }
+
+  return parts.join(' | ');
+}
+
+export function buildSessionSeedHistory(
+  messages: ChatMessage[],
+  opts: {
+    excludeMessageId?: string;
+    maxHistoryTokens?: number;
+    maxPairs?: number;
+  } = {},
+): SessionSeedResult {
+  const cutoffIdx = opts.excludeMessageId
+    ? messages.findIndex((m) => m.id === opts.excludeMessageId)
+    : -1;
+  const scoped = cutoffIdx >= 0 ? messages.slice(0, cutoffIdx) : messages;
+  const maxPairs = Math.max(1, opts.maxPairs ?? 8);
+  const maxChars = Math.max(700, Math.floor((opts.maxHistoryTokens ?? 1200) * 3.2));
+
+  const candidatePairs: Array<{ user: string; assistant: string; startIdx: number }> = [];
+  let pendingAssistant = '';
+  let pendingAssistantIdx = -1;
+
+  for (let i = scoped.length - 1; i >= 0 && candidatePairs.length < maxPairs; i -= 1) {
+    const msg = scoped[i];
+    if (!msg || msg.id === opts.excludeMessageId) continue;
+    if (msg.id.endsWith('-ctx') || msg.id.endsWith('-warn')) continue;
+
+    if (msg.role === 'assistant') {
+      if (!pendingAssistant) {
+        pendingAssistant = sanitizeAssistantHistoryText(msg.text);
+        pendingAssistantIdx = i;
+      }
+      continue;
+    }
+
+    if (msg.role === 'user' && pendingAssistant) {
+      const userText =
+        msg.text.trim() || (msg.attachment ? `[Attachment: ${msg.attachment.name}]` : '');
+      if (userText && pendingAssistantIdx >= 0) {
+        candidatePairs.push({
+          user: truncateClean(userText, 480),
+          assistant: truncateClean(pendingAssistant, 900),
+          startIdx: i,
+        });
+        pendingAssistant = '';
+        pendingAssistantIdx = -1;
+      }
+    }
+  }
+
+  const keptPairs: Array<{ user: string; assistant: string; startIdx: number }> = [];
+  let usedChars = 0;
+
+  for (const pair of candidatePairs) {
+    const pairLen = pair.user.length + pair.assistant.length;
+    if (keptPairs.length > 0 && usedChars + pairLen > maxChars) {
+      break;
+    }
+    if (keptPairs.length === 0 && pairLen > maxChars) {
+      const fitted = fitPairToBudget(pair, maxChars);
+      keptPairs.push({ ...fitted, startIdx: pair.startIdx });
+      usedChars = fitted.user.length + fitted.assistant.length;
+      break;
+    }
+    keptPairs.push(pair);
+    usedChars += pairLen;
+  }
+
+  keptPairs.reverse();
+  const oldestKeptIndex = keptPairs.length > 0 ? keptPairs[0].startIdx : scoped.length;
+  const droppedMessages = scoped
+    .slice(0, oldestKeptIndex)
+    .filter((m) => m && !m.id.endsWith('-ctx') && !m.id.endsWith('-warn'));
+
+  const turns: SeedTurn[] = keptPairs.flatMap((pair) => [
+    { role: 'user' as const, text: pair.user },
+    { role: 'assistant' as const, text: pair.assistant },
+  ]);
+
+  return {
+    turns,
+    droppedCount: droppedMessages.length,
+    oldestKeptIndex,
+    droppedMessages,
+    buildFallbackDigest: (digestChars = 460) =>
+      buildFallbackTranscriptDigest(droppedMessages, digestChars),
+  };
 }
 
 function fitPairToBudget(

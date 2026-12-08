@@ -11,7 +11,7 @@ import {store} from './src/store/store';
 import {ThemeProvider} from './src/theme/ThemeProvider';
 import HomePage from './src/screens/HomePage/HomePage';
 import AgentPage from './src/screens/AgentPage/AgentPage';
-import SettingsPage from './src/screens/SettingsPage/SettingsPage';
+import SettingsPage, { type SettingsCategoryId } from './src/screens/SettingsPage/SettingsPage';
 import FrostedNotificationHost from './src/components/FrostedNotificationHost';
 import {agentRuntime} from './src/agents/agentRuntime';
 import liveAudioService from './src/services/liveAudioService';
@@ -21,6 +21,7 @@ type Screen = 'home' | 'agent' | 'settings';
 function App() {
   const isDarkMode = useColorScheme() === 'dark';
   const [currentScreen, setCurrentScreen] = useState<Screen>('home');
+  const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategoryId | undefined>(undefined);
 
   useEffect(() => {
     if (Platform.OS === 'android') {
@@ -40,6 +41,12 @@ function App() {
   }, []);
 
   const navigateToSettings = useCallback(() => {
+    setSettingsInitialCategory(undefined);
+    setCurrentScreen('settings');
+  }, []);
+
+  const navigateToPersonalization = useCallback(() => {
+    setSettingsInitialCategory('personalization');
     setCurrentScreen('settings');
   }, []);
 
@@ -58,11 +65,15 @@ function App() {
             <HomePage
               onOpenAgent={navigateToAgent}
               onOpenSettings={navigateToSettings}
+              onOpenPersonalization={navigateToPersonalization}
             />
           ) : currentScreen === 'agent' ? (
             <AgentPage onBack={navigateToHome} />
           ) : (
-            <SettingsPage onBack={navigateToHome} />
+            <SettingsPage
+              onBack={navigateToHome}
+              initialCategory={settingsInitialCategory}
+            />
           )}
           <FrostedNotificationHost />
         </SafeAreaProvider>

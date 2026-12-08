@@ -51,9 +51,28 @@ import {
     addCustomModel,
     removeCustomModel,
     hydrateInferencePrefs,
+    hydratePreferredBackend,
     loadPersistedInferencePrefs,
+    loadPersistedPreferredBackend,
     setIsGenerating,
+    setThinkingEnabled,
 } from '../../store/slices/llmSlice';
+import {
+    deleteMemoriesByIds,
+    hydratePersonalization,
+    updateUserProfile,
+    upsertMemory,
+} from '../../store/slices/personalizationSlice';
+import {
+    DEFAULT_PERSONALIZATION_STATE,
+    extractExplicitMemoryCue,
+    findMatchingMemoryIds,
+    hasDurablePersonalSignal,
+    loadPersonalizationState,
+    mergeMemoryItem,
+    parseExtractedMemoriesJson,
+    type UserPersonalizationState,
+} from '../../services/personalizationService';
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
 import CameraPickerModal from '../../components/CameraPickerModal';
@@ -67,7 +86,6 @@ import { CheckCircleIcon, TaskStageIcon } from '../../components/TaskIcons';
 import {
     areToolsAvailable,
     clearToolActivity,
-    getToolsEnabled,
     initializeTools,
     setToolsEnabled,
     subscribeToolActivity,
@@ -85,13 +103,18 @@ import LLMService, {
     RESPONSE_RESERVE_TOKENS,
 } from '../../services/llmService';
 import {
-    extractLastTwoChats,
+    buildSessionSeedHistory,
     formatCurrentTimestamp,
+    formatPersonalizationContext,
     getLocalCalendarDateKey,
     stripThinkingTags,
     type PromptPrefs,
 } from '../../prompts/contextBuilders';
-import { buildSystemPrompt } from '../../prompts/promptRegistry';
+import {
+    buildMemoryExtractionPrompts,
+    buildSessionSummaryPrompts,
+    buildSystemPrompt,
+} from '../../prompts/promptRegistry';
 import { needsLiveWebSearch, routeUserTurn } from '../../routing/queryRouter';
 import documentService from '../../services/documentService';
 import {
@@ -105,18 +128,20 @@ import {
     Attachment,
     ChatMessage,
     ChatSession,
-    loadSessions,
+    deriveSessionTitle,
+    loadSessionById,
     saveSession,
     loadActiveSessionId,
     saveActiveSessionId,
     createSession,
+    updateSessionSummary,
 } from '../../services/chatStorageService';
 import { findMatchingCatalogModel } from '../../utils/modelMatching';
 import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
 import DrawerMenu from '../../components/DrawerMenu';
 import LinearGradient from 'react-native-linear-gradient';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, keepLocalCopy } from '@react-native-documents/picker';
-import { notifyAlert } from '../../services/appNotificationService';
+import { notifyAlert, showAppToast } from '../../services/appNotificationService';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import Zoom from 'react-native-zoom-reanimated';
 import Reanimated, { ZoomIn, ZoomOut, FadeIn, FadeOut } from 'react-native-reanimated';
@@ -514,7 +539,21 @@ const ChatMessageItem = memo(({
 // --- Memoized Custom Vector Icons ---
 // (Moved to SharedIcons.tsx)
 
-const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; onOpenSettings?: () => void }) => {
+function getPersonalizationDigest(p?: UserPersonalizationState): string {
+    if (!p || !p.enabled) return 'off';
+    const memSig = p.memories.map((m) => `${m.id}:${m.updatedAt}:${m.pinned ? 1 : 0}`).join(',');
+    return `${p.displayName}|${p.roleOrContext}|${p.customInstructions}|${memSig}`;
+}
+
+const HomePage = ({
+    onOpenAgent,
+    onOpenSettings,
+    onOpenPersonalization,
+}: {
+    onOpenAgent?: () => void;
+    onOpenSettings?: () => void;
+    onOpenPersonalization?: () => void;
+}) => {
     const theme = useTheme();
     const { colors } = theme;
     const insets = useSafeAreaInsets();
@@ -544,6 +583,10 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const inferencePrefs = useSelector(
         (state: RootState) => state.llm.inferencePrefs
     );
+    const personalization =
+        useSelector((state: RootState) => state.personalization) ?? DEFAULT_PERSONALIZATION_STATE;
+    const personalizationRef = useRef<UserPersonalizationState>(personalization);
+    personalizationRef.current = personalization;
     const currentStatus =
         modelStatuses[selectedModelId]?.status || 'not_downloaded';
 
@@ -554,10 +597,18 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
     const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
     const [isPlusMenuVisible, setIsPlusMenuVisible] = useState(false);
     const [isCameraModalVisible, setIsCameraModalVisible] = useState(false);
-    const [useThinking, setUseThinking] = useState(false);
+    const useThinking = inferencePrefs.thinkingEnabled;
+    const setUseThinking = useCallback(
+        (next: boolean) => {
+            dispatch(setThinkingEnabled(next));
+        },
+        [dispatch]
+    );
     const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
     const activeSessionIdRef = useRef<string | null>(null);
     activeSessionIdRef.current = activeSessionId;
+    const activeRollingSummaryRef = useRef<string>('');
+    const bgIdleAbortRef = useRef<AbortController | null>(null);
     const [fullscreenImage, setFullscreenImage] = useState<string | null>(null);
     const [isMultiline, setIsMultiline] = useState(false);
     const [isProcessingDocument, setIsProcessingDocument] = useState(false);
@@ -578,6 +629,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         useThinking: boolean;
         temperature: number;
         responseTone: string;
+        personalizationKey: string;
         sessionId: string | null;
     } | null>(null);
 
@@ -597,36 +649,50 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
 
     const sessionHydrationPromiseRef = useRef<Promise<void>>(Promise.resolve());
 
-    // Hydrate persisted inference prefs and active session messages on app start
+    // Hydrate persisted inference prefs, personalization, and active session messages on app start
     useEffect(() => {
         let isCancelled = false;
         sessionHydrationPromiseRef.current = (async () => {
             try {
-                const prefs = await loadPersistedInferencePrefs();
+                const [prefs, savedBackend, persState] = await Promise.all([
+                    loadPersistedInferencePrefs(),
+                    loadPersistedPreferredBackend(),
+                    loadPersonalizationState(),
+                ]);
                 if (!isCancelled) {
                     dispatch(hydrateInferencePrefs(prefs));
+                    dispatch(hydratePreferredBackend(savedBackend));
+                    dispatch(hydratePersonalization(persState));
+                    personalizationRef.current = persState;
                 }
                 const savedActiveId = await loadActiveSessionId();
                 if (savedActiveId && !isCancelled) {
-                    const all = await loadSessions();
-                    const session = all.find((s) => s.id === savedActiveId);
+                    const session = await loadSessionById(savedActiveId);
                     if (session && session.messages?.length > 0 && !isCancelled) {
                         setActiveSessionId(session.id);
                         activeSessionIdRef.current = session.id;
+                        activeRollingSummaryRef.current = session.rollingSummary || '';
                         setMessages(session.messages);
                         messagesRef.current = session.messages;
                         conversationMetaRef.current = null;
                         if (await LLMService.isModelLoaded().catch(() => false) && !isCancelled) {
-                            const bootToolsEnabled = await getToolsEnabled().catch(() => false);
+                            const maxHistoryTokens = Math.min(Math.floor(prefs.contextCap * 0.35), 1600);
+                            const persSummary = formatPersonalizationContext(persState, 420);
                             const sys = buildSystemPrompt('chat_direct', {
                                 timestamp: formatCurrentTimestamp(),
-                                toolsEnabled: bootToolsEnabled,
-                                prefs: { responseTone: prefs.responseTone },
+                                toolsEnabled: false,
+                                prefs: {
+                                    responseTone: prefs.responseTone,
+                                    ...(persSummary ? { personalizationSummary: persSummary } : {}),
+                                },
+                                sessionSummary: session.rollingSummary,
                             });
                             await LLMService.rehydrateConversation(session.messages, sys, {
-                                enableThinking: false,
+                                enableThinking: prefs.thinkingEnabled,
                                 temperature: prefs.temperature,
                                 enableTools: false,
+                                maxHistoryTokens,
+                                maxPairs: 8,
                             }).catch(() => {});
                         }
                     }
@@ -637,6 +703,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         })();
         return () => {
             isCancelled = true;
+            bgIdleAbortRef.current?.abort();
         };
     }, [dispatch]);
 
@@ -1032,6 +1099,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         activeTurnSeqRef.current += 1;
         isTurnInFlightRef.current = false;
         turnAbortControllerRef.current?.abort();
+        bgIdleAbortRef.current?.abort();
         resetStreamedText();
         streamedTextRef.current = '';
         setStreamingAssistantId(null);
@@ -1041,6 +1109,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         turnToolActivityRef.current = null;
         setChatToolActivity(undefined);
         conversationMetaRef.current = null;
+        activeRollingSummaryRef.current = '';
         clearToolActivity('chat');
         setActiveSessionId(null);
         activeSessionIdRef.current = null;
@@ -1059,6 +1128,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         activeTurnSeqRef.current += 1;
         isTurnInFlightRef.current = false;
         turnAbortControllerRef.current?.abort();
+        bgIdleAbortRef.current?.abort();
         resetStreamedText();
         streamedTextRef.current = '';
         setStreamingAssistantId(null);
@@ -1069,11 +1139,11 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         setChatToolActivity(undefined);
         conversationMetaRef.current = null;
         clearToolActivity('chat');
-        const all = await loadSessions();
-        const found = all.find((s) => s.id === sessionId);
+        const found = await loadSessionById(sessionId);
         if (found) {
             setActiveSessionId(found.id);
             activeSessionIdRef.current = found.id;
+            activeRollingSummaryRef.current = found.rollingSummary || '';
             await saveActiveSessionId(found.id);
             setMessages(found.messages || []);
             setInputText('');
@@ -1082,15 +1152,24 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             if (currentStatus === 'loaded') {
                 const canUseTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
                 const now = new Date();
+                const maxHistoryTokens = Math.min(Math.floor((inferencePrefs.contextCap || 4096) * 0.35), 1600);
+                const persState = personalizationRef.current;
+                const persSummary = formatPersonalizationContext(persState, 420);
                 const sys = buildSystemPrompt('chat_direct', {
                     timestamp: formatCurrentTimestamp(now),
                     toolsEnabled: false,
-                    prefs: { responseTone: inferencePrefs.responseTone },
+                    prefs: {
+                        responseTone: inferencePrefs.responseTone,
+                        ...(persSummary ? { personalizationSummary: persSummary } : {}),
+                    },
+                    sessionSummary: found.rollingSummary,
                 });
                 const ok = await LLMService.rehydrateConversation(found.messages || [], sys, {
                     enableThinking: useThinking,
                     temperature: inferencePrefs.temperature,
                     enableTools: false,
+                    maxHistoryTokens,
+                    maxPairs: 8,
                 });
                 if (ok) {
                     conversationMetaRef.current = {
@@ -1101,11 +1180,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         useThinking,
                         temperature: inferencePrefs.temperature,
                         responseTone: inferencePrefs.responseTone,
+                        personalizationKey: getPersonalizationDigest(persState),
                         sessionId: found.id,
                     };
                 }
             }
         } else if (currentStatus === 'loaded') {
+            activeRollingSummaryRef.current = '';
             await LLMService.resetConversation();
         }
         closeDrawer();
@@ -1119,6 +1200,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         toolsEnabled,
         selectedModel.isInstruct,
         selectedModel.supportsFunctionCalling,
+        inferencePrefs.contextCap,
         inferencePrefs.responseTone,
         inferencePrefs.temperature,
         useThinking,
@@ -1129,12 +1211,17 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             activeTurnSeqRef.current += 1;
             isTurnInFlightRef.current = false;
             turnAbortControllerRef.current?.abort();
+            bgIdleAbortRef.current?.abort();
             resetStreamedText();
             streamedTextRef.current = '';
             setStreamingAssistantId(null);
+            if (isGenerating) {
+                await stopGeneration().catch(() => { });
+            }
             turnToolActivityRef.current = null;
             setChatToolActivity(undefined);
             conversationMetaRef.current = null;
+            activeRollingSummaryRef.current = '';
             clearToolActivity('chat');
             setActiveSessionId(null);
             activeSessionIdRef.current = null;
@@ -1147,7 +1234,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 await LLMService.resetConversation();
             }
         }
-    }, [currentStatus, inputHeightAnim, resetStreamedText]);
+    }, [currentStatus, inputHeightAnim, isGenerating, resetStreamedText, stopGeneration]);
 
     // --- Attachment Handlers ---
     const animateInputHeight = useCallback((toValue: number) => {
@@ -1405,6 +1492,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         sessionId,
         assistantMsgId,
         appendAssistantMessage,
+        personalizationOverride,
+        skipAutoMemory = false,
     }: {
         userMessage: ChatMessage;
         priorMessages: ChatMessage[];
@@ -1415,6 +1504,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             customId?: string,
             toolActivity?: ToolActivity
         ) => Promise<void>;
+        personalizationOverride?: UserPersonalizationState;
+        skipAutoMemory?: boolean;
     }) => {
         const turnSeq = ++activeTurnSeqRef.current;
         const isSuperseded = () => activeTurnSeqRef.current !== turnSeq;
@@ -1558,7 +1649,22 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         dispatch(setIsGenerating(true));
 
         const canUseTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
-        const promptPrefs: PromptPrefs = { responseTone: inferencePrefs.responseTone };
+        const activePersonalization = personalizationOverride ?? personalizationRef.current;
+        const personalizationKey = getPersonalizationDigest(activePersonalization);
+        const personalizationSummary = formatPersonalizationContext(activePersonalization, 420);
+        const promptPrefs: PromptPrefs = {
+            responseTone: inferencePrefs.responseTone,
+            ...(personalizationSummary ? { personalizationSummary } : {}),
+        };
+        const maxHistoryTokens = Math.min(Math.floor((inferencePrefs.contextCap || 4096) * 0.35), 1600);
+        const sessionSeed = buildSessionSeedHistory(priorMessages, {
+            excludeMessageId: userMessage.id,
+            maxHistoryTokens,
+            maxPairs: 8,
+        });
+        const sessionSummary =
+            activeRollingSummaryRef.current ||
+            (sessionSeed.droppedCount > 0 ? sessionSeed.buildFallbackDigest() : '');
         const trackToken = (chunk: string) => {
             if (isSuperseded()) return;
             streamedTextRef.current += chunk;
@@ -1729,8 +1835,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     timestamp: groundedNow,
                     toolsEnabled: canUseTools,
                     prefs: promptPrefs,
+                    sessionSummary,
                 });
-                const seedHistory = extractLastTwoChats(priorMessages, userMessage.id).toSeedMessages();
+                const seedHistory = sessionSeed.turns;
                 await LLMService.configureConversation({
                     systemInstruction: groundedSystem,
                     seedHistory,
@@ -1789,8 +1896,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     timestamp,
                     toolsEnabled: canUseTools,
                     prefs: promptPrefs,
+                    sessionSummary,
                 });
-                const seedHistory = extractLastTwoChats(priorMessages, userMessage.id).toSeedMessages();
+                const seedHistory = sessionSeed.turns;
                 await LLMService.configureConversation({
                     systemInstruction: mmSystem,
                     seedHistory,
@@ -1887,8 +1995,9 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         timestamp,
                         toolsEnabled: canUseTools,
                         prefs: promptPrefs,
+                        sessionSummary,
                     });
-                    const seedHistory = extractLastTwoChats(priorMessages, userMessage.id).toSeedMessages();
+                    const seedHistory = sessionSeed.turns;
                     await LLMService.configureConversation({
                         systemInstruction: docSystem,
                         seedHistory,
@@ -1971,12 +2080,14 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     meta.useThinking !== useThinking ||
                     meta.temperature !== inferencePrefs.temperature ||
                     meta.responseTone !== inferencePrefs.responseTone ||
+                    meta.personalizationKey !== personalizationKey ||
                     decision.stage !== 'stage0';
 
                 const directSystem = buildSystemPrompt('chat_direct', {
                     timestamp,
                     toolsEnabled: false,
                     prefs: promptPrefs,
+                    sessionSummary,
                 });
 
                 if (isStale) {
@@ -1985,6 +2096,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                         excludeMessageId: userMessage.id,
+                        maxHistoryTokens,
+                        maxPairs: 8,
                     });
                     if (turnController.signal.aborted || isSuperseded()) return;
                     if (!configured) {
@@ -1998,6 +2111,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         useThinking,
                         temperature: inferencePrefs.temperature,
                         responseTone: inferencePrefs.responseTone,
+                        personalizationKey,
                         sessionId,
                     };
                 }
@@ -2010,6 +2124,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                         temperature: inferencePrefs.temperature,
                         enableTools: false,
                         excludeMessageId: userMessage.id,
+                        maxHistoryTokens: Math.min(maxHistoryTokens, 900),
+                        maxPairs: 4,
                     });
                     if (turnController.signal.aborted || isSuperseded()) return;
                     if (rehydrated) {
@@ -2021,6 +2137,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                             useThinking,
                             temperature: inferencePrefs.temperature,
                             responseTone: inferencePrefs.responseTone,
+                            personalizationKey,
                             sessionId,
                         };
                     }
@@ -2041,6 +2158,99 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 localToolActivity ?? turnToolActivityRef.current
             );
             await appendAssistantMessage(response, undefined, toolActivity);
+
+            if (!turnController.signal.aborted && !isSuperseded() && response.trim().length > 0) {
+                const bgController = new AbortController();
+                bgIdleAbortRef.current?.abort();
+                bgIdleAbortRef.current = bgController;
+                const snapshotPers = activePersonalization;
+                const shouldAutoExtract =
+                    snapshotPers.enabled &&
+                    snapshotPers.autoExtract &&
+                    !skipAutoMemory &&
+                    hasDurablePersonalSignal(query);
+                const shouldSummarize =
+                    Boolean(sessionId) &&
+                    sessionSeed.droppedCount >= 2 &&
+                    (!activeRollingSummaryRef.current || sessionSeed.droppedCount % 4 === 0);
+
+                if (shouldAutoExtract || shouldSummarize) {
+                    (async () => {
+                        await Promise.resolve();
+                        if (bgController.signal.aborted || isSuperseded() || isTurnInFlightRef.current) return;
+                        if (await LLMService.isGenerating().catch(() => true)) return;
+
+                        if (shouldAutoExtract && !bgController.signal.aborted && !isTurnInFlightRef.current) {
+                            try {
+                                const { systemInstruction, userPrompt } = buildMemoryExtractionPrompts(
+                                    query,
+                                    response,
+                                    snapshotPers.memories.map((m) => ({ id: m.id, text: m.text }))
+                                );
+                                const rawMem = await LLMService.routeTurn(userPrompt, systemInstruction);
+                                if (!bgController.signal.aborted && !isSuperseded()) {
+                                    const extracted = parseExtractedMemoriesJson(rawMem);
+                                    if (extracted.remove.length > 0) {
+                                        dispatch(deleteMemoriesByIds(extracted.remove));
+                                    }
+                                    if (extracted.add.length > 0) {
+                                        for (const item of extracted.add) {
+                                            dispatch(
+                                                upsertMemory({
+                                                    text: item.text,
+                                                    category: item.category,
+                                                    source: 'auto',
+                                                })
+                                            );
+                                        }
+                                        showAppToast({
+                                            title: 'Memory saved',
+                                            message: extracted.add[0].text,
+                                            tone: 'info',
+                                            durationMs: 2400,
+                                        });
+                                    }
+                                }
+                            } catch {
+                                // Best-effort idle memory extraction
+                            }
+                        }
+
+                        if (
+                            shouldSummarize &&
+                            sessionId &&
+                            !bgController.signal.aborted &&
+                            !isTurnInFlightRef.current &&
+                            !(await LLMService.isGenerating().catch(() => true))
+                        ) {
+                            try {
+                                const droppedTurns = sessionSeed.droppedMessages
+                                    .slice(-8)
+                                    .map((m) => ({
+                                        role: m.role,
+                                        text: stripThinkingTags(m.text).slice(0, 260),
+                                    }))
+                                    .filter((t) => t.text.trim().length > 0);
+                                if (droppedTurns.length >= 2) {
+                                    const { systemInstruction, userPrompt } = buildSessionSummaryPrompts(
+                                        activeRollingSummaryRef.current,
+                                        droppedTurns
+                                    );
+                                    const rawSummary = await LLMService.routeTurn(userPrompt, systemInstruction);
+                                    const cleanSummary = stripThinkingTags(rawSummary).replace(/\s+/g, ' ').trim();
+                                    if (cleanSummary && !bgController.signal.aborted && !isSuperseded()) {
+                                        const bounded = cleanSummary.slice(0, 500).trimEnd();
+                                        activeRollingSummaryRef.current = bounded;
+                                        await updateSessionSummary(sessionId, bounded);
+                                    }
+                                }
+                            } catch {
+                                // Fallback digest remains available deterministically
+                            }
+                        }
+                    })().catch(() => {});
+                }
+            }
         } catch (err: any) {
             if (isSuperseded()) return;
             if (turnController.signal.aborted && !streamedTextRef.current) {
@@ -2101,6 +2311,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         // Need at least text or an attachment
         if ((!query && !attachment) || isGenerating || isTurnInFlightRef.current) return;
         isTurnInFlightRef.current = true;
+        bgIdleAbortRef.current?.abort();
 
         // Clear input and previous streaming state immediately
         setInputText('');
@@ -2112,6 +2323,57 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         setChatToolActivity(undefined);
         setStreamingAssistantId(null);
         clearToolActivity('chat');
+
+        // Apply explicit cross-session remember/forget/name cues immediately
+        let nextPersonalizationSnapshot = personalizationRef.current;
+        let skipAutoMemory = false;
+        const explicitCue = nextPersonalizationSnapshot.enabled ? extractExplicitMemoryCue(query) : null;
+        if (explicitCue) {
+            skipAutoMemory = true;
+            if (explicitCue.action === 'set_name') {
+                const factText = `User prefers to be called ${explicitCue.text}`;
+                dispatch(updateUserProfile({ displayName: explicitCue.text }));
+                dispatch(upsertMemory({ text: factText, category: 'fact', pinned: true, source: 'explicit' }));
+                nextPersonalizationSnapshot = {
+                    ...nextPersonalizationSnapshot,
+                    displayName: explicitCue.text,
+                    memories: mergeMemoryItem(nextPersonalizationSnapshot.memories, {
+                        text: factText,
+                        category: 'fact',
+                        pinned: true,
+                        source: 'explicit',
+                    }),
+                };
+                showAppToast({ title: 'Personalization updated', message: `Call you ${explicitCue.text}`, tone: 'success', durationMs: 2200 });
+            } else if (explicitCue.action === 'remember') {
+                dispatch(upsertMemory({ text: explicitCue.text, category: explicitCue.category, source: 'explicit' }));
+                nextPersonalizationSnapshot = {
+                    ...nextPersonalizationSnapshot,
+                    memories: mergeMemoryItem(nextPersonalizationSnapshot.memories, {
+                        text: explicitCue.text,
+                        category: explicitCue.category,
+                        source: 'explicit',
+                    }),
+                };
+                showAppToast({ title: 'Remembered', message: explicitCue.text, tone: 'success', durationMs: 2200 });
+            } else if (explicitCue.action === 'forget') {
+                const removeIds = findMatchingMemoryIds(nextPersonalizationSnapshot.memories, explicitCue.text);
+                if (removeIds.length > 0) {
+                    const removeSet = new Set(removeIds);
+                    dispatch(deleteMemoriesByIds(removeIds));
+                    nextPersonalizationSnapshot = {
+                        ...nextPersonalizationSnapshot,
+                        memories: nextPersonalizationSnapshot.memories.filter((m) => !removeSet.has(m.id)),
+                    };
+                    showAppToast({
+                        title: 'Memory forgotten',
+                        message: `Removed ${removeIds.length} ${removeIds.length === 1 ? 'item' : 'items'}`,
+                        tone: 'info',
+                        durationMs: 2200,
+                    });
+                }
+            }
+        }
 
         // If editing a previous message, truncate from that point
         const editId = editingMessageIdRef.current;
@@ -2144,13 +2406,13 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             const currentActiveId = activeSessionIdRef.current;
             if (!currentActiveId) {
                 currentSession = createSession(userMessage, selectedModel.name, currentBackendName);
+                activeRollingSummaryRef.current = '';
                 setActiveSessionId(currentSession.id);
                 activeSessionIdRef.current = currentSession.id;
                 await saveActiveSessionId(currentSession.id);
                 await saveSession(currentSession);
             } else {
-                const all = await loadSessions();
-                const existing = all.find((s) => s.id === currentActiveId);
+                const existing = await loadSessionById(currentActiveId);
                 if (existing) {
                     let updatedMsgs: ChatMessage[];
                     if (editId) {
@@ -2162,18 +2424,15 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                     }
                     existing.messages = updatedMsgs;
                     existing.updatedAt = Date.now();
-                    if (existing.title === 'New Chat' || !existing.title) {
-                        if (userMessage.text && userMessage.text.trim().length > 0) {
-                            const trimmed = userMessage.text.trim();
-                            existing.title = trimmed.length > 32 ? `${trimmed.substring(0, 32)}...` : trimmed;
-                        } else if (userMessage.attachment?.name) {
-                            existing.title = userMessage.attachment.name;
-                        }
+                    if (!existing.titleLocked && (existing.title === 'New Chat' || !existing.title)) {
+                        existing.title = deriveSessionTitle(userMessage.text, userMessage.attachment?.name);
                     }
+                    activeRollingSummaryRef.current = existing.rollingSummary || activeRollingSummaryRef.current;
                     currentSession = existing;
                     await saveSession(existing);
                 } else {
                     currentSession = createSession(userMessage, selectedModel.name, currentBackendName);
+                    activeRollingSummaryRef.current = '';
                     setActiveSessionId(currentSession.id);
                     activeSessionIdRef.current = currentSession.id;
                     await saveActiveSessionId(currentSession.id);
@@ -2217,6 +2476,8 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 sessionId: currentSession.id,
                 assistantMsgId,
                 appendAssistantMessage,
+                personalizationOverride: nextPersonalizationSnapshot,
+                skipAutoMemory,
             });
         } catch (err) {
             isTurnInFlightRef.current = false;
@@ -2228,6 +2489,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
         isGenerating,
         animateInputHeight,
         resetStreamedText,
+        dispatch,
         selectedModel.name,
         currentBackendName,
         executeRoutedTurn,
@@ -2308,11 +2570,11 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
             const newAssistantId = Date.now().toString();
             let persistedSession: ChatSession | undefined;
             if (regenerateSessionId) {
-                const all = await loadSessions();
-                persistedSession = all.find((s) => s.id === regenerateSessionId);
+                persistedSession = (await loadSessionById(regenerateSessionId)) ?? undefined;
                 if (persistedSession) {
                     persistedSession.messages = [...remainingMessages];
                     persistedSession.updatedAt = Date.now();
+                    activeRollingSummaryRef.current = persistedSession.rollingSummary || activeRollingSummaryRef.current;
                     await saveSession(persistedSession);
                 }
             }
@@ -3072,6 +3334,7 @@ const HomePage = ({ onOpenAgent, onOpenSettings }: { onOpenAgent?: () => void; o
                 onClose={closeDrawer}
                 onOpenAgent={onOpenAgent}
                 onOpenSettings={onOpenSettings}
+                onOpenPersonalization={onOpenPersonalization}
                 onNewChat={handleNewChat}
                 onOpenModelSelector={openModelSelector}
                 activeSessionId={activeSessionId}
