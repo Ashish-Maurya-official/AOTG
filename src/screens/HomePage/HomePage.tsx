@@ -42,6 +42,7 @@ import {
     setDownloadProgress,
     setDownloadPaused,
     setDownloaded,
+    deleteModel,
     setDownloadError,
     setDownloadCancelled,
     hydrateDownloadState,
@@ -1609,14 +1610,32 @@ const HomePage = ({
 
             isAutoLoadingRef.current = true;
             const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
-            const targetBackend =
-                resolveBackendChain(
-                    modelPath,
-                    preferredBackend,
-                    selectedModel.supportedBackends,
-                )[0] || 'CPU';
-            dispatch(startLoadingModel({ modelId: selectedModel.id, backend: targetBackend }));
             try {
+                const fileExists = await LLMService.checkFileExists(modelPath);
+                if (isSuperseded()) return;
+                if (!fileExists) {
+                    await removeExternalModelPath(selectedModel.id).catch(() => {});
+                    dispatch(clearExternalPath(selectedModel.id));
+                    if (customModels.some((m) => m.id === selectedModel.id)) {
+                        await removeCustomModelStorage(selectedModel.id).catch(() => {});
+                        dispatch(removeCustomModel(selectedModel.id));
+                    } else {
+                        dispatch(deleteModel(selectedModel.id));
+                    }
+                    await appendAssistantMessage(
+                        `"${selectedModel.name}" could not be found at ${modelPath}. It may have been moved or deleted from device storage. Please import or download it again.`
+                    );
+                    setIsModelModalVisible(true);
+                    return;
+                }
+
+                const targetBackend =
+                    resolveBackendChain(
+                        modelPath,
+                        preferredBackend,
+                        selectedModel.supportedBackends,
+                    )[0] || 'CPU';
+                dispatch(startLoadingModel({ modelId: selectedModel.id, backend: targetBackend }));
                 const result = await loadModel(
                     modelPath,
                     preferredBackend,
@@ -2326,6 +2345,7 @@ const HomePage = ({
     }, [
         selectedModel,
         allModels,
+        customModels,
         currentStatus,
         loadingModelId,
         dispatch,

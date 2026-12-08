@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     Animated,
+    AppState,
     FlatList,
     Linking,
     Modal,
@@ -1046,20 +1047,20 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const [showPermissionModal, setShowPermissionModal] = useState(false);
     const [isPermanentlyDenied, setIsPermanentlyDenied] = useState(false);
     const pendingAction = useRef<(() => void) | null>(null);
+    const awaitingStorageSettingsRef = useRef(false);
 
     const executeWithPermission = useCallback(async (action: () => void) => {
-        if (Platform.OS !== 'android' || Number(Platform.Version) >= 33) {
+        if (Platform.OS !== 'android') {
             action();
             return;
         }
 
-        const hasPermission = await PermissionsAndroid.check(
-            PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE,
-        );
+        const hasPermission = await LLMService.hasStoragePermission();
         if (hasPermission) {
             action();
         } else {
             pendingAction.current = action;
+            setIsPermanentlyDenied(false);
             setShowPermissionModal(true);
         }
     }, []);
@@ -1071,16 +1072,33 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             return;
         }
 
+        if (Platform.OS === 'android' && Number(Platform.Version) >= 30) {
+            try {
+                const alreadyGranted = await LLMService.requestStoragePermission();
+                if (alreadyGranted) {
+                    setShowPermissionModal(false);
+                    const action = pendingAction.current;
+                    pendingAction.current = null;
+                    action?.();
+                } else {
+                    awaitingStorageSettingsRef.current = true;
+                }
+            } catch (err) {
+                console.warn(err);
+                setShowPermissionModal(false);
+            }
+            return;
+        }
+
         try {
             const result = await PermissionsAndroid.request(
-                PermissionsAndroid.PERMISSIONS.WRITE_EXTERNAL_STORAGE,
+                PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE,
             );
             if (result === PermissionsAndroid.RESULTS.GRANTED) {
                 setShowPermissionModal(false);
-                if (pendingAction.current) {
-                    pendingAction.current();
-                    pendingAction.current = null;
-                }
+                const action = pendingAction.current;
+                pendingAction.current = null;
+                action?.();
             } else if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
                 setIsPermanentlyDenied(true);
             } else {
@@ -1093,9 +1111,30 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     }, [isPermanentlyDenied]);
 
     const handleCancelPermission = useCallback(() => {
+        awaitingStorageSettingsRef.current = false;
         setShowPermissionModal(false);
         pendingAction.current = null;
     }, []);
+
+    useEffect(() => {
+        if (!showPermissionModal || Platform.OS !== 'android') return;
+        const sub = AppState.addEventListener('change', (nextState) => {
+            if (nextState !== 'active' || !awaitingStorageSettingsRef.current) return;
+            awaitingStorageSettingsRef.current = false;
+            LLMService.hasStoragePermission()
+                .then((granted) => {
+                    if (!granted) return;
+                    setShowPermissionModal(false);
+                    const action = pendingAction.current;
+                    pendingAction.current = null;
+                    action?.();
+                })
+                .catch(() => {});
+        });
+        return () => {
+            sub.remove();
+        };
+    }, [showPermissionModal]);
 
     const modelStatusesRef = useRef(modelStatuses);
     modelStatusesRef.current = modelStatuses;
@@ -1450,6 +1489,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         try {
             const result = await pick({
                 type: [DocumentPickerTypes.allFiles],
+                mode: 'open',
             });
             if (!result || result.length === 0) return;
             const pickedFile = result[0];
@@ -1682,11 +1722,16 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             if (lifecycleBusyRef.current || loadingModelId) return;
             const isLoadedModel = loadedModelId === model.id;
             const isCustom = customModelIds.has(model.id);
+            const isExternalModel = Boolean(modelStatuses[model.id]?.externalPath);
             notifyAlert(
-                'Delete Model File',
-                `Are you sure you want to delete ${model.name} (${model.size}) from device storage?${
-                    isLoadedModel ? ' It is currently loaded and will be unloaded first.' : ''
-                }`,
+                isExternalModel ? 'Remove Model' : 'Delete Model File',
+                isExternalModel
+                    ? `Remove ${model.name} (${model.size}) from the app? The original file on your device storage will not be deleted.${
+                          isLoadedModel ? ' It is currently loaded and will be unloaded first.' : ''
+                      }`
+                    : `Are you sure you want to delete ${model.name} (${model.size}) from device storage?${
+                          isLoadedModel ? ' It is currently loaded and will be unloaded first.' : ''
+                      }`,
                 [
                     { text: 'Cancel', style: 'cancel' },
                     {
@@ -1768,6 +1813,23 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 }
 
                 const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
+                const fileExists = await LLMService.checkFileExists(modelPath);
+                if (!fileExists) {
+                    await removeExternalModelPath(model.id).catch(() => {});
+                    dispatch(clearExternalPath(model.id));
+                    if (customModelIds.has(model.id)) {
+                        await removeCustomModelStorage(model.id).catch(() => {});
+                        dispatch(removeCustomModel(model.id));
+                    } else {
+                        dispatch(deleteModel(model.id));
+                    }
+                    notifyAlert(
+                        'Model File Not Found',
+                        `"${model.name}" could not be found at ${modelPath}. It may have been moved or deleted from your device storage. Please import or download it again.`,
+                    );
+                    return;
+                }
+
                 const targetBackend =
                     resolveBackendChain(
                         modelPath,
@@ -1819,6 +1881,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             loadedModelId,
             loadingModelId,
             modelStatuses,
+            customModelIds,
             confirmInterruptGeneration,
             stopAndUnload,
             contextCap,
@@ -2348,6 +2411,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
 
             <PermissionModal
                 visible={showPermissionModal}
+                title="Storage Access Required"
+                description="Allow storage access so imported .litertlm models load directly from their existing folder without copying extra files into the app."
                 isPermanentlyDenied={isPermanentlyDenied}
                 onGrant={handleGrantPermission}
                 onCancel={handleCancelPermission}

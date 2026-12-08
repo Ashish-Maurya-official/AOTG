@@ -8,6 +8,9 @@ import { formatSourceFooter } from '../agentCore/sourceFooter';
 import { buildSessionSeedHistory, formatPersonalizationContext } from '../prompts/contextBuilders';
 import {
   AVAILABLE_MODELS,
+  clearExternalPath,
+  deleteModel,
+  removeCustomModel,
   setLoadedModel,
   setModelLoadFailed,
   startLoadingModel,
@@ -48,6 +51,10 @@ import {
   updateRouteOrFocus,
 } from '../store/slices/liveTalkSlice';
 import LLMService from '../services/llmService';
+import {
+  removeCustomModelStorage,
+  removeExternalModelPath,
+} from '../services/modelStorageService';
 import liveAudioService from '../services/liveAudioService';
 import type { PendingBackgroundTurnPayload } from '../native/turbo_modules/LiveAudio/NativeLiveAudio';
 import { ChatMessage } from '../services/chatStorageService';
@@ -441,6 +448,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   }, [
     attachSessionListeners,
     cleanupListeners,
+    customModels,
     dispatch,
     micLevelSV,
     rehydrateActiveSession,
@@ -595,6 +603,28 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         }
 
         const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
+        const fileExists = await LLMService.checkFileExists(modelPath);
+        if (sessionAttemptIdRef.current !== attemptId) return;
+        if (!fileExists) {
+          await removeExternalModelPath(model.id).catch(() => {});
+          dispatch(clearExternalPath(model.id));
+          if (customModels.some((m) => m.id === model.id)) {
+            await removeCustomModelStorage(model.id).catch(() => {});
+            dispatch(removeCustomModel(model.id));
+          } else {
+            dispatch(deleteModel(model.id));
+          }
+          dispatch(closeLiveTalkModal());
+          Alert.alert(
+            'Model File Not Found',
+            `"${model.name}" could not be found at ${modelPath}. It may have been moved or deleted from device storage.`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Select Model', onPress: onOpenModelSelector },
+            ]
+          );
+          return;
+        }
         dispatch(startLoadingModel(model.id));
         try {
           // Live Talk loads with isVision=false and isAudio=false (Device STT primary path)
@@ -719,6 +749,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   }, [
     attachSessionListeners,
     cleanupListeners,
+    customModels,
     dispatch,
     inferencePrefs.contextCap,
     inferencePrefs.responseTone,

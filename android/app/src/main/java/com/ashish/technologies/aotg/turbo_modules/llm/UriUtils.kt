@@ -6,8 +6,11 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
+import java.io.File
 
 object UriUtils {
     fun getPath(context: Context, uri: Uri): String? {
@@ -18,59 +21,69 @@ object UriUtils {
             // ExternalStorageProvider
             if (isExternalStorageDocument(uri)) {
                 val docId = DocumentsContract.getDocumentId(uri)
-                val split = docId.split(":").toTypedArray()
-                val type = split[0]
+                val split = docId.split(":")
+                if (split.size >= 2) {
+                    val type = split[0]
+                    val relPath = split.drop(1).joinToString(":")
 
-                if ("primary".equals(type, ignoreCase = true)) {
-                    return Environment.getExternalStorageDirectory().toString() + "/" + split[1]
+                    if ("primary".equals(type, ignoreCase = true)) {
+                        return "${Environment.getExternalStorageDirectory()}/$relPath"
+                    }
+                    resolveNonPrimaryVolumePath(context, type, relPath)?.let { return it }
                 }
-                // TODO handle non-primary volumes
             }
             // DownloadsProvider
             else if (isDownloadsDocument(uri)) {
                 val id = DocumentsContract.getDocumentId(uri)
                 if (id.startsWith("raw:")) {
-                    return id.replaceFirst("raw:", "")
+                    return id.removePrefix("raw:")
                 }
-                
-                try {
-                    val contentUri = ContentUris.withAppendedId(
-                        Uri.parse("content://downloads/public_downloads"), java.lang.Long.valueOf(id)
-                    )
-                    return getDataColumn(context, contentUri, null, null)
-                } catch (e: Exception) {
-                    // Try to get path from raw ID if parsing fails
-                    if (id.startsWith("msf:")) {
-                        return getDataColumn(context, uri, null, null)
+                if (id.startsWith("msf:")) {
+                    val msfId = id.removePrefix("msf:")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        resolveMediaStorePath(
+                            context,
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            "_id=?",
+                            arrayOf(msfId)
+                        )?.let { return it }
+                    }
+                    resolveMediaStorePath(
+                        context,
+                        MediaStore.Files.getContentUri("external"),
+                        "_id=?",
+                        arrayOf(msfId)
+                    )?.let { return it }
+                } else {
+                    val numericId = id.toLongOrNull()
+                    if (numericId != null) {
+                        listOf("content://downloads/public_downloads", "content://downloads/my_downloads").forEach { base ->
+                            val contentUri = ContentUris.withAppendedId(Uri.parse(base), numericId)
+                            getDataColumn(context, contentUri, null, null)?.let { return it }
+                        }
                     }
                 }
+                resolveDownloadByDisplayNameAndSize(context, uri)?.let { return it }
             }
             // MediaProvider
             else if (isMediaDocument(uri)) {
                 val docId = DocumentsContract.getDocumentId(uri)
-                val split = docId.split(":").toTypedArray()
-                val type = split[0]
-
-                var contentUri: Uri? = null
-                if ("image" == type) {
-                    contentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                } else if ("video" == type) {
-                    contentUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                } else if ("audio" == type) {
-                    contentUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-                } else {
-                    contentUri = MediaStore.Files.getContentUri("external")
+                val split = docId.split(":")
+                if (split.size >= 2) {
+                    val type = split[0]
+                    val contentUri: Uri = when (type) {
+                        "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        else -> MediaStore.Files.getContentUri("external")
+                    }
+                    return resolveMediaStorePath(context, contentUri, "_id=?", arrayOf(split[1]))
                 }
-
-                val selection = "_id=?"
-                val selectionArgs = arrayOf(split[1])
-
-                return getDataColumn(context, contentUri, selection, selectionArgs)
             }
         }
         // MediaStore (and general)
         else if ("content".equals(uri.scheme, ignoreCase = true)) {
-            return getDataColumn(context, uri, null, null)
+            return resolveMediaStorePath(context, uri, null, null)
         }
         // File
         else if ("file".equals(uri.scheme, ignoreCase = true)) {
@@ -94,15 +107,79 @@ object UriUtils {
                 null
             )
             if (cursor != null && cursor.moveToFirst()) {
-                val index = cursor.getColumnIndexOrThrow(column)
-                return cursor.getString(index)
+                val index = cursor.getColumnIndex(column)
+                if (index != -1 && !cursor.isNull(index)) {
+                    return cursor.getString(index)
+                }
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        } catch (_: Exception) {
+            return null
         } finally {
             cursor?.close()
         }
         return null
+    }
+
+    private fun resolveNonPrimaryVolumePath(context: Context, volumeId: String, relPath: String): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val storageManager = context.getSystemService(Context.STORAGE_SERVICE) as? StorageManager
+            val volumeDir = storageManager?.storageVolumes?.firstOrNull { volume ->
+                volume.uuid.equals(volumeId, ignoreCase = true)
+            }?.directory
+            if (volumeDir != null) {
+                return File(volumeDir, relPath).absolutePath
+            }
+        }
+        val directCandidate = File("/storage/$volumeId/$relPath")
+        return if (directCandidate.exists()) directCandidate.absolutePath else null
+    }
+
+    private fun resolveMediaStorePath(
+        context: Context,
+        uri: Uri,
+        selection: String?,
+        selectionArgs: Array<String>?
+    ): String? {
+        getDataColumn(context, uri, selection, selectionArgs)?.takeIf { it.isNotBlank() }?.let { return it }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+
+        val projection = arrayOf(MediaStore.MediaColumns.RELATIVE_PATH, OpenableColumns.DISPLAY_NAME)
+        return try {
+            context.contentResolver.query(uri, projection, selection, selectionArgs, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val relativePath = if (relIdx != -1 && !cursor.isNull(relIdx)) cursor.getString(relIdx) else return null
+                val displayName = if (nameIdx != -1 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else return null
+                val candidate = File(File(Environment.getExternalStorageDirectory(), relativePath), File(displayName).name)
+                if (candidate.exists()) candidate.absolutePath else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveDownloadByDisplayNameAndSize(context: Context, uri: Uri): String? {
+        val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
+        return try {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val rawName = if (nameIdx != -1 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else return null
+                val expectedSize = if (sizeIdx != -1 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+                val safeName = File(rawName).name
+                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                val candidate = File(downloadsDir, safeName)
+                if (candidate.exists() && candidate.isFile && (expectedSize <= 0L || candidate.length() == expectedSize)) {
+                    candidate.absolutePath
+                } else {
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun isExternalStorageDocument(uri: Uri): Boolean {

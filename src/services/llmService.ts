@@ -393,8 +393,27 @@ class LLMServiceImpl {
   }
 
   /**
-   * Import a model file from a content:// URI (Android document picker) directly
-   * into the native models directory. Returns the absolute path of the copied file.
+   * Check whether direct external storage read access is granted on Android.
+   */
+  public async hasStoragePermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') return true;
+    try {
+      return await NativeLLM.hasStoragePermission();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Open the Android All Files Access permission screen on API 30+.
+   */
+  public async requestStoragePermission(): Promise<boolean> {
+    if (Platform.OS !== 'android') return true;
+    return await NativeLLM.requestStoragePermission();
+  }
+
+  /**
+   * Resolve a picked content:// URI to its direct local filesystem path without copying.
    */
   public async importModelFile(contentUri: string, fileName: string): Promise<string> {
     return await NativeLLM.importModelFile(contentUri, fileName);

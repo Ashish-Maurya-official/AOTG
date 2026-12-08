@@ -32,6 +32,8 @@ export interface Spec extends TurboModule {
   checkModelStatus(fileName: string): Promise<ModelStatusResult>;
   checkFileExists(path: string): Promise<boolean>;
   deleteDownloadedModel(pathOrName: string): Promise<boolean>;
+  hasStoragePermission(): Promise<boolean>;
+  requestStoragePermission(): Promise<boolean>;
   importModelFile(contentUri: string, fileName: string): Promise<string>;
   exportModelFile(sourcePath: string, fileName: string): Promise<string>;
   getModelsDirectory(): Promise<string>;

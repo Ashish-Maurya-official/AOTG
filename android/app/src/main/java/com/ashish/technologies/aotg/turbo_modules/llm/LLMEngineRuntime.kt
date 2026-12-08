@@ -638,6 +638,9 @@ internal object LLMEngineRuntime {
                     if (!file.exists() || file.length() == 0L) {
                         throw Exception("Model file does not exist at ${file.absolutePath}. Please download the model first.")
                     }
+                    if (!file.canRead()) {
+                        throw Exception("Storage permission is required to read model at ${file.absolutePath}. Please allow All Files Access.")
+                    }
 
                     awaitSessionAndRecreateLocked(
                         targetSession = currentSession,
@@ -1430,6 +1433,16 @@ internal object LLMEngineRuntime {
                         disableAudio = true,
                         enableTools = enableTools,
                         useAssistantToolCatalog = useAssistantToolCatalog
+                    )
+                }
+
+                if (targetFile != null && targetFile.exists() && !targetFile.canRead()) {
+                    return@withLock LivePrepareResult(
+                        ready = false,
+                        hasAudioBackend = false,
+                        backend = "",
+                        maxTokens = 0,
+                        errorMessage = "Storage permission is required to read assistant model at ${targetFile.absolutePath}. Please allow All Files Access."
                     )
                 }
 
