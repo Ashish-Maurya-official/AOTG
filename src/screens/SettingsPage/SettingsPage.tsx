@@ -322,7 +322,11 @@ const GlassCategorySection = memo(
                         <View style={[styles.categoryIconBox, iconBoxStyle]}>
                             <CategoryIcon id={id} color={iconColor} />
                         </View>
-                        <Text numberOfLines={1} style={[styles.categoryTitle, titleStyle]}>
+                        <Text
+                            numberOfLines={1}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.86}
+                            style={[styles.categoryTitle, titleStyle]}>
                             {title}
                         </Text>
                     </View>
@@ -1366,6 +1370,7 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         flex: 1,
+        minWidth: 0,
         gap: 11,
     },
     categoryIconBox: {
@@ -1375,16 +1380,19 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         alignItems: 'center',
         justifyContent: 'center',
+        flexShrink: 0,
     },
     categoryTitle: {
         fontSize: 15,
         fontWeight: '600',
         letterSpacing: -0.1,
-        flexShrink: 1,
+        flex: 1,
+        minWidth: 0,
     },
     accordionHeaderRight: {
         flexDirection: 'row',
         alignItems: 'center',
+        flexShrink: 0,
         gap: 8,
     },
     summaryBadge: {
@@ -1529,8 +1537,10 @@ const styles = StyleSheet.create({
     },
     metricBoxRow: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
         justifyContent: 'space-between',
+        gap: 8,
         borderRadius: 12,
         borderWidth: 1,
         paddingHorizontal: 13,
@@ -1540,10 +1550,12 @@ const styles = StyleSheet.create({
     metricBoxLabel: {
         fontSize: 13,
         fontWeight: '500',
+        flexShrink: 1,
     },
     metricBoxValue: {
         fontSize: 13,
         fontWeight: '700',
+        flexShrink: 1,
     },
     directoryHeading: {
         fontSize: 11,
@@ -1593,6 +1605,7 @@ const styles = StyleSheet.create({
         fontSize: 11,
         fontWeight: '500',
         letterSpacing: 0.3,
+        textAlign: 'center',
     },
     pressScale: {
         transform: [{ scale: 0.965 }],

@@ -427,6 +427,14 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
 
     expect(tree.root.findByProps({ testID: 'settings-category-body-personalization' })).toBeDefined();
 
+    // Verify Saved Memories header column constrains width alongside "+ Add" button (no horizontal text overflow)
+    const addMemoryBtn = tree.root.findByProps({ testID: 'personalization-add-memory-btn' });
+    const memoriesHeaderRow = addMemoryBtn.parent;
+    const memoriesTitleCol = memoriesHeaderRow?.children[0] as ReactTestInstance | undefined;
+    const colStyle = Object.assign({}, ...[memoriesTitleCol?.props?.style].flat(3).filter(Boolean));
+    expect(colStyle.flex).toBe(1);
+    expect(colStyle.minWidth).toBe(0);
+
     // Update name, role, and custom instructions, then save
     act(() => {
       tree.root.findByProps({ testID: 'personalization-name-input' }).props.onChangeText('Ashish');

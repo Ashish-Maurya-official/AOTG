@@ -93,6 +93,7 @@ const MemoryItemRow = memo(
                 },
               ]}>
               <Text
+                numberOfLines={1}
                 style={[
                   styles.categoryBadgeText,
                   {
@@ -102,7 +103,7 @@ const MemoryItemRow = memo(
                 {item.pinned ? `PINNED · ${CATEGORY_LABELS[item.category]}` : CATEGORY_LABELS[item.category]}
               </Text>
             </View>
-            <Text style={[styles.sourceTag, { color: themeColors.secondaryText }]}>
+            <Text numberOfLines={1} style={[styles.sourceTag, { color: themeColors.secondaryText }]}>
               {item.source.toUpperCase()}
             </Text>
           </View>
@@ -425,7 +426,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         />
 
         <View style={[styles.labelCountRow, styles.fieldSpacing]}>
-          <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
+          <Text style={[styles.controlLabel, styles.shrinkLabel, { color: palette.primaryText }]}>
             Custom Instructions
           </Text>
           <Text style={[styles.charCount, { color: palette.secondaryText }]}>
@@ -475,7 +476,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
         {/* Saved Memories Header */}
         <View style={styles.memoriesHeader}>
-          <View>
+          <View style={styles.toggleTextCol}>
             <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
               Saved Memories ({personalization.memories.length} / {MAX_MEMORIES})
             </Text>
@@ -559,7 +560,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                 },
               ]}>
               <View style={styles.modalHeader}>
-                <Text style={[styles.modalTitle, { color: palette.primaryText }]}>
+                <Text numberOfLines={1} style={[styles.modalTitle, { color: palette.primaryText }]}>
                   {editingMemoryId ? 'Edit Memory' : 'Add Personal Memory'}
                 </Text>
                 <Pressable
@@ -680,14 +681,20 @@ const styles = StyleSheet.create({
   fieldSpacing: {
     marginTop: 12,
   },
+  shrinkLabel: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
   labelCountRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
   charCount: {
     fontSize: 11,
     fontWeight: '600',
+    flexShrink: 0,
   },
   textInput: {
     borderWidth: 1,
@@ -759,6 +766,7 @@ const styles = StyleSheet.create({
   },
   memoryBadgeRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
   },
@@ -767,6 +775,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     paddingHorizontal: 7,
     paddingVertical: 2,
+    flexShrink: 1,
   },
   categoryBadgeText: {
     fontSize: 9,
@@ -777,6 +786,7 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '600',
     letterSpacing: 0.4,
+    flexShrink: 1,
   },
   memoryText: {
     fontSize: 12.5,
@@ -844,6 +854,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   modalTitle: {
+    flex: 1,
+    minWidth: 0,
     fontSize: 16,
     fontWeight: '700',
   },
@@ -854,6 +866,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   modalInput: {
     minHeight: 72,
@@ -869,9 +882,11 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '500',
     flex: 1,
+    minWidth: 0,
   },
   modalButtonsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: 8,
   },
