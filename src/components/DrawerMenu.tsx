@@ -36,7 +36,7 @@ import { toggleTheme } from '../store/slices/themeSlice';
 import { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
 import LLMService from '../services/llmService';
-import { AgentIcon, CloseIcon, PlusIcon } from './SharedIcons';
+import { CloseIcon, PlusIcon } from './SharedIcons';
 import {
     ChatSession,
     ChatSessionSummary,
@@ -233,7 +233,6 @@ type DrawerHistoryEntry =
 export interface DrawerMenuProps {
     isVisible: boolean;
     onClose: () => void;
-    onOpenAgent?: () => void;
     onOpenSettings?: () => void;
     onOpenPersonalization?: () => void;
     onNewChat?: () => void;
@@ -712,7 +711,6 @@ const SectionHeader = memo(
 const DrawerMenu: React.FC<DrawerMenuProps> = ({
     isVisible,
     onClose,
-    onOpenAgent,
     onOpenSettings,
     onOpenPersonalization,
     onNewChat,
@@ -979,12 +977,6 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             onNewChat?.();
         });
     }, [closeDrawer, onNewChat]);
-
-    const handleAgentPress = useCallback(() => {
-        closeDrawer(() => {
-            onOpenAgent?.();
-        });
-    }, [closeDrawer, onOpenAgent]);
 
     const handleModelSelectorPress = useCallback(() => {
         closeDrawer(() => {
@@ -1583,20 +1575,6 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
                     {/* Compact Navigation Links */}
                     <View style={styles.navLinksContainer}>
-                        <Pressable style={getNavLinkStyle} onPress={handleAgentPress}>
-                            <View style={styles.navLinkLeft}>
-                                <AgentIcon color={primaryInk} size={18} />
-                                <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
-                                    Agent Mode
-                                </Text>
-                            </View>
-                            <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
-                                <Text numberOfLines={1} style={[styles.navBadgeText, themeStyles.primaryText]}>
-                                    AUTONOMOUS
-                                </Text>
-                            </View>
-                        </Pressable>
-
                         <Pressable style={getNavLinkStyle} onPress={handleModelSelectorPress}>
                             <View style={styles.navLinkLeft}>
                                 <MemoryChipIcon color={primaryInk} size={18} />

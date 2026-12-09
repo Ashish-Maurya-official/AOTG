@@ -61,10 +61,6 @@ class LLMModule(
 
         private const val EXPORT_DOC_REQUEST_CODE = 9042
 
-        @Volatile
-        internal var activeInstance: LLMModule? = null
-            private set
-
         internal fun isInternalModelFile(candidateFile: File, modelsDir: File): Boolean {
             return runCatching {
                 val base = modelsDir.canonicalPath.trimEnd(File.separatorChar) + File.separatorChar
@@ -229,7 +225,6 @@ class LLMModule(
     }
 
     init {
-        activeInstance = this
         LLMEngineRuntime.init(reactContext)
         LLMEngineRuntime.attachEventSink(runtimeEventSink)
         reactContext.addActivityEventListener(exportActivityEventListener)
@@ -238,25 +233,7 @@ class LLMModule(
 
     override fun getName(): String = NAME
 
-    internal fun hasAgentOwner(): Boolean = LLMEngineRuntime.hasAgentOwner()
-    internal fun ownsAgentSession(taskId: String): Boolean = LLMEngineRuntime.ownsAgentSession(taskId)
-
-    override fun claimAgentSession(taskId: String, promise: Promise) =
-        LLMEngineRuntime.claimAgentSession(taskId, promise)
-
-    override fun releaseAgentSession(taskId: String, promise: Promise) =
-        LLMEngineRuntime.releaseAgentSession(taskId, promise)
-
-    internal fun releaseAgentSessionAfterService(taskId: String) =
-        LLMEngineRuntime.releaseAgentSessionAfterService(taskId)
-
-    internal fun cancelAgentGeneration(taskId: String) =
-        LLMEngineRuntime.cancelAgentGeneration(taskId)
-
     override fun invalidate() {
-        if (activeInstance === this) {
-            activeInstance = null
-        }
         LLMEngineRuntime.detachEventSink(runtimeEventSink)
         LLMEngineRuntime.onUiModuleInvalidated()
         ModelDownloadService.clearEventListenerIfMatches(downloadEventListener)
@@ -757,27 +734,25 @@ class LLMModule(
         promise: Promise
     ) = LLMEngineRuntime.initialize(modelPath, backend, isVision, isAudio, maxContextLength, promise)
 
-    override fun startGeneration(prompt: String, requestId: String, ownerId: String, promise: Promise) =
-        LLMEngineRuntime.startGeneration(prompt, requestId, ownerId, promise)
+    override fun startGeneration(prompt: String, requestId: String, promise: Promise) =
+        LLMEngineRuntime.startGeneration(prompt, requestId, promise)
 
     override fun startGenerationWithImage(
         prompt: String,
         imagePath: String,
         requestId: String,
-        ownerId: String,
         promise: Promise
-    ) = LLMEngineRuntime.startGenerationWithImage(prompt, imagePath, requestId, ownerId, promise)
+    ) = LLMEngineRuntime.startGenerationWithImage(prompt, imagePath, requestId, promise)
 
     override fun startGenerationWithAudio(
         prompt: String,
         audioPath: String,
         requestId: String,
-        ownerId: String,
         promise: Promise
-    ) = LLMEngineRuntime.startGenerationWithAudio(prompt, audioPath, requestId, ownerId, promise)
+    ) = LLMEngineRuntime.startGenerationWithAudio(prompt, audioPath, requestId, promise)
 
-    override fun stopGeneration(ownerId: String, promise: Promise) =
-        LLMEngineRuntime.stopGeneration(ownerId, promise)
+    override fun stopGeneration(promise: Promise) =
+        LLMEngineRuntime.stopGeneration(promise)
 
     override fun isGenerating(promise: Promise) =
         LLMEngineRuntime.isGenerating(promise)
@@ -788,19 +763,18 @@ class LLMModule(
     override fun getContextUsage(promise: Promise) =
         LLMEngineRuntime.getContextUsage(promise)
 
-    override fun resetConversation(ownerId: String, promise: Promise) =
-        LLMEngineRuntime.resetConversation(ownerId, promise)
+    override fun resetConversation(promise: Promise) =
+        LLMEngineRuntime.resetConversation(promise)
 
-    override fun configureConversation(configJson: String, ownerId: String, promise: Promise) =
-        LLMEngineRuntime.configureConversation(configJson, ownerId, promise)
+    override fun configureConversation(configJson: String, promise: Promise) =
+        LLMEngineRuntime.configureConversation(configJson, promise)
 
     override fun runStatelessTurn(
         prompt: String,
         configJson: String,
         requestId: String,
-        ownerId: String,
         promise: Promise
-    ) = LLMEngineRuntime.runStatelessTurn(prompt, configJson, requestId, ownerId, promise)
+    ) = LLMEngineRuntime.runStatelessTurn(prompt, configJson, requestId, promise)
 
     override fun unloadModel(promise: Promise) =
         LLMEngineRuntime.unloadModel(promise)

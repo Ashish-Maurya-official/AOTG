@@ -120,9 +120,6 @@ describe('useLiveAudio real-time STT and session synchronization', () => {
           isGenerating: false,
           inferencePrefs: {},
         }),
-        agent: () => ({
-          executionStatus: 'idle',
-        }),
       },
     });
 

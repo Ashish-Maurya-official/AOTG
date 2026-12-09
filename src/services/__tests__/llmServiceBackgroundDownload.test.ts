@@ -17,8 +17,6 @@ jest.mock('../../native/turbo_modules/LLM/NativeLLM', () => ({
     startGenerationWithImage: jest.fn(),
     startGenerationWithAudio: jest.fn(),
     stopGeneration: jest.fn(),
-    claimAgentSession: jest.fn(),
-    releaseAgentSession: jest.fn(),
     isGenerating: jest.fn(),
     isModelLoaded: jest.fn(),
     getContextUsage: jest.fn(),

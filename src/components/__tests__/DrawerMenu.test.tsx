@@ -287,7 +287,6 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         const store = createTestStore();
         const onClose = jest.fn();
         const onNewChat = jest.fn();
-        const onOpenAgent = jest.fn();
         const onOpenModelSelector = jest.fn();
         const onOpenSettings = jest.fn();
         const addBackSpy = jest.spyOn(BackHandler, 'addEventListener');
@@ -300,7 +299,6 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
                         isVisible={false}
                         onClose={onClose}
                         onNewChat={onNewChat}
-                        onOpenAgent={onOpenAgent}
                         onOpenModelSelector={onOpenModelSelector}
                         onOpenSettings={onOpenSettings}
                     />
@@ -320,7 +318,6 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
                         isVisible
                         onClose={onClose}
                         onNewChat={onNewChat}
-                        onOpenAgent={onOpenAgent}
                         onOpenModelSelector={onOpenModelSelector}
                         onOpenSettings={onOpenSettings}
                     />
@@ -332,20 +329,12 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         expect(openRoot.props.accessibilityElementsHidden).toBe(false);
         expect(addBackSpy).toHaveBeenCalledWith('hardwareBackPress', expect.any(Function));
 
-        // Settle open timer and verify Agent Mode action triggers close + callback
+        // Settle open timer and ensure Agent Mode link is removed
         await act(async () => {
             jest.advanceTimersByTime(250);
             await Promise.resolve();
         });
-
-        act(() => {
-            findButtonByText(renderer.root, 'Agent Mode').props.onPress();
-        });
-        await act(async () => {
-            jest.advanceTimersByTime(230);
-        });
-        expect(onClose).toHaveBeenCalled();
-        expect(onOpenAgent).toHaveBeenCalledTimes(1);
+        expect(collectAllText(renderer.root)).not.toContain('Agent Mode');
 
         // Toggle theme & open Settings
         act(() => {

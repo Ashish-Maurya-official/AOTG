@@ -92,41 +92,6 @@ export const BackArrowIcon = memo(({color}: {color: string}) => (
     </View>
 ));
 
-export const AgentIcon = memo(({color, size = 20}: {color: string; size?: number}) => (
-    <View style={[styles.agentIcon, {width: size, height: size}]}>
-        <View style={[
-            styles.agentEye,
-            {
-                backgroundColor: color,
-                width: size * 0.25,
-                height: size * 0.25,
-                borderRadius: size * 0.125,
-                left: size * 0.2,
-                top: size * 0.3,
-            }
-        ]} />
-        <View style={[
-            styles.agentEye,
-            {
-                backgroundColor: color,
-                width: size * 0.25,
-                height: size * 0.25,
-                borderRadius: size * 0.125,
-                right: size * 0.2,
-                top: size * 0.3,
-            }
-        ]} />
-        <View style={[
-            styles.agentMouth,
-            {
-                borderBottomColor: color,
-                width: size * 0.4,
-                bottom: size * 0.2,
-            }
-        ]} />
-    </View>
-));
-
 export const PlayIcon = memo(({color}: {color: string}) => (
     <View style={[styles.playTriangle, {borderLeftColor: color}]} />
 ));
@@ -367,20 +332,6 @@ const styles = StyleSheet.create({
         height: 2,
         borderRadius: 1,
         left: 2,
-    },
-    // Agent Icon
-    agentIcon: {
-        position: 'relative',
-    },
-    agentEye: {
-        position: 'absolute',
-    },
-    agentMouth: {
-        position: 'absolute',
-        alignSelf: 'center',
-        height: 0,
-        borderBottomWidth: 2,
-        borderRadius: 2,
     },
     // Play Icon
     playTriangle: {

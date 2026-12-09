@@ -126,11 +126,9 @@ describe('promptRegistry', () => {
     'live_auto',
     'live_en',
     'live_hi',
-    'agent_vision',
-    'agent_text',
   ];
 
-  it('injects current timestamp across all 11 routes and tools/prefs on chat/live routes', () => {
+  it('injects current timestamp across all 9 routes and tools/prefs on chat/live routes', () => {
     for (const route of allRoutes) {
       const prompt = buildSystemPrompt(route, {
         timestamp: fixedTs,
@@ -139,10 +137,8 @@ describe('promptRegistry', () => {
         recentInline: 'U1: Hello\nA1: Hi',
       });
       expect(prompt).toContain(`Now: ${fixedTs}`);
-      if (!route.startsWith('agent_')) {
-        expect(prompt).toContain('Tools:');
-      }
-      if (route !== 'router' && !route.startsWith('agent_')) {
+      expect(prompt).toContain('Tools:');
+      if (route !== 'router') {
         expect(prompt).toContain('Prefs: tone=balanced');
       }
     }
@@ -168,9 +164,6 @@ describe('promptRegistry', () => {
     expect(
       approxTokens(buildSystemPrompt('live_auto', { timestamp: fixedTs, toolsEnabled: true }))
     ).toBeLessThanOrEqual(85);
-    expect(
-      approxTokens(buildSystemPrompt('agent_vision', { timestamp: fixedTs }))
-    ).toBeLessThanOrEqual(150);
   });
 
   it('buildRouterPrompts forces toolsEnabled summary and trims user message', () => {
@@ -251,7 +244,7 @@ describe('promptRegistry', () => {
     expect(buildFallbackTranscriptDigest([])).toBe('');
   });
 
-  it('injects personalizationSummary and sessionSummary into answer/live prompts without touching router/agent prompts', () => {
+  it('injects personalizationSummary and sessionSummary into answer/live prompts without touching router prompts', () => {
     const direct = buildSystemPrompt('chat_direct', {
       timestamp: fixedTs,
       toolsEnabled: false,

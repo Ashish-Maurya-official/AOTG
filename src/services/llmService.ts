@@ -197,14 +197,6 @@ class LLMServiceImpl {
   private eventEmitter: NativeEventEmitter | null = null;
   private requestSequence = 0;
 
-  public async claimAgentSession(taskId: string): Promise<boolean> {
-    return NativeLLM.claimAgentSession(taskId);
-  }
-
-  public async releaseAgentSession(taskId: string): Promise<boolean> {
-    return NativeLLM.releaseAgentSession(taskId);
-  }
-
   constructor() {
     if (Platform.OS === 'android') {
       try {
@@ -584,7 +576,6 @@ class LLMServiceImpl {
     onToken?: (event: TokenEvent) => void,
     onComplete?: (event: GenerationCompleteEvent) => void,
     onError?: (event: GenerationErrorEvent) => void,
-    ownerId: string = '',
   ): Promise<() => void> {
     if (!this.eventEmitter) throw new Error('Local inference is unavailable');
     const requestId = `${Date.now()}-${++this.requestSequence}`;
@@ -638,7 +629,7 @@ class LLMServiceImpl {
     }
 
     try {
-      await NativeLLM.startGeneration(prompt, requestId, ownerId);
+      await NativeLLM.startGeneration(prompt, requestId);
     } catch (err) {
       subscriptions.forEach((sub) => sub.remove());
       throw err;
@@ -655,7 +646,6 @@ class LLMServiceImpl {
   public generate(
     prompt: string,
     onStream?: (chunk: string) => void,
-    ownerId: string = '',
   ): Promise<string> {
     return new Promise(async (resolve, reject) => {
       let unsubscribe: (() => void) | null = null;
@@ -689,7 +679,6 @@ class LLMServiceImpl {
             cleanup();
             reject(new Error(errorEvent.error));
           },
-          ownerId,
         );
         if (settled) cleanup();
       } catch (err) {
@@ -714,7 +703,6 @@ class LLMServiceImpl {
     prompt: string,
     imagePath: string,
     onStream?: (chunk: string) => void,
-    ownerId: string = '',
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
     const requestId = `${Date.now()}-${++this.requestSequence}`;
@@ -758,7 +746,7 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithImage(prompt, uriToLocalFilePath(imagePath), requestId, ownerId);
+        await NativeLLM.startGenerationWithImage(prompt, uriToLocalFilePath(imagePath), requestId);
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -781,7 +769,6 @@ class LLMServiceImpl {
     prompt: string,
     audioPath: string,
     onStream?: (chunk: string) => void,
-    ownerId: string = '',
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
     const requestId = `${Date.now()}-${++this.requestSequence}`;
@@ -825,7 +812,7 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithAudio(prompt, uriToLocalFilePath(audioPath), requestId, ownerId);
+        await NativeLLM.startGenerationWithAudio(prompt, uriToLocalFilePath(audioPath), requestId);
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -839,9 +826,9 @@ class LLMServiceImpl {
   /**
    * Immediately stops active token generation
    */
-  public async stopGeneration(ownerId: string = ''): Promise<boolean> {
+  public async stopGeneration(): Promise<boolean> {
     try {
-      return await NativeLLM.stopGeneration(ownerId);
+      return await NativeLLM.stopGeneration();
     } catch (err) {
       console.error('[LLMService] stopGeneration error:', err);
       return false;
@@ -894,9 +881,9 @@ class LLMServiceImpl {
   /**
    * Drops the conversation history / KV cache and starts a fresh one on the same engine
    */
-  public async resetConversation(ownerId: string = ''): Promise<boolean> {
+  public async resetConversation(): Promise<boolean> {
     try {
-      return await NativeLLM.resetConversation(ownerId);
+      return await NativeLLM.resetConversation();
     } catch (err) {
       console.error('[LLMService] resetConversation error:', err);
       return false;
@@ -909,13 +896,12 @@ class LLMServiceImpl {
    */
   public async configureConversation(
     opts: ConversationConfigOptions,
-    ownerId: string = '',
   ): Promise<boolean> {
     if (typeof NativeLLM.configureConversation !== 'function') {
-      return this.resetConversation(ownerId);
+      return this.resetConversation();
     }
     try {
-      return await NativeLLM.configureConversation(JSON.stringify(opts), ownerId);
+      return await NativeLLM.configureConversation(JSON.stringify(opts));
     } catch (err) {
       console.error('[LLMService] configureConversation error:', err);
       return false;
@@ -929,7 +915,6 @@ class LLMServiceImpl {
   public async routeTurn(
     prompt: string,
     systemInstruction: string,
-    ownerId: string = '',
   ): Promise<string> {
     if (typeof NativeLLM.runStatelessTurn !== 'function') {
       throw new Error('Stateless routing is unavailable');
@@ -944,7 +929,6 @@ class LLMServiceImpl {
         enableTools: false,
       }),
       requestId,
-      ownerId,
     );
   }
 
@@ -960,7 +944,6 @@ class LLMServiceImpl {
       temperature?: number;
       enableTools?: boolean;
       excludeMessageId?: string;
-      ownerId?: string;
       maxHistoryTokens?: number;
       maxPairs?: number;
     },
@@ -981,7 +964,6 @@ class LLMServiceImpl {
         temperature: opts?.temperature ?? 0.7,
         enableTools: opts?.enableTools ?? false,
       },
-      opts?.ownerId ?? '',
     );
   }
 

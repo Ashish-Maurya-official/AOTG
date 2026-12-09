@@ -94,7 +94,6 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   const isGenerating = useSelector((state: RootState) => state.llm.isGenerating);
   const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
   const personalization = useSelector((state: RootState) => state.personalization);
-  const agentExecutionStatus = useSelector((state: RootState) => state.agent.executionStatus);
 
   const selectedModel = useMemo(() => {
     return (
@@ -781,14 +780,6 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       return;
     }
 
-    if (agentExecutionStatus === 'running') {
-      notifyAlert(
-        'Assistant Busy',
-        'Please finish or stop the active task before starting Live Voice.'
-      );
-      return;
-    }
-
     if (
       selectedModel.isEmbedding ||
       selectedModel.isASR ||
@@ -814,7 +805,6 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       setMicPermissionState({ visible: true, isPermanentlyDenied: false });
     }
   }, [
-    agentExecutionStatus,
     checkMicPermission,
     isGenerating,
     onOpenModelSelector,

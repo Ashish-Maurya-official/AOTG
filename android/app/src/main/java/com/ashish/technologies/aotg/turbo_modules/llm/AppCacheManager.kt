@@ -25,7 +25,6 @@ internal object AppCacheManager {
     private const val MEDIA_TEMP_DIR_NAME = "media_tmp"
     private const val CHAT_MEDIA_DIR_NAME = "chat_media"
     private const val TTS_TEMP_DIR_NAME = "live_tts_tmp"
-    private const val AGENT_SCREENSHOT_NAME = "agent_screenshot.jpg"
     private const val MODELS_DIR_NAME = "models"
     private const val DOWNLOAD_STATE_FILE_NAME = ".download_state.json"
 
@@ -75,9 +74,6 @@ internal object AppCacheManager {
 
     fun getTtsTempDir(context: Context): File =
         File(context.applicationContext.cacheDir, TTS_TEMP_DIR_NAME)
-
-    fun getAgentScreenshotFile(context: Context): File =
-        File(context.applicationContext.cacheDir, AGENT_SCREENSHOT_NAME)
 
     fun computeModelCacheKey(canonicalModelPath: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -344,13 +340,6 @@ internal object AppCacheManager {
         }
     }
 
-    fun deleteAgentScreenshotIfIdle(context: Context) {
-        val file = getAgentScreenshotFile(context)
-        if (file.exists() && !isPathProtected(file)) {
-            file.delete()
-        }
-    }
-
     fun scheduleDeferredCleanup(context: Context, delayMs: Long = IDLE_MAINTENANCE_DELAY_MS) {
         val appCtx = context.applicationContext
         idleJob?.cancel()
@@ -379,7 +368,6 @@ internal object AppCacheManager {
             if (shouldDeferMaintenance()) return
             cleanupMediaTempLocked(context, maxAgeMs = MEDIA_TEMP_MAX_AGE_MS, budgetBytes = DEFAULT_MEDIA_TEMP_BUDGET_BYTES)
             if (shouldDeferMaintenance()) return
-            deleteAgentScreenshotIfIdle(context)
             val ttsTmp = getTtsTempDir(context)
             if (ttsTmp.exists() && !shouldDeferMaintenance()) {
                 ttsTmp.listFiles()?.forEach { file ->
@@ -430,8 +418,6 @@ internal object AppCacheManager {
                     if (!isPathProtected(child)) child.delete()
                 }
             }
-
-            deleteAgentScreenshotIfIdle(appCtx)
 
             val ttsTmp = getTtsTempDir(appCtx)
             if (ttsTmp.exists() && busyPredicate?.invoke() != true) {

@@ -108,16 +108,6 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 
-const mockIsServiceEnabled = jest.fn(async () => true);
-const mockOpenAccessibilitySettings = jest.fn();
-jest.mock('../../../services/accessibilityService', () => ({
-  __esModule: true,
-  default: {
-    isServiceEnabled: () => mockIsServiceEnabled(),
-    openAccessibilitySettings: () => mockOpenAccessibilitySettings(),
-  },
-}));
-
 const mockGetModelsDirectory = jest.fn(async () => '/data/user/0/ai.aotg.mobile/files/models');
 const mockGetCacheSizeBytes = jest.fn(async () => 536870912); // 512.0 MB
 const mockClearAppCache = jest.fn(async () => 0);
@@ -245,8 +235,9 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     expect(initialText).toContain('Personalization & Memory');
     expect(initialText).toContain('AI Engine & Inference');
     expect(initialText).toContain('Voice & Hands-Free Assistant');
-    expect(initialText).toContain('Online Tools & Device Agent');
+    expect(initialText).toContain('Online Tools');
     expect(initialText).toContain('Storage, Data & Privacy');
+    expect(initialText).not.toContain('Android Accessibility Service');
 
     // Default expanded state shows AI Engine controls
     expect(tree.root.findByProps({ testID: 'settings-category-body-engine' }).props.accessibilityElementsHidden).toBe(false);
@@ -366,16 +357,8 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     const text = collectText(tree.root);
     expect(text).toContain('Hands-Free Assistant Mode');
     expect(text).toContain('Online tools in chat and LiveTalk');
-    expect(text).toContain('Android Accessibility Service');
-    expect(text).toContain('ENABLED');
     expect(text).toContain('1 Model');
     expect(text).toContain('/data/user/0/ai.aotg.mobile/files/models');
-
-    // Open Android Accessibility Settings
-    act(() => {
-      tree.root.findByProps({ accessibilityLabel: 'Open Android Accessibility Settings' }).props.onPress();
-    });
-    expect(mockOpenAccessibilitySettings).toHaveBeenCalledTimes(1);
 
     // Copy Models Directory
     act(() => {

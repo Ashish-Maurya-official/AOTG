@@ -12,12 +12,12 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
-const mockConfigureConversation = jest.fn(async (_configJson: string, _ownerId?: string) => true);
+const mockConfigureConversation = jest.fn(async (_configJson: string) => true);
 const mockRunStatelessTurn = jest.fn(
-  async (_prompt: string, _configJson: string, _requestId: string, _ownerId?: string) =>
+  async (_prompt: string, _configJson: string, _requestId: string) =>
     '{"r":"direct","q":"","s":"","url":""}'
 );
-const mockResetConversation = jest.fn(async (_ownerId?: string) => true);
+const mockResetConversation = jest.fn(async () => true);
 
 jest.mock('../../../native/turbo_modules/LLM/NativeLLM', () => ({
   __esModule: true,
@@ -27,11 +27,11 @@ jest.mock('../../../native/turbo_modules/LLM/NativeLLM', () => ({
     generateWithVision: jest.fn(async () => ''),
     generateWithAudio: jest.fn(async () => ''),
     cancelGeneration: jest.fn(async () => true),
-    resetConversation: (ownerId?: string) => mockResetConversation(ownerId),
-    configureConversation: (configJson: string, ownerId?: string) =>
-      mockConfigureConversation(configJson, ownerId),
-    runStatelessTurn: (prompt: string, configJson: string, requestId: string, ownerId?: string) =>
-      mockRunStatelessTurn(prompt, configJson, requestId, ownerId),
+    resetConversation: () => mockResetConversation(),
+    configureConversation: (configJson: string) =>
+      mockConfigureConversation(configJson),
+    runStatelessTurn: (prompt: string, configJson: string, requestId: string) =>
+      mockRunStatelessTurn(prompt, configJson, requestId),
     getRemainingContextTokens: jest.fn(async () => 4096),
     getConversationTokenCount: jest.fn(async () => 0),
     unloadModel: jest.fn(async () => true),
@@ -58,10 +58,6 @@ import reducer, {
   setThinkingEnabled,
 } from '../llmSlice';
 import LLMService, { mapNativeErrorMessage } from '../../../services/llmService';
-import {
-  buildAgentSystemPrompt,
-  parseActionResponse,
-} from '../../../agents/promptBuilder';
 import type { ChatMessage } from '../../../services/chatStorageService';
 
 describe('llmSlice inferencePrefs persistence & reducers', () => {
@@ -174,7 +170,6 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
   it('configures conversation, routes statelessly with temp=0 and thinking=false, and rehydrates last 2 chats', async () => {
     const ok = await LLMService.configureConversation(
       { systemInstruction: 'Now: 2026-12-02', enableThinking: false, temperature: 0.4, enableTools: true },
-      'chat-1'
     );
     expect(ok).toBe(true);
     expect(mockConfigureConversation).toHaveBeenCalledWith(
@@ -184,12 +179,11 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
         temperature: 0.4,
         enableTools: true,
       }),
-      'chat-1'
     );
 
-    await LLMService.routeTurn('latest weather?', 'Router sys prompt', 'chat-1');
+    await LLMService.routeTurn('latest weather?', 'Router sys prompt');
     expect(mockRunStatelessTurn).toHaveBeenCalledTimes(1);
-    const [promptArg, configJsonArg, reqIdArg, ownerArg] = mockRunStatelessTurn.mock.calls[0];
+    const [promptArg, configJsonArg, reqIdArg] = mockRunStatelessTurn.mock.calls[0];
     expect(promptArg).toBe('latest weather?');
     expect(JSON.parse(configJsonArg)).toEqual({
       systemInstruction: 'Router sys prompt',
@@ -198,7 +192,6 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
       enableTools: false,
     });
     expect(reqIdArg).toMatch(/^route-/);
-    expect(ownerArg).toBe('chat-1');
 
     const history: ChatMessage[] = [
       { id: 'u1', role: 'user', text: 'First' },
@@ -213,7 +206,6 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
       temperature: 0.7,
       enableTools: false,
       excludeMessageId: 'a3',
-      ownerId: 'chat-1',
     });
 
     const lastCallConfig = JSON.parse(mockConfigureConversation.mock.calls[1][0]);
@@ -229,7 +221,6 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
       enableThinking: true,
       temperature: 0.7,
       enableTools: false,
-      ownerId: 'chat-2',
       maxHistoryTokens: 1200,
       maxPairs: 3,
     });
@@ -253,26 +244,5 @@ describe('LLMService conversation routing, rehydration, and error mapping', () =
       expect(mapped).not.toBe(code);
     }
     expect(mapNativeErrorMessage('Custom backend message')).toBe('Custom backend message');
-  });
-});
-
-describe('agent promptBuilder updates', () => {
-  it('builds distinct vision vs text agent system prompts with current timestamp', () => {
-    const visionSys = buildAgentSystemPrompt(true);
-    const textSys = buildAgentSystemPrompt(false);
-    expect(visionSys).toContain('Android UI Agent. Now:');
-    expect(visionSys).toContain('Screenshot + elements');
-    expect(textSys).toContain('Text tree only (no screenshot)');
-  });
-
-  it('strips <|channel>thought blocks before JSON parsing and maps compact r key to reasoning', () => {
-    const parsed = parseActionResponse(
-      '<|channel>thought\n{"scratch":true}\n<channel|>{"type":"click","target":"n7","r":"Tap submit"}'
-    );
-    expect(parsed).toMatchObject({
-      type: 'click',
-      target: 'n7',
-      reasoning: 'Tap submit',
-    });
   });
 });

@@ -51,7 +51,6 @@ import {
 import { formatPersonalizationContext } from '../../prompts/contextBuilders';
 import liveAudioService from '../../services/liveAudioService';
 import { ThemeMode, setTheme } from '../../store/slices/themeSlice';
-import AccessibilityService from '../../services/accessibilityService';
 import LLMService from '../../services/llmService';
 import {
     clearAllSessions,
@@ -536,7 +535,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const documentChunkSize = inferencePrefs.documentChunkSize;
     const responseTone = inferencePrefs.responseTone;
 
-    const [isAccessibilityEnabled, setIsAccessibilityEnabled] = useState(false);
     const [toolsEnabledState, setToolsEnabledState] = useState(false);
     const [modelsDirectory, setModelsDirectory] = useState('');
     const [copiedPath, setCopiedPath] = useState(false);
@@ -604,17 +602,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                 ? subscribeSessionChanges(refreshSessionCount)
                 : () => {};
 
-        const refreshAccessibility = () => {
-            AccessibilityService.isServiceEnabled()
-                .then(enabled => {
-                    if (!cancelled) {
-                        setIsAccessibilityEnabled(enabled);
-                    }
-                })
-                .catch(() => {});
-        };
-        refreshAccessibility();
-
         LLMService.getModelsDirectory()
             .then(dir => {
                 if (!cancelled) {
@@ -648,7 +635,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
 
         const appStateSub = AppState.addEventListener('change', nextState => {
             if (nextState === 'active') {
-                refreshAccessibility();
                 refreshCacheSize();
             }
         });
@@ -759,10 +745,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         },
         [dispatch],
     );
-
-    const handleOpenAccessibilitySettings = useCallback(() => {
-        AccessibilityService.openAccessibilitySettings();
-    }, []);
 
     const handleCopyPath = useCallback(() => {
         if (!modelsDirectory) return;
@@ -943,11 +925,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         }
     }, [liveTalk.assistantModeStatus, liveTalk.standbyPaused]);
 
-    const agentSummaryPill = isAccessibilityEnabled
-        ? 'ENABLED'
-        : areToolsAvailable && toolsEnabledState
-        ? 'TOOLS ON'
-        : 'LOCAL';
+    const agentSummaryPill = areToolsAvailable && toolsEnabledState ? 'TOOLS ON' : 'LOCAL';
 
     const appearanceSummaryPill =
         currentThemeMode === 'dark'
@@ -1204,70 +1182,23 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                         <AssistantSettingsSection embedded={true} />
                     </GlassCategorySection>
 
-                    {/* 4. Online Tools & Device Agent */}
-                    <GlassCategorySection
-                        id="agent"
-                        title="Online Tools & Device Agent"
-                        summaryPill={agentSummaryPill}
-                        isDark={isDark}
-                        cardStyle={monochromeTheme.cardBase}
-                        cardExpandedStyle={monochromeTheme.cardExpanded}
-                        iconBoxStyle={monochromeTheme.subSurfaceBox}
-                        titleStyle={monochromeTheme.primaryText}
-                        pillStyle={monochromeTheme.pillIdle}
-                        pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
-                        {areToolsAvailable ? (
-                            <>
-                                <AgentToolSettings embedded={true} />
-                                <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
-                            </>
-                        ) : null}
-
-                        <View style={styles.metricHeaderRow}>
-                            <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                Android Accessibility Service
-                            </Text>
-                            <View
-                                style={[
-                                    styles.agentStatusPill,
-                                    isAccessibilityEnabled
-                                        ? monochromeTheme.pillActive
-                                        : monochromeTheme.pillIdle,
-                                ]}>
-                                <View
-                                    style={[
-                                        styles.statusDot,
-                                        isAccessibilityEnabled
-                                            ? monochromeTheme.invertedDotBg
-                                            : monochromeTheme.inactiveDotBg,
-                                    ]}
-                                />
-                                <Text
-                                    style={[
-                                        styles.agentStatusText,
-                                        isAccessibilityEnabled
-                                            ? monochromeTheme.invertedPrimaryText
-                                            : monochromeTheme.secondaryText,
-                                    ]}>
-                                    {isAccessibilityEnabled ? 'ENABLED' : 'DISABLED'}
-                                </Text>
-                            </View>
-                        </View>
-                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Grants autonomous UI observation and on-screen action execution
-                        </Text>
-
-                        <Pressable
-                            onPress={handleOpenAccessibilitySettings}
-                            accessibilityRole="button"
-                            accessibilityLabel="Open Android Accessibility Settings"
-                            style={[styles.frostedCtaBtn, monochromeTheme.subSurfaceBox]}>
-                            <Text style={[styles.frostedCtaText, monochromeTheme.primaryText]}>
-                                Open Android Accessibility Settings
-                            </Text>
-                        </Pressable>
-                    </GlassCategorySection>
+                    {/* 4. Online Tools */}
+                    {areToolsAvailable ? (
+                        <GlassCategorySection
+                            id="agent"
+                            title="Online Tools"
+                            summaryPill={agentSummaryPill}
+                            isDark={isDark}
+                            cardStyle={monochromeTheme.cardBase}
+                            cardExpandedStyle={monochromeTheme.cardExpanded}
+                            iconBoxStyle={monochromeTheme.subSurfaceBox}
+                            titleStyle={monochromeTheme.primaryText}
+                            pillStyle={monochromeTheme.pillIdle}
+                            pillTextStyle={monochromeTheme.secondaryText}
+                            dividerStyle={monochromeTheme.dividerLine}>
+                            <AgentToolSettings embedded={true} />
+                        </GlassCategorySection>
+                    ) : null}
 
                     {/* 5. Storage, Data & Privacy */}
                     <GlassCategorySection
@@ -1585,38 +1516,6 @@ const styles = StyleSheet.create({
     tempChipText: {
         fontSize: 12,
         fontWeight: '600',
-    },
-    agentStatusPill: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        borderRadius: 999,
-        borderWidth: 1,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        gap: 6,
-    },
-    statusDot: {
-        width: 6,
-        height: 6,
-        borderRadius: 3,
-    },
-    agentStatusText: {
-        fontSize: 10,
-        fontWeight: '700',
-        letterSpacing: 0.5,
-    },
-    frostedCtaBtn: {
-        borderRadius: 999,
-        borderWidth: 1,
-        paddingVertical: 11,
-        paddingHorizontal: 16,
-        alignItems: 'center',
-        justifyContent: 'center',
-        marginTop: 4,
-    },
-    frostedCtaText: {
-        fontSize: 12,
-        fontWeight: '700',
     },
     metricBoxRow: {
         flexDirection: 'row',

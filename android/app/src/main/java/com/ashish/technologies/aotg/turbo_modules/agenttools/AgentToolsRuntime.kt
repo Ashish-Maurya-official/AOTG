@@ -1,7 +1,6 @@
 package com.ashish.technologies.aotg.turbo_modules.agenttools
 
 import android.content.Context
-import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAssistantConfigStore
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 import com.facebook.react.bridge.Arguments
@@ -68,7 +67,7 @@ internal object AgentToolsRuntime {
             activeContext = null
             SaveSourceJob.onStatusChanged = null
         }
-        val keepAlive = LiveTalkCoordinator.isSessionOrStandbyActive() || AgentForegroundService.isRunning
+        val keepAlive = LiveTalkCoordinator.isSessionOrStandbyActive()
         if (!keepAlive) {
             AgentToolBridge.configure("[]")
             fetching.values.forEach { it.cancel() }

@@ -27,7 +27,6 @@ import android.os.VibratorManager
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
-import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.services.LiveTalkForegroundService
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsRuntime
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMEngineRuntime
@@ -390,13 +389,6 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             promise.reject("ERR_NATIVE_LOAD", "Could not load native Live Audio engine library.")
             return
         }
-        if (AgentForegroundService.isRunning || LLMEngineRuntime.hasAgentOwner()) {
-            promise.reject(
-                "ERR_AGENT_RUNNING",
-                "Cannot start Live Voice Talk while the Accessibility Agent is running."
-            )
-            return
-        }
         if (!hasRecordAudioPermission()) {
             promise.reject("ERR_PERMISSION_DENIED", "Microphone permission is required for Live Talk.")
             return
@@ -678,10 +670,6 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         if (!LiveAudioNativeBridge.isNativeLibraryLoaded()) return false
         if (!hasRecordAudioPermission() || !deviceSttEngine.isPipeStreamingSupported()) {
             eventSink?.onError("ERR_PERMISSION_DENIED", "Microphone permission and Android 13+ are required.", false)
-            return false
-        }
-        if (AgentForegroundService.isRunning || LLMEngineRuntime.hasAgentOwner()) {
-            eventSink?.onError("ERR_AGENT_RUNNING", "Stop the Accessibility Agent before starting Voice Assistant.", false)
             return false
         }
 
@@ -1591,13 +1579,6 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
         sessionControlMutex.withLock {
             if (coordinatorMode.get() != MODE_WAKE_LISTENING) return@withLock
-
-            if (AgentForegroundService.isRunning || LLMEngineRuntime.hasAgentOwner()) {
-                Log.w(TAG, "Wake phrase matched while Agent is active; returning to standby")
-                LiveAudioNativeBridge.nativeSetState(STATE_LISTENING)
-                activeTurnEpoch.set(LiveAudioNativeBridge.nativeGetTurnEpoch())
-                return@withLock
-            }
 
             startSessionCancelRequested = false
             playWakeFeedbackIfEnabled(cfg)

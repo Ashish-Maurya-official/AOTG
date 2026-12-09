@@ -10,13 +10,11 @@ import {Provider} from 'react-redux';
 import {store} from './src/store/store';
 import {ThemeProvider} from './src/theme/ThemeProvider';
 import HomePage from './src/screens/HomePage/HomePage';
-import AgentPage from './src/screens/AgentPage/AgentPage';
 import SettingsPage, { type SettingsCategoryId } from './src/screens/SettingsPage/SettingsPage';
 import FrostedNotificationHost from './src/components/FrostedNotificationHost';
-import {agentRuntime} from './src/agents/agentRuntime';
 import liveAudioService from './src/services/liveAudioService';
 
-type Screen = 'home' | 'agent' | 'settings';
+type Screen = 'home' | 'settings';
 
 function App() {
   const isDarkMode = useColorScheme() === 'dark';
@@ -24,20 +22,10 @@ function App() {
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategoryId | undefined>(undefined);
 
   useEffect(() => {
-    if (Platform.OS === 'android') {
-      agentRuntime.restore().catch(error => console.error('[AgentRuntime] Restore failed:', error));
-    }
-  }, []);
-
-  useEffect(() => {
     if (Platform.OS !== 'android') return;
     return liveAudioService.onOpenLiveTalkRequested(() => {
       setCurrentScreen('home');
     });
-  }, []);
-
-  const navigateToAgent = useCallback(() => {
-    setCurrentScreen('agent');
   }, []);
 
   const navigateToSettings = useCallback(() => {
@@ -63,12 +51,9 @@ function App() {
           />
           {currentScreen === 'home' ? (
             <HomePage
-              onOpenAgent={navigateToAgent}
               onOpenSettings={navigateToSettings}
               onOpenPersonalization={navigateToPersonalization}
             />
-          ) : currentScreen === 'agent' ? (
-            <AgentPage onBack={navigateToHome} />
           ) : (
             <SettingsPage
               onBack={navigateToHome}

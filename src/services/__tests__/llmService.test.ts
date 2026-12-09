@@ -19,7 +19,6 @@ jest.mock('../../native/turbo_modules/LLM/NativeLLM', () => ({
   initialize: jest.fn(),
   startGeneration: jest.fn(), startGenerationWithImage: jest.fn(), startGenerationWithAudio: jest.fn(),
   stopGeneration: jest.fn(), resetConversation: jest.fn(),
-  claimAgentSession: jest.fn(), releaseAgentSession: jest.fn(),
   exportModelFile: jest.fn(),
   resolveReadableUriPath: jest.fn(),
   copyMediaToTempCache: jest.fn(),
@@ -44,24 +43,24 @@ beforeEach(() => {
   native.initialize.mockResolvedValue({ success: true, modelPath: '', requestedBackend: 'AUTO', actualBackend: 'GPU', wasFallback: false });
 });
 
-it('isolates chat and agent tokens, completions and errors by request ID', async () => {
-  const chatToken = jest.fn();
-  const agentToken = jest.fn();
-  const chat = LLMService.generate('chat', chatToken);
-  const agent = LLMService.generateWithVision('agent', '/screen.png', agentToken, 'task-1');
+it('isolates concurrent text and vision tokens, completions and errors by request ID', async () => {
+  const textToken = jest.fn();
+  const visionToken = jest.fn();
+  const chat = LLMService.generate('chat', textToken);
+  const vision = LLMService.generateWithVision('vision', '/screen.png', visionToken);
   const chatId = native.startGeneration.mock.calls[0][1];
-  const agentId = native.startGenerationWithImage.mock.calls[0][2];
-  expect(chatId).not.toBe(agentId);
-  expect(native.startGenerationWithImage).toHaveBeenCalledWith('agent', '/screen.png', agentId, 'task-1');
-  DeviceEventEmitter.emit('onToken', {requestId: agentId, token: 'agent token'});
+  const visionId = native.startGenerationWithImage.mock.calls[0][2];
+  expect(chatId).not.toBe(visionId);
+  expect(native.startGenerationWithImage).toHaveBeenCalledWith('vision', '/screen.png', visionId);
+  DeviceEventEmitter.emit('onToken', {requestId: visionId, token: 'vision token'});
   DeviceEventEmitter.emit('onToken', {requestId: chatId, token: 'chat token'});
   DeviceEventEmitter.emit('onGenerationError', {requestId: 'older-request', error: 'stale'});
   DeviceEventEmitter.emit('onGenerationComplete', {requestId: chatId, fullText: 'chat answer'});
-  DeviceEventEmitter.emit('onGenerationComplete', {requestId: agentId, fullText: 'agent action'});
+  DeviceEventEmitter.emit('onGenerationComplete', {requestId: visionId, fullText: 'vision action'});
   await expect(chat).resolves.toBe('chat answer');
-  await expect(agent).resolves.toBe('agent action');
-  expect(chatToken.mock.calls).toEqual([['chat token']]);
-  expect(agentToken.mock.calls).toEqual([['agent token']]);
+  await expect(vision).resolves.toBe('vision action');
+  expect(textToken.mock.calls).toEqual([['chat token']]);
+  expect(visionToken.mock.calls).toEqual([['vision token']]);
   expect(DeviceEventEmitter.listenerCount('onToken')).toBe(0);
 });
 
@@ -96,19 +95,18 @@ it('ignores late audio events after an error and removes subscriptions on reject
   DeviceEventEmitter.emit('onGenerationComplete', {requestId, fullText: 'late answer'});
   expect(await failure).toEqual(new Error('Audio failed'));
   expect(DeviceEventEmitter.listenerCount('onGenerationComplete')).toBe(0);
-  native.startGeneration.mockRejectedValueOnce(new Error('Model owned by agent'));
-  await expect(LLMService.generate('chat')).rejects.toThrow('Model owned by agent');
+  native.startGeneration.mockRejectedValueOnce(new Error('Model busy'));
+  await expect(LLMService.generate('chat')).rejects.toThrow('Model busy');
   expect(DeviceEventEmitter.listenerCount('onToken')).toBe(0);
 });
 
-it('scopes stop and reset to the caller so chat cleanup cannot cancel the agent', async () => {
+it('delegates stopGeneration and resetConversation to NativeLLM', async () => {
   native.stopGeneration.mockResolvedValue(true);
   native.resetConversation.mockResolvedValue(true);
   await LLMService.stopGeneration();
-  await LLMService.stopGeneration('task-1');
-  await LLMService.resetConversation('task-1');
-  expect(native.stopGeneration.mock.calls).toEqual([[''], ['task-1']]);
-  expect(native.resetConversation).toHaveBeenCalledWith('task-1');
+  await LLMService.resetConversation();
+  expect(native.stopGeneration).toHaveBeenCalledTimes(1);
+  expect(native.resetConversation).toHaveBeenCalledTimes(1);
 });
 
 it('allows up to 16384 context tokens for large-context models while honoring ekv filename limits', async () => {
@@ -171,7 +169,6 @@ it('decodes percent-encoded file:// URIs when converting paths for native calls'
     'inspect',
     '/storage/emulated/0/Download/My Photo (1).jpg',
     visionReqId,
-    '',
   );
   DeviceEventEmitter.emit('onGenerationComplete', { requestId: visionReqId, fullText: 'ok' });
   await expect(vision).resolves.toBe('ok');
@@ -182,7 +179,6 @@ it('decodes percent-encoded file:// URIs when converting paths for native calls'
     'transcribe',
     '/storage/emulated/0/Download/Voice Note (1).wav',
     audioReqId,
-    '',
   );
   DeviceEventEmitter.emit('onGenerationComplete', { requestId: audioReqId, fullText: 'done' });
   await expect(audio).resolves.toBe('done');

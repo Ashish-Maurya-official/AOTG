@@ -15,9 +15,7 @@ export type RoutePromptId =
   | 'audio'
   | 'live_auto'
   | 'live_en'
-  | 'live_hi'
-  | 'agent_vision'
-  | 'agent_text';
+  | 'live_hi';
 
 export interface PromptContext {
   timestamp?: string;
@@ -107,20 +105,6 @@ export function buildSystemPrompt(id: RoutePromptId, ctx: PromptContext = {}): s
         `Role: Voice assistant. Now: ${timestamp}. ${toolsLine}. ${prefsLine}`,
         `Rules: Reply in ${LIVE_LANGUAGE_RULES[id]} in 1-3 natural spoken sentences (longer only if asked). Plain text only: no markdown, lists, code, emojis, or URLs aloud. Never invent live facts.`,
       ]);
-
-    case 'agent_vision':
-    case 'agent_text': {
-      const inputDesc = id === 'agent_vision' ? 'Screenshot' : 'Text tree only (no screenshot)';
-      return [
-        `Android UI Agent. Now: ${timestamp}.`,
-        `Input: ${inputDesc} + elements [{id,t,text,hint,desc,rid,c,e,s,ck,xy}]. Prefer node id over xy.`,
-        'Rules:',
-        '- Output ONE JSON object only. No markdown.',
-        '- Scroll if missing. Tap submit/enter after typing. Dismiss popups first.',
-        '- Switch strategy if screen unchanged. Use "done" when complete, "error" if impossible.',
-        'Actions: click{target}|long_click{target}|set_text{target,value}|scroll{target,direction:"forward|backward"}|tap_coordinates{x,y}|swipe{startX,startY,endX,endY}|back|home|wait{durationMs}|done{result}|error{message}',
-      ].join('\n');
-    }
   }
 }
 

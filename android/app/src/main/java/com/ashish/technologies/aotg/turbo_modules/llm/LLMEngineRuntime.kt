@@ -3,7 +3,6 @@ package com.ashish.technologies.aotg.turbo_modules.llm
 import android.content.Context
 import android.os.Debug
 import android.util.Log
-import com.ashish.technologies.aotg.services.AgentForegroundService
 import com.ashish.technologies.aotg.services.ModelDownloadService
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsRuntime
@@ -97,8 +96,7 @@ internal object LLMEngineRuntime {
 
     private class GenerationSession(
         val isLiveTurn: Boolean = false,
-        val requestId: String = UUID.randomUUID().toString(),
-        val ownerId: String = ""
+        val requestId: String = UUID.randomUUID().toString()
     ) {
         val stop = AtomicBoolean(false)
         val pendingStart = AtomicBoolean(true)
@@ -129,7 +127,6 @@ internal object LLMEngineRuntime {
     @Volatile private var engine: Engine? = null
     @Volatile private var conversation: Conversation? = null
     @Volatile private var currentSession: GenerationSession? = null
-    @Volatile private var agentOwnerId: String? = null
 
     @Volatile private var conversationNeedsReset: Boolean = false
     private var conversationCatalog: AgentToolBridge.Catalog? = null
@@ -164,7 +161,6 @@ internal object LLMEngineRuntime {
         isInitializing.get() ||
             isGenerationActive() ||
             LiveTalkCoordinator.isActiveConversationOrLoading() ||
-            AgentForegroundService.isRunning ||
             ModelDownloadService.isDownloadRunning()
 
     fun attachEventSink(sink: EventSink) {
@@ -187,13 +183,6 @@ internal object LLMEngineRuntime {
 
     private fun requireAppContext(): Context =
         checkNotNull(appContext) { "LLMEngineRuntime has not been initialized" }
-
-    internal fun hasAgentOwner(): Boolean = agentOwnerId != null
-    internal fun ownsAgentSession(taskId: String): Boolean = agentOwnerId == taskId
-
-    private fun requireModelOwner(ownerId: String = "") {
-        check((agentOwnerId ?: "") == ownerId) { "The model is reserved by another task" }
-    }
 
     internal fun isModelLoadedSync(): Boolean =
         isLoaded && engine?.isInitialized() == true && conversation?.isAlive == true
@@ -330,7 +319,7 @@ internal object LLMEngineRuntime {
     private fun createConfiguredConversation(
         eng: Engine,
         spec: LiveConversationSpec?,
-        catalog: AgentToolBridge.Catalog? = if (agentOwnerId == null && spec?.enableTools != false) {
+        catalog: AgentToolBridge.Catalog? = if (spec?.enableTools != false) {
             if (spec?.useAssistantToolCatalog == true) AgentToolBridge.catalogForAssistant() else AgentToolBridge.catalog()
         } else null
     ): Conversation {
@@ -436,7 +425,7 @@ internal object LLMEngineRuntime {
 
         val eng = engine
         val effectiveNextSpec = if (clearSpecToDefault) null else (overrideSpec ?: activeLiveConversationSpec)
-        val catalog = if (agentOwnerId == null && effectiveNextSpec?.enableTools != false) {
+        val catalog = if (effectiveNextSpec?.enableTools != false) {
             if (effectiveNextSpec?.useAssistantToolCatalog == true) {
                 AgentToolBridge.catalogForAssistant()
             } else {
@@ -637,10 +626,6 @@ internal object LLMEngineRuntime {
         maxContextLength: Double,
         promise: Promise
     ) {
-        if (hasAgentOwner()) {
-            promise.reject("ERR_AGENT_MODEL", "Stop the agent before changing models")
-            return
-        }
         if (LiveTalkCoordinator.isActiveConversationOrLoading()) {
             promise.reject("ERR_BUSY", "End the active Live Talk session before changing models")
             return
@@ -653,10 +638,6 @@ internal object LLMEngineRuntime {
         coroutineScope.launch(actorDispatcher) {
             try {
                 lifecycleMutex.withLock {
-                    if (hasAgentOwner()) {
-                        promise.reject("ERR_AGENT_MODEL", "Stop the agent before changing models")
-                        return@withLock
-                    }
                     val ctx = requireAppContext()
                     val file = if (modelPath.startsWith("/") || modelPath.startsWith("file:")) {
                         File(modelPath.removePrefix("file://"))
@@ -727,7 +708,6 @@ internal object LLMEngineRuntime {
         coroutineScope.launch(actorDispatcher) {
             try {
                 lifecycleMutex.withLock {
-                    requireModelOwner()
                     if (currentModelPath?.endsWith(pathOrName) == true || currentModelPath == pathOrName) {
                         stopGenerationAndAwait()
                         releaseEngineResources()
@@ -740,104 +720,16 @@ internal object LLMEngineRuntime {
         }
     }
 
-    fun claimAgentSession(taskId: String, promise: Promise) {
-        coroutineScope.launch(actorDispatcher) {
-            try {
-                lifecycleMutex.withLock {
-                    check(taskId.isNotBlank() && agentOwnerId == null) { "An agent already owns the model" }
-                    check(
-                        !isInitializing.get() &&
-                            !isGenerationActive() &&
-                            !LiveTalkCoordinator.isActiveConversationOrLoading()
-                    ) {
-                        "Finish the current chat or Live Talk session before starting an agent"
-                    }
-                    val eng = engine
-                    check(isLoaded && eng != null) { "Load a model before starting an agent" }
-                    agentOwnerId = taskId
-                    try {
-                        closeConversationSafely()
-                        conversation = createConfiguredConversation(eng, null)
-                        activeLiveConversationSpec = null
-                        isLiveSpecActive = false
-                        conversationNeedsReset = false
-                        promise.resolve(true)
-                    } catch (error: Throwable) {
-                        agentOwnerId = null
-                        throw error
-                    }
-                }
-            } catch (error: Throwable) {
-                promise.reject("ERR_AGENT_MODEL", error.message, error)
-            }
-        }
-    }
-
-    private suspend fun releaseAgentOwner(taskId: String): Boolean {
-        return lifecycleMutex.withLock {
-            if (agentOwnerId != taskId) return@withLock false
-            check(stopGenerationAndAwait()) { "Agent inference has not stopped yet" }
-            val eng = engine
-            if (isLoaded && eng != null) {
-                closeConversationSafely()
-                conversation = createConfiguredConversation(eng, null)
-                activeLiveConversationSpec = null
-                isLiveSpecActive = false
-                conversationNeedsReset = false
-            }
-            agentOwnerId = null
-            conversationNeedsReset = true
-            appContext?.let { AppCacheManager.deleteAgentScreenshotIfIdle(it) }
-            true
-        }
-    }
-
-    fun releaseAgentSession(taskId: String, promise: Promise) {
-        coroutineScope.launch(actorDispatcher) {
-            try {
-                promise.resolve(releaseAgentOwner(taskId))
-            } catch (error: Throwable) {
-                promise.reject("ERR_AGENT_RELEASE", error.message, error)
-            }
-        }
-    }
-
-    internal fun releaseAgentSessionAfterService(taskId: String) {
-        coroutineScope.launch(actorDispatcher) {
-            try {
-                releaseAgentOwner(taskId)
-            } catch (error: Throwable) {
-                Log.e(TAG, "Agent cleanup failed; keeping model reserved", error)
-            }
-        }
-    }
-
-    internal fun cancelAgentGeneration(taskId: String) {
-        if (agentOwnerId == taskId) stopOwnedGeneration(taskId)
-    }
-
     private fun startGenerationInternal(
         requestId: String,
-        ownerId: String,
         needsVisionRestore: Boolean = false,
         needsAudioRestore: Boolean = false,
         leasedMediaPath: String? = null,
         buildContents: () -> Contents,
         promise: Promise
     ) {
-        val ctx = requireAppContext()
         if (!leasedMediaPath.isNullOrBlank()) {
             AppCacheManager.acquirePathLease(leasedMediaPath)
-        }
-        try {
-            requireModelOwner(ownerId)
-            check(ownerId.isEmpty() || AgentForegroundService.canAct(ctx, ownerId)) { "Agent task is paused or stopped" }
-        } catch (error: Exception) {
-            if (!leasedMediaPath.isNullOrBlank()) {
-                AppCacheManager.releasePathLease(leasedMediaPath)
-            }
-            promise.reject("ERR_MODEL_OWNER", error.message, error)
-            return
         }
         if (conversation == null || engine == null || !isLoaded) {
             if (!leasedMediaPath.isNullOrBlank()) {
@@ -862,7 +754,7 @@ internal object LLMEngineRuntime {
         }
 
         val previous = currentSession
-        val session = GenerationSession(isLiveTurn = false, requestId = requestId, ownerId = ownerId)
+        val session = GenerationSession(isLiveTurn = false, requestId = requestId)
         currentSession = session
         promise.resolve(true)
 
@@ -870,8 +762,6 @@ internal object LLMEngineRuntime {
             try {
                 var conv: Conversation? = null
                 lifecycleMutex.withLock {
-                    requireModelOwner(ownerId)
-                    check(ownerId.isEmpty() || AgentForegroundService.canAct(ctx, ownerId)) { "Agent task is paused or stopped" }
                     if (session.stop.get()) {
                         session.pendingStart.set(false)
                         return@withLock
@@ -964,21 +854,19 @@ internal object LLMEngineRuntime {
         job.start()
     }
 
-    fun startGeneration(prompt: String, requestId: String, ownerId: String, promise: Promise) {
+    fun startGeneration(prompt: String, requestId: String, promise: Promise) {
         startGenerationInternal(
             requestId = requestId,
-            ownerId = ownerId,
             buildContents = { Contents.of(Content.Text(prompt)) },
             promise = promise
         )
     }
 
-    fun startGenerationWithImage(prompt: String, imagePath: String, requestId: String, ownerId: String, promise: Promise) {
+    fun startGenerationWithImage(prompt: String, imagePath: String, requestId: String, promise: Promise) {
         val resolvedImageFile = AppCacheManager.resolveLocalFile(imagePath) ?: File(imagePath)
         val resolvedImagePath = resolvedImageFile.absolutePath
         startGenerationInternal(
             requestId = requestId,
-            ownerId = ownerId,
             needsVisionRestore = true,
             leasedMediaPath = resolvedImagePath,
             buildContents = {
@@ -997,12 +885,11 @@ internal object LLMEngineRuntime {
         )
     }
 
-    fun startGenerationWithAudio(prompt: String, audioPath: String, requestId: String, ownerId: String, promise: Promise) {
+    fun startGenerationWithAudio(prompt: String, audioPath: String, requestId: String, promise: Promise) {
         val resolvedAudioFile = AppCacheManager.resolveLocalFile(audioPath) ?: File(audioPath)
         val resolvedAudioPath = resolvedAudioFile.absolutePath
         startGenerationInternal(
             requestId = requestId,
-            ownerId = ownerId,
             needsAudioRestore = true,
             leasedMediaPath = resolvedAudioPath,
             buildContents = {
@@ -1021,16 +908,13 @@ internal object LLMEngineRuntime {
         )
     }
 
-    fun stopGeneration(ownerId: String, promise: Promise) {
-        promise.resolve(stopOwnedGeneration(ownerId))
-    }
-
-    private fun stopOwnedGeneration(ownerId: String): Boolean {
+    fun stopGeneration(promise: Promise) {
         val session = currentSession
-        if (session == null || session.ownerId != ownerId ||
+        if (session == null ||
             (!session.pendingStart.get() && session.job?.isActive != true) || session.stop.get()
         ) {
-            return false
+            promise.resolve(false)
+            return
         }
 
         session.stop.set(true)
@@ -1054,7 +938,7 @@ internal object LLMEngineRuntime {
                 Log.e(TAG, "Generation cleanup failed; retaining the session until it stops", error)
             }
         }
-        return true
+        promise.resolve(true)
     }
 
     fun isGenerating(promise: Promise) {
@@ -1082,11 +966,10 @@ internal object LLMEngineRuntime {
         })
     }
 
-    fun resetConversation(ownerId: String, promise: Promise) {
+    fun resetConversation(promise: Promise) {
         coroutineScope.launch(actorDispatcher) {
             try {
                 lifecycleMutex.withLock {
-                    requireModelOwner(ownerId)
                     val eng = engine
                     if (eng == null || !eng.isInitialized() || !isLoaded) {
                         promise.reject("ERR_NOT_LOADED", "No model is loaded.")
@@ -1107,11 +990,10 @@ internal object LLMEngineRuntime {
         }
     }
 
-    fun configureConversation(configJson: String, ownerId: String, promise: Promise) {
+    fun configureConversation(configJson: String, promise: Promise) {
         coroutineScope.launch(actorDispatcher) {
             try {
                 lifecycleMutex.withLock {
-                    requireModelOwner(ownerId)
                     check(!isInitializing.get()) { "A model is currently being loaded. Please wait." }
                     val eng = engine
                     if (eng == null || !eng.isInitialized() || !isLoaded) {
@@ -1141,19 +1023,8 @@ internal object LLMEngineRuntime {
         prompt: String,
         configJson: String,
         requestId: String,
-        ownerId: String,
         promise: Promise
     ) {
-        val ctx = requireAppContext()
-        try {
-            requireModelOwner(ownerId)
-            check(ownerId.isEmpty() || AgentForegroundService.canAct(ctx, ownerId)) {
-                "Agent task is paused or stopped"
-            }
-        } catch (error: Exception) {
-            promise.reject("ERR_MODEL_OWNER", error.message, error)
-            return
-        }
         if (engine == null || !isLoaded) {
             promise.reject("ERR_NOT_LOADED", "No LiteRT-LM model is currently loaded in memory.")
             return
@@ -1169,7 +1040,7 @@ internal object LLMEngineRuntime {
 
         val settled = AtomicBoolean(false)
         val previous = currentSession
-        val session = GenerationSession(isLiveTurn = false, requestId = requestId, ownerId = ownerId)
+        val session = GenerationSession(isLiveTurn = false, requestId = requestId)
         currentSession = session
 
         val job = coroutineScope.launch(actorDispatcher, start = CoroutineStart.LAZY) {
@@ -1180,10 +1051,6 @@ internal object LLMEngineRuntime {
 
             try {
                 lifecycleMutex.withLock {
-                    requireModelOwner(ownerId)
-                    check(ownerId.isEmpty() || AgentForegroundService.canAct(ctx, ownerId)) {
-                        "Agent task is paused or stopped"
-                    }
                     val eng = engine
                     if (eng == null || !eng.isInitialized() || !isLoaded) {
                         rejectCode = "ERR_NOT_LOADED"
@@ -1298,7 +1165,6 @@ internal object LLMEngineRuntime {
         coroutineScope.launch(actorDispatcher) {
             try {
                 lifecycleMutex.withLock {
-                    requireModelOwner()
                     check(!LiveTalkCoordinator.isActiveConversationOrLoading()) {
                         "End the active Live Talk session before unloading the model"
                     }
@@ -1399,9 +1265,6 @@ internal object LLMEngineRuntime {
         enableTools: Boolean = true
     ): LivePrepareResult = withContext(actorDispatcher) {
         lifecycleMutex.withLock {
-            if (hasAgentOwner()) {
-                return@withLock LivePrepareResult(false, false, "", 0, errorMessage = "Stop the active agent task first.")
-            }
             if (!isModelLoadedSync()) {
                 return@withLock LivePrepareResult(false, false, "", 0, errorMessage = "No LiteRT-LM model is loaded.")
             }
@@ -1432,9 +1295,6 @@ internal object LLMEngineRuntime {
         if (!isInitializing.compareAndSet(false, true)) {
             // Another initialization is in flight; serialize behind lifecycleMutex and inspect result.
             return@withContext lifecycleMutex.withLock {
-                if (hasAgentOwner()) {
-                    return@withLock LivePrepareResult(false, false, "", 0, errorMessage = "Stop the active agent task first.")
-                }
                 if (isModelLoadedSync()) {
                     awaitSessionAndRecreateLocked(currentSession)
                     currentSession = null
@@ -1454,9 +1314,6 @@ internal object LLMEngineRuntime {
 
         try {
             lifecycleMutex.withLock {
-                if (hasAgentOwner()) {
-                    return@withLock LivePrepareResult(false, false, "", 0, errorMessage = "Stop the active agent task first.")
-                }
                 awaitSessionAndRecreateLocked(
                     targetSession = currentSession,
                     clearSpecToDefault = true,
@@ -1595,7 +1452,7 @@ internal object LLMEngineRuntime {
      */
     internal fun prewarmAssistantModelAsync(config: LiveAssistantConfigStore.AssistantConfig) {
         val rawPath = config.defaultModelPath.trim()
-        if (rawPath.isBlank() || hasAgentOwner()) return
+        if (rawPath.isBlank()) return
         if (prewarmJob?.isActive == true) return
         val ctx = appContext
         val resolvedPath = if (ctx == null || rawPath.startsWith("/") || rawPath.startsWith("file:")) {
@@ -1623,7 +1480,7 @@ internal object LLMEngineRuntime {
     internal suspend fun unloadAssistantModelIfIdle(onlyIfLoadedByAssistant: Boolean = true): Boolean {
         return withContext(actorDispatcher) {
             lifecycleMutex.withLock {
-                if (hasAgentOwner() || isGenerationActive() || isInitializing.get()) {
+                if (isGenerationActive() || isInitializing.get()) {
                     return@withLock false
                 }
                 if (onlyIfLoadedByAssistant && !engineLoadedByAssistant) {
@@ -1653,7 +1510,6 @@ internal object LLMEngineRuntime {
         enableTools: Boolean = true,
         useAssistantToolCatalog: Boolean = false
     ): Boolean {
-        if (hasAgentOwner()) return false
         currentSession?.let { active ->
             active.stop.set(true)
             conversationNeedsReset = true
@@ -1661,7 +1517,6 @@ internal object LLMEngineRuntime {
         }
         return withContext(actorDispatcher) {
             lifecycleMutex.withLock {
-                if (hasAgentOwner()) return@withLock false
                 val eng = engine
                 if (eng == null || !eng.isInitialized() || !isLoaded) {
                     return@withLock false
@@ -1700,7 +1555,6 @@ internal object LLMEngineRuntime {
         }
         withContext(actorDispatcher) {
             lifecycleMutex.withLock {
-                if (hasAgentOwner()) return@withLock
                 if (!isLoaded || engine == null) return@withLock
                 val shouldUnload = forceUnload || (unloadIfLoadedByAssistant && engineLoadedByAssistant)
                 if (shouldUnload) {
@@ -1826,9 +1680,7 @@ internal object LLMEngineRuntime {
         val sources = linkedMapOf<String, JSONObject>()
         val started = System.nanoTime()
         val mode = if (session.isLiveTurn) "live" else "chat"
-        if (session.ownerId.isEmpty()) {
-            AgentToolsRuntime.beginTurn(session.requestId, mode)
-        }
+        AgentToolsRuntime.beginTurn(session.requestId, mode)
         while (!session.stop.get()) {
             val requested = mutableListOf<com.google.ai.edge.litertlm.ToolCall>()
             var emittedInIteration = false
@@ -1874,17 +1726,13 @@ internal object LLMEngineRuntime {
             }
             val responses = requested.map { call ->
                 calls++
-                val json = if (session.ownerId.isEmpty()) {
-                    AgentToolsRuntime.requestTool(
-                        generationId = session.requestId,
-                        name = call.name,
-                        arguments = JSONObject(call.arguments).toString(),
-                        maxResultBytes = budget,
-                        mode = mode
-                    ) { !session.stop.get() && currentSession === session }
-                } else {
-                    AgentToolBridge.unavailable("ERR_TOOLS_UNAVAILABLE_IN_AGENT")
-                }
+                val json = AgentToolsRuntime.requestTool(
+                    generationId = session.requestId,
+                    name = call.name,
+                    arguments = JSONObject(call.arguments).toString(),
+                    maxResultBytes = budget,
+                    mode = mode
+                ) { !session.stop.get() && currentSession === session }
                 val result = JSONObject(json)
                 val refs = result.optJSONArray("sources")
                 if (refs != null) {
@@ -1910,11 +1758,11 @@ internal object LLMEngineRuntime {
 
     /**
      * Called when [LLMModule.invalidate] runs on React bridge teardown.
-     * Preserves the engine & actor if Live Talk / Assistant standby or AgentForegroundService is active.
+     * Preserves the engine & actor if Live Talk / Assistant standby is active.
      */
     fun onUiModuleInvalidated() {
-        val activeConvOrAgent = LiveTalkCoordinator.isActiveConversationOrLoading() || AgentForegroundService.isRunning
-        if (activeConvOrAgent) {
+        val activeConv = LiveTalkCoordinator.isActiveConversationOrLoading()
+        if (activeConv) {
             Log.i(TAG, "Preserving LLMEngineRuntime across React UI teardown because background service is active")
             return
         }

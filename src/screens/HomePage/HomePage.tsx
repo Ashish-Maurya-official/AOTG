@@ -562,11 +562,9 @@ function getPersonalizationDigest(p?: UserPersonalizationState): string {
 }
 
 const HomePage = ({
-    onOpenAgent,
     onOpenSettings,
     onOpenPersonalization,
 }: {
-    onOpenAgent?: () => void;
     onOpenSettings?: () => void;
     onOpenPersonalization?: () => void;
 }) => {
@@ -3448,7 +3446,6 @@ const HomePage = ({
             <DrawerMenu
                 isVisible={isDrawerVisible}
                 onClose={closeDrawer}
-                onOpenAgent={onOpenAgent}
                 onOpenSettings={onOpenSettings}
                 onOpenPersonalization={onOpenPersonalization}
                 onNewChat={handleNewChat}

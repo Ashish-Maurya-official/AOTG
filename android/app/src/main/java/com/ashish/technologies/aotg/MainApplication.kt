@@ -8,7 +8,6 @@ import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMPackage
 import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
-import com.ashish.technologies.aotg.turbo_modules.accessibility.AccessibilityPackage
 import com.ashish.technologies.aotg.turbo_modules.document.DocumentProcessorPackage
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 
@@ -23,7 +22,6 @@ class MainApplication : Application(), ReactApplication {
           // add(MyReactNativePackage())
           add(LLMPackage())
           add(com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAudioPackage())
-          add(AccessibilityPackage())
           add(DocumentProcessorPackage())
           add(com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsPackage())
           add(com.ashish.technologies.aotg.turbo_modules.camerapicker.CameraPickerPackage())
