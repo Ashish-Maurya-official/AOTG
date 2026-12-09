@@ -235,6 +235,16 @@ describe('useLiveAudio real-time STT and session synchronization', () => {
     expect(mockAckCommittedTurn).toHaveBeenCalledWith('turn_99');
 
     act(() => {
+      emit('onRouteOrFocusChange', { route: 'speaker', aecEnabled: true, focusState: 'focus_lost' });
+    });
+    expect(testStore.getState().liveTalk.error).toBe('Audio paused by another app.');
+
+    act(() => {
+      emit('onRouteOrFocusChange', { route: 'speaker', aecEnabled: true, focusState: 'focus_gained' });
+    });
+    expect(testStore.getState().liveTalk.error).toBeNull();
+
+    act(() => {
       tree.unmount();
     });
     expect((mockServiceListeners.onTranscriptDelta || []).length).toBe(0);

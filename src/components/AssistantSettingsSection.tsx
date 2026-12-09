@@ -20,8 +20,13 @@ import Reanimated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
+import LinearGradient from 'react-native-linear-gradient';
+import Svg, { Path } from 'react-native-svg';
 import MonochromeSegmentedPills from './MonochromeSegmentedPills';
+import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
+import { notifyAlert } from '../services/appNotificationService';
+import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import { useDispatch, useSelector } from 'react-redux';
 import { useTheme } from '../theme/ThemeProvider';
 import { RootState } from '../store/store';
@@ -85,6 +90,35 @@ const TIMEOUT_PILL_OPTIONS = TIMEOUT_OPTIONS.map(o => ({
   label: o.label,
 }));
 
+const MODAL_SHEEN_START = { x: 0.5, y: 0 };
+const MODAL_SHEEN_END = { x: 0.5, y: 1 };
+const DARK_MODAL_SHEEN = ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0)'];
+const LIGHT_MODAL_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0)'];
+
+const ChevronRightGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="m9 6 6 6-6 6"
+      stroke={color}
+      strokeWidth={2.2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </Svg>
+));
+
+const CheckGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Path
+      d="m5 12.5 4.5 4.5 9.5-9.5"
+      stroke={color}
+      strokeWidth={2.3}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </Svg>
+));
+
 interface ModelRowProps {
   entry: SelectableModelEntry;
   selected: boolean;
@@ -93,7 +127,9 @@ interface ModelRowProps {
   selectedStyle: object;
   titleStyle: object;
   subtitleStyle: object;
+  badgeStyle: object;
   badgeTextStyle: object;
+  strongInk: string;
 }
 
 const AssistantModelRow = memo(
@@ -105,7 +141,9 @@ const AssistantModelRow = memo(
     selectedStyle,
     titleStyle,
     subtitleStyle,
+    badgeStyle,
     badgeTextStyle,
+    strongInk,
   }: ModelRowProps) => {
     const handlePress = useCallback(() => {
       onSelect(entry);
@@ -124,7 +162,12 @@ const AssistantModelRow = memo(
             {entry.model.supportsFunctionCalling ? ' · Online Tools' : ''}
           </Text>
         </View>
-        {selected ? <Text style={badgeTextStyle}>ACTIVE</Text> : null}
+        {selected ? (
+          <View style={badgeStyle}>
+            <CheckGlyph color={strongInk} size={12} />
+            <Text style={badgeTextStyle}>Active</Text>
+          </View>
+        ) : null}
       </Pressable>
     );
   },
@@ -135,6 +178,7 @@ interface VoiceChoiceRowProps {
   voiceId: string;
   label: string;
   subtitle: string;
+  isDark: boolean;
   selected: boolean;
   downloaded: boolean;
   downloading: boolean;
@@ -146,9 +190,11 @@ interface VoiceChoiceRowProps {
   selectedStyle: object;
   titleStyle: object;
   subtitleStyle: object;
-  badgeTextStyle: object;
-  downloadTextStyle: object;
+  badgeStyle: object;
+  downloadPillStyle: object;
+  cancelPillStyle: object;
   cancelTextStyle: object;
+  strongInk: string;
 }
 
 const AssistantVoiceRow = memo(
@@ -157,6 +203,7 @@ const AssistantVoiceRow = memo(
     voiceId,
     label,
     subtitle,
+    isDark,
     selected,
     downloaded,
     downloading,
@@ -168,9 +215,11 @@ const AssistantVoiceRow = memo(
     selectedStyle,
     titleStyle,
     subtitleStyle,
-    badgeTextStyle,
-    downloadTextStyle,
+    badgeStyle,
+    downloadPillStyle,
+    cancelPillStyle,
     cancelTextStyle,
+    strongInk,
   }: VoiceChoiceRowProps) => {
     const handlePress = useCallback(() => {
       if (downloading) {
@@ -185,21 +234,42 @@ const AssistantVoiceRow = memo(
     return (
       <Pressable
         onPress={handlePress}
-        style={[rowStyle, selected ? selectedStyle : undefined]}>
-        <View style={styles.pickerRowMain}>
-          <Text numberOfLines={1} style={titleStyle}>
-            {label}
-          </Text>
-          <Text numberOfLines={1} style={subtitleStyle}>
-            {downloading ? `Downloading neural voice... ${percent}%` : subtitle}
-          </Text>
+        style={[
+          rowStyle,
+          styles.voicePickerCard,
+          selected ? selectedStyle : undefined,
+        ]}>
+        <View style={styles.voicePickerTopRow}>
+          <View style={styles.pickerRowMain}>
+            <Text numberOfLines={1} style={titleStyle}>
+              {label}
+            </Text>
+            <Text numberOfLines={1} style={subtitleStyle}>
+              {downloading ? `Downloading · ${percent}%` : subtitle}
+            </Text>
+          </View>
+          {downloading ? (
+            <View style={cancelPillStyle}>
+              <Text style={cancelTextStyle}>Cancel</Text>
+            </View>
+          ) : !downloaded ? (
+            <View style={downloadPillStyle}>
+              <DownloadIcon size={14} color={strongInk} />
+            </View>
+          ) : selected ? (
+            <View style={badgeStyle}>
+              <CheckGlyph color={strongInk} size={12} />
+            </View>
+          ) : null}
         </View>
         {downloading ? (
-          <Text style={cancelTextStyle}>Cancel</Text>
-        ) : !downloaded ? (
-          <Text style={downloadTextStyle}>Download</Text>
-        ) : selected ? (
-          <Text style={badgeTextStyle}>SELECTED</Text>
+          <View style={styles.voiceWaveWrap}>
+            <ColorOsWaveProgressBar
+              progress={percent}
+              active
+              isDark={isDark}
+            />
+          </View>
         ) : null}
       </Pressable>
     );
@@ -429,7 +499,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
       if (nextEnabled) {
         if (systemStatus && !systemStatus.canStreamPipeStt) {
-          Alert.alert(
+          notifyAlert(
             'Android 13+ Required',
             'Hands-free Wake Word listening requires Android 13 or newer with on-device speech recognition.',
           );
@@ -442,9 +512,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             downloadedModels.find(e => e.model.id === selectedModelId) ||
             downloadedModels[0];
           if (!fallbackEntry) {
-            Alert.alert(
+            notifyAlert(
               'No Chat Model Downloaded',
-              'Download a conversational model from Home -> Models before enabling Assistant Mode.',
+              'Download a conversational model from Models before enabling Assistant Mode.',
             );
             return;
           }
@@ -471,7 +541,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           await refreshNativeStatus();
         } catch (err: any) {
           await persistAssistantConfig({ enabled: false });
-          Alert.alert(
+          notifyAlert(
             'Could Not Enable Assistant Mode',
             err?.message || 'Microphone or speech service is unavailable.',
           );
@@ -504,7 +574,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const handleToggleWakeHey = useCallback(
     async (val: boolean) => {
       if (!val && !cfg.wakeHelloAssistant) {
-        Alert.alert(
+        notifyAlert(
           'Wake Phrase Required',
           'Keep at least one wake phrase ("Hey Assistant" or "Hello Assistant") enabled.',
         );
@@ -518,7 +588,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const handleToggleWakeHello = useCallback(
     async (val: boolean) => {
       if (!val && !cfg.wakeHeyAssistant) {
-        Alert.alert(
+        notifyAlert(
           'Wake Phrase Required',
           'Keep at least one wake phrase ("Hey Assistant" or "Hello Assistant") enabled.',
         );
@@ -573,7 +643,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                     return syncAssistantToolCatalog(Boolean(cfg.defaultSupportsFunctionCalling));
                   })
                   .catch(() => {
-                    Alert.alert('Could Not Enable', 'Please try again.');
+                    notifyAlert('Could Not Enable', 'Please try again.');
                   });
               },
             },
@@ -692,7 +762,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           await handleSelectVoiceChoice(engine, voiceId);
         }
       } catch (err: any) {
-        Alert.alert('Download Failed', err?.message || 'Could not download neural voice model.');
+        notifyAlert('Download Failed', err?.message || 'Could not download neural voice model.');
       }
     },
     [dispatch, handleSelectVoiceChoice, liveTalk.phononExpectedBytes, liveTalk.ttsModels],
@@ -717,16 +787,16 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const handleRequestQuickTile = useCallback(async () => {
     const res = await liveAudioService.requestAddQuickSettingsTile();
     if (res === 'added') {
-      Alert.alert('Tile Added', 'The "AOTG Voice" tile was added to your Quick Settings panel.');
+      notifyAlert('Tile Added', 'The "AOTG Voice" tile was added to your Quick Settings panel.');
     } else if (res === 'already_added') {
-      Alert.alert('Already Added', '"AOTG Voice" is already in your Quick Settings tiles.');
+      notifyAlert('Already Added', '"AOTG Voice" is already in your Quick Settings tiles.');
     } else if (res === 'unsupported') {
-      Alert.alert(
+      notifyAlert(
         'Quick Settings Tile',
         'Swipe down twice from your notification shade and tap Edit to drag "AOTG Voice" into your tiles.',
       );
     } else {
-      Alert.alert(
+      notifyAlert(
         'Quick Tile Not Added',
         'You can still add "AOTG Voice" manually by tapping Edit in Android Quick Settings.',
       );
@@ -786,18 +856,29 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     ],
     [monochromeBorder, monochromeSubSurface],
   );
+  const modalSheenColors = isDark ? DARK_MODAL_SHEEN : LIGHT_MODAL_SHEEN;
+
   const pickerPanelStyle = useMemo(
     () => [
       styles.modalPanel,
       {
-        backgroundColor: isDark ? '#121316' : '#FFFFFF',
+        backgroundColor: isDark
+          ? 'rgba(18, 19, 23, 0.96)'
+          : 'rgba(246, 246, 248, 0.97)',
         borderColor: isDark
           ? 'rgba(255, 255, 255, 0.16)'
-          : 'rgba(0, 0, 0, 0.12)',
+          : 'rgba(9, 10, 13, 0.12)',
         maxWidth: isTablet ? 560 : 460,
       },
     ],
     [isDark, isTablet],
+  );
+  const modalCloseBtnStyle = useMemo(
+    () => [
+      styles.modalCloseBtn,
+      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
+    ],
+    [monochromeBorder, monochromeSubSurface],
   );
   const pickerRowStyle = useMemo(
     () => [
@@ -809,21 +890,61 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const pickerRowSelectedStyle = useMemo(
     () => [
       styles.pickerRowSelected,
-      { borderColor: monochromeStrongInk },
+      {
+        backgroundColor: isDark
+          ? 'rgba(255, 255, 255, 0.085)'
+          : 'rgba(255, 255, 255, 0.96)',
+        borderColor: monochromeStrongInk,
+      },
     ],
-    [monochromeStrongInk],
+    [isDark, monochromeStrongInk],
   );
   const pickerActiveBadgeStyle = useMemo(
     () => [styles.pickerActiveBadge, { color: monochromeStrongInk }],
     [monochromeStrongInk],
   );
-  const pickerDownloadBadgeStyle = useMemo(
-    () => [styles.pickerDownloadBadge, { color: isDark ? '#D4D4D8' : '#27272A' }],
-    [isDark],
+  const pickerBadgePillStyle = useMemo(
+    () => [
+      styles.pickerActionPill,
+      {
+        backgroundColor: isDark
+          ? 'rgba(255, 255, 255, 0.08)'
+          : 'rgba(0, 0, 0, 0.06)',
+        borderColor: monochromeBorder,
+      },
+    ],
+    [isDark, monochromeBorder],
+  );
+  const pickerDownloadPillStyle = useMemo(
+    () => [
+      styles.pickerActionIconCircle,
+      {
+        backgroundColor: monochromeSubSurface,
+        borderColor: monochromeBorder,
+      },
+    ],
+    [monochromeBorder, monochromeSubSurface],
+  );
+  const pickerCancelPillStyle = useMemo(
+    () => [
+      styles.pickerActionPill,
+      {
+        backgroundColor: monochromeSubSurface,
+        borderColor: monochromeBorder,
+      },
+    ],
+    [monochromeBorder, monochromeSubSurface],
   );
   const pickerCancelBadgeStyle = useMemo(
     () => [styles.pickerCancelBadge, { color: monochromeMutedText }],
     [monochromeMutedText],
+  );
+  const actionPillStyle = useMemo(
+    () => [
+      styles.actionPill,
+      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
+    ],
+    [monochromeBorder, monochromeSubSurface],
   );
   const shortcutBtnStyle = useMemo(
     () => [
@@ -922,8 +1043,8 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         key: 'auto',
         engine: 'auto',
         voiceId: cfg.voiceId || 'easton',
-        label: 'Auto Smart Bilingual',
-        subtitle: 'Picks best installed neural English/Hindi voice automatically',
+        label: 'Auto',
+        subtitle: 'Chooses the best installed voice automatically',
         downloaded: true,
         downloading: false,
         percent: 0,
@@ -932,8 +1053,8 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         key: 'android_tts',
         engine: 'android_tts',
         voiceId: 'default',
-        label: 'Android Device TTS',
-        subtitle: 'Built-in offline system voice (zero extra RAM)',
+        label: 'System Voice',
+        subtitle: 'Built-in offline device voice',
         downloaded: true,
         downloading: false,
         percent: 0,
@@ -1019,8 +1140,8 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   ]);
 
   const activeVoiceSummary = useMemo(() => {
-    if (cfg.ttsEngine === 'auto') return 'Auto Smart Bilingual';
-    if (cfg.ttsEngine === 'android_tts') return 'Android Device TTS';
+    if (cfg.ttsEngine === 'auto') return 'Auto';
+    if (cfg.ttsEngine === 'android_tts') return 'System Voice';
     if (cfg.ttsEngine === 'phonon_31m') return `Phonon-31M · ${cfg.voiceId}`;
     const spec = liveTalk.ttsModels.find(m => m.id === cfg.ttsEngine);
     const v = spec?.voices.find(item => item.id === cfg.voiceId);
@@ -1070,7 +1191,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             </View>
           </View>
           <Text style={subtitleStyle}>
-            Keep background wake-word listening active ("Hey Assistant" / "Hello Assistant") even when AOTG is closed
+            Listen hands-free for "Hey Assistant" or "Hello Assistant" even in the background
           </Text>
         </View>
         <Switch
@@ -1143,7 +1264,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <View style={dividerStyle} />
       <Text style={titleStyle}>Default Assistant Model</Text>
       <Text style={subtitleStyle}>
-        Model automatically loaded on background wake or Quick Tile trigger (Device STT primary)
+        Model loaded automatically for hands-free voice and Quick Settings triggers
       </Text>
       <Pressable onPress={handleOpenModelPicker} style={pickerBtnStyle}>
         <View style={styles.pickerRowMain}>
@@ -1152,11 +1273,13 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           </Text>
           <Text numberOfLines={1} style={selectorSubStyle}>
             {cfg.defaultModelPath
-              ? `Backend: ${cfg.defaultBackend}${cfg.defaultSupportsFunctionCalling ? ' · Supports Online Tools' : ''}`
-              : 'Tap to choose an offline LLM'}
+              ? `${cfg.defaultBackend}${cfg.defaultSupportsFunctionCalling ? ' · Online Tools' : ''}`
+              : 'Tap to choose an offline model'}
           </Text>
         </View>
-        <Text style={selectorChangeStyle}>Change</Text>
+        <View style={actionPillStyle}>
+          <ChevronRightGlyph color={monochromeStrongInk} size={14} />
+        </View>
       </Pressable>
 
       {/* Default Assistant Compute Backend */}
@@ -1175,9 +1298,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
       {/* Default Voice Engine & Speaker */}
       <View style={dividerStyle} />
-      <Text style={titleStyle}>Default Voice &amp; Neural TTS</Text>
+      <Text style={titleStyle}>Default Voice</Text>
       <Text style={subtitleStyle}>
-        Voice engine and persona used when replying aloud in Assistant Mode
+        Voice and persona used when replying aloud
       </Text>
       <Pressable onPress={handleOpenVoicePicker} style={pickerBtnStyle}>
         <View style={styles.pickerRowMain}>
@@ -1185,10 +1308,12 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             {activeVoiceSummary}
           </Text>
           <Text numberOfLines={1} style={selectorSubStyle}>
-            Tap to pick neural TTS model or Device TTS
+            Choose an on-device neural voice or system voice
           </Text>
         </View>
-        <Text style={selectorChangeStyle}>Change</Text>
+        <View style={actionPillStyle}>
+          <ChevronRightGlyph color={monochromeStrongInk} size={14} />
+        </View>
       </Pressable>
 
       {/* Language & Audio Route */}
@@ -1218,7 +1343,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         <View style={styles.toggleTextCol}>
           <Text style={titleStyle}>Keep Model Warm in RAM</Text>
           <Text style={subtitleStyle}>
-            When OFF (recommended), the LLM loads on wake and unloads after sleep timeout to save 2–4 GB RAM
+            When off, the model loads on wake and frees memory automatically after inactivity
           </Text>
         </View>
         <Switch
@@ -1249,8 +1374,8 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           <Text style={titleStyle}>Web Search &amp; Tools in Background</Text>
           <Text style={subtitleStyle}>
             {cfg.defaultSupportsFunctionCalling
-              ? 'Execute online web search silently when AOTG UI is closed'
-              : 'Select a tool-capable assistant model (e.g. Qwen3 or Gemma 4) to enable'}
+              ? 'Run web search automatically when responding hands-free'
+              : 'Choose a tool-capable model above to use web search hands-free'}
           </Text>
         </View>
         <Switch
@@ -1284,9 +1409,11 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
               : 'Tap to set AOTG as Android default assistant'}
           </Text>
         </View>
-        <Text style={selectorChangeStyle}>
-          {systemStatus?.isDefaultAssistant ? 'Active' : 'Configure'}
-        </Text>
+        <View style={actionPillStyle}>
+          <Text style={selectorChangeStyle}>
+            {systemStatus?.isDefaultAssistant ? 'Active' : 'Configure'}
+          </Text>
+        </View>
       </Pressable>
 
       <Pressable onPress={handleRequestQuickTile} style={shortcutBtnStyle}>
@@ -1298,7 +1425,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             One-tap toggle from the Android notification shade
           </Text>
         </View>
-        <Text style={selectorChangeStyle}>Add Tile</Text>
+        <View style={actionPillStyle}>
+          <Text style={selectorChangeStyle}>Add Tile</Text>
+        </View>
       </Pressable>
 
       <Pressable onPress={handleRequestBatteryOpt} style={shortcutBtnStyle}>
@@ -1308,13 +1437,15 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           </Text>
           <Text style={selectorSubStyle}>
             {systemStatus?.isIgnoringBatteryOptimizations
-              ? 'Unrestricted — Android will not throttle wake listening'
-              : 'Recommended so Android does not kill background wake service'}
+              ? 'Unrestricted — hands-free wake stays active reliably'
+              : 'Keep hands-free wake listening active reliably in the background'}
           </Text>
         </View>
-        <Text style={selectorChangeStyle}>
-          {systemStatus?.isIgnoringBatteryOptimizations ? 'Done' : 'Allow'}
-        </Text>
+        <View style={actionPillStyle}>
+          <Text style={selectorChangeStyle}>
+            {systemStatus?.isIgnoringBatteryOptimizations ? 'Done' : 'Allow'}
+          </Text>
+        </View>
       </Pressable>
 
       {/* Model Picker Modal */}
@@ -1325,18 +1456,25 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         onRequestClose={handleCloseModelPicker}>
         <View style={styles.modalBackdrop}>
           <Reanimated.View style={[pickerPanelStyle, modalDropAnimStyle]}>
+            <LinearGradient
+              colors={modalSheenColors}
+              start={MODAL_SHEEN_START}
+              end={MODAL_SHEEN_END}
+              pointerEvents="none"
+              style={styles.modalGlassSheen}
+            />
             <View style={styles.modalHeader}>
               <Text style={modalTitleStyle}>
                 Default Assistant Model
               </Text>
-              <Pressable onPress={handleCloseModelPicker} style={styles.modalCloseBtn}>
-                <CloseIcon size={16} color={monochromeMutedText} />
+              <Pressable onPress={handleCloseModelPicker} style={modalCloseBtnStyle}>
+                <CloseIcon size={14} color={monochromePrimaryText} />
               </Pressable>
             </View>
             <ScrollView style={styles.modalList}>
               {downloadedModels.length === 0 ? (
                 <Text style={emptyModalTextStyle}>
-                  No downloaded chat models found. Download a model from Home -&gt; Model Selector first.
+                  No downloaded chat models found. Download a model from Models first.
                 </Text>
               ) : (
                 downloadedModels.map(entry => (
@@ -1349,7 +1487,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                     selectedStyle={pickerRowSelectedStyle}
                     titleStyle={selectorTitleStyle}
                     subtitleStyle={selectorSubStyle}
+                    badgeStyle={pickerBadgePillStyle}
                     badgeTextStyle={pickerActiveBadgeStyle}
+                    strongInk={monochromeStrongInk}
                   />
                 ))
               )}
@@ -1367,12 +1507,19 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         onRequestClose={handleCloseVoicePicker}>
         <View style={styles.modalBackdrop}>
           <Reanimated.View style={[pickerPanelStyle, modalDropAnimStyle]}>
+            <LinearGradient
+              colors={modalSheenColors}
+              start={MODAL_SHEEN_START}
+              end={MODAL_SHEEN_END}
+              pointerEvents="none"
+              style={styles.modalGlassSheen}
+            />
             <View style={styles.modalHeader}>
               <Text style={modalTitleStyle}>
-                Assistant Voice &amp; Engine
+                Voices
               </Text>
-              <Pressable onPress={handleCloseVoicePicker} style={styles.modalCloseBtn}>
-                <CloseIcon size={16} color={monochromeMutedText} />
+              <Pressable onPress={handleCloseVoicePicker} style={modalCloseBtnStyle}>
+                <CloseIcon size={14} color={monochromePrimaryText} />
               </Pressable>
             </View>
             <ScrollView style={styles.modalList}>
@@ -1383,6 +1530,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                   voiceId={choice.voiceId}
                   label={choice.label}
                   subtitle={choice.subtitle}
+                  isDark={isDark}
                   downloaded={choice.downloaded}
                   downloading={choice.downloading}
                   percent={choice.percent}
@@ -1400,9 +1548,11 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                   selectedStyle={pickerRowSelectedStyle}
                   titleStyle={selectorTitleStyle}
                   subtitleStyle={selectorSubStyle}
-                  badgeTextStyle={pickerActiveBadgeStyle}
-                  downloadTextStyle={pickerDownloadBadgeStyle}
+                  badgeStyle={pickerBadgePillStyle}
+                  downloadPillStyle={pickerDownloadPillStyle}
+                  cancelPillStyle={pickerCancelPillStyle}
                   cancelTextStyle={pickerCancelBadgeStyle}
+                  strongInk={monochromeStrongInk}
                 />
               ))}
             </ScrollView>
@@ -1513,6 +1663,15 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
+  actionPill: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
   subTrackLabelRow: {
     marginTop: 12,
     marginBottom: 6,
@@ -1523,17 +1682,25 @@ const styles = StyleSheet.create({
   },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.68)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     justifyContent: 'center',
     alignItems: 'center',
     padding: 20,
   },
   modalPanel: {
     width: '100%',
-    maxHeight: '72%',
-    borderRadius: 20,
+    maxHeight: '76%',
+    borderRadius: 24,
     borderWidth: 1,
     padding: 16,
+    overflow: 'hidden',
+  },
+  modalGlassSheen: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 110,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1542,11 +1709,16 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   modalTitle: {
-    fontSize: 16,
+    fontSize: 17,
     fontWeight: '700',
   },
   modalCloseBtn: {
-    padding: 6,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   modalList: {
     flexGrow: 0,
@@ -1561,28 +1733,57 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    borderRadius: 12,
+    borderRadius: 16,
     borderWidth: 1,
     paddingHorizontal: 13,
     paddingVertical: 11,
     marginBottom: 8,
     gap: 10,
   },
+  voicePickerCard: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 8,
+  },
+  voicePickerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  voiceWaveWrap: {
+    width: '100%',
+    paddingTop: 2,
+  },
   pickerRowSelected: {
     borderWidth: 1.5,
   },
-  pickerActiveBadge: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.6,
+  pickerActionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    flexShrink: 0,
   },
-  pickerDownloadBadge: {
+  pickerActionIconCircle: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  pickerActiveBadge: {
     fontSize: 11,
     fontWeight: '700',
   },
   pickerCancelBadge: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 11.5,
+    fontWeight: '600',
   },
 });
 

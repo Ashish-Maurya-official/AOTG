@@ -10,6 +10,13 @@ import {
 
 let mockThemeMode: 'dark' | 'light' = 'dark';
 
+jest.mock('react-native-haptic-feedback', () => ({
+  __esModule: true,
+  default: {
+    trigger: jest.fn(),
+  },
+}));
+
 jest.mock('../../theme/ThemeProvider', () => ({
   useTheme: () => ({
     mode: mockThemeMode,
@@ -65,20 +72,28 @@ jest.mock('react-native-svg', () => {
 });
 
 jest.mock('react-native-reanimated', () => {
-  const { View } = require('react-native');
+  const { View: RNView } = require('react-native');
+  const mockTransition = { duration: () => ({}) };
   return {
     __esModule: true,
     default: {
-      View,
+      View: RNView,
     },
     Easing: {
       linear: jest.fn(),
       inOut: () => jest.fn(),
+      out: () => jest.fn(),
+      cubic: jest.fn(),
       ease: jest.fn(),
     },
+    FadeIn: mockTransition,
+    FadeInDown: mockTransition,
+    cancelAnimation: jest.fn(),
+    interpolate: (_val: number, _input: number[], output: number[]) => output[0] ?? 0,
     useSharedValue: (initial: number) => ({ value: initial }),
     useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
     withTiming: (val: number) => val,
+    withSpring: (val: number) => val,
     withRepeat: (val: number) => val,
     withSequence: (...vals: number[]) => vals[vals.length - 1],
   };
@@ -246,13 +261,17 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     expect(fullText).toContain('Live');
     expect(fullText).toContain('Qwen3-1.7B');
     expect(fullText).toContain('Listening');
+    expect(fullText).toContain('Easton');
     expect(fullText).toContain('Finish Turn');
+    expect(fullText).not.toContain('AEC ACTIVE');
+    expect(fullText).not.toContain('SILERO VAD');
+    expect(tree.root.findByProps({ testID: 'live-dock-capsule' })).toBeDefined();
     act(() => {
       tree.unmount();
     });
   });
 
-  it('streams live partial user words immediately with YOU · SPEAKING LIVE indicator', () => {
+  it('streams live partial user words, mini-wave, and thinking wave smoothly', () => {
     const props = createProps({
       sessionState: 'LISTENING',
       vadSpeechActive: true,
@@ -267,9 +286,10 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
 
     const transcriptStage = tree.root.findByProps({ testID: 'live-transcript-stage' });
     expect(transcriptStage).toBeDefined();
+    expect(tree.root.findByProps({ testID: 'live-mini-wave' })).toBeDefined();
     const userCard = tree.root.findByProps({ testID: 'live-user-streaming-card' });
     const cardText = collectText(userCard);
-    expect(cardText).toContain('YOU · SPEAKING LIVE');
+    expect(cardText).toContain('YOU · LIVE');
     expect(cardText).toContain('Plan a weekend trip to');
 
     // Now simulate finalization + assistant thinking
@@ -284,10 +304,11 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     });
     const finalizedCard = tree.root.findByProps({ testID: 'live-user-streaming-card' });
     const finalizedText = collectText(finalizedCard);
-    expect(finalizedText).not.toContain('SPEAKING LIVE');
+    expect(finalizedText).not.toContain('YOU · LIVE');
     expect(finalizedText).toContain('Plan a weekend trip to Lonavala.');
 
     const thinkingCard = tree.root.findByProps({ testID: 'live-assistant-thinking-card' });
+    expect(tree.root.findByProps({ testID: 'live-thinking-wave' })).toBeDefined();
     expect(collectText(thinkingCard)).toContain('AOTG · THINKING');
 
     // Now simulate assistant speaking reply
@@ -329,7 +350,7 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     });
 
     const heroStage = tree.root.findByProps({ testID: 'live-hero-stage' });
-    expect(collectText(heroStage)).toContain('Live captions are hidden');
+    expect(collectText(heroStage)).toContain('Captions hidden');
 
     act(() => {
       ccBtn.props.onPress();
@@ -374,7 +395,7 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     });
   });
 
-  it('opens Voice Studio and Audio Route sheets and preserves interactive selection', () => {
+  it('opens frosted Voices and Audio Output sheets and preserves interactive selection', () => {
     const props = createProps();
     let tree!: ReactTestRenderer.ReactTestRenderer;
     act(() => {
@@ -384,17 +405,22 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     act(() => {
       tree.root.findByProps({ testID: 'live-voice-studio-btn' }).props.onPress();
     });
-    expect(collectText(tree.root)).toContain('Voice & Neural Engine');
+    const voiceSheet = tree.root.findByProps({ testID: 'live-voice-sheet' });
+    const voiceSheetText = collectText(voiceSheet);
+    expect(voiceSheetText).toContain('Voices');
+    expect(voiceSheetText).toContain('On-Device Speech');
 
-    const hiLangBtn = tree.root.findByProps({ accessibilityLabel: 'Select Hindi' });
+    const langContainer = tree.root.findByProps({ testID: 'live-language-pills' });
+    const hiLangBtn = langContainer.findByProps({ accessibilityLabel: 'हिन्दी' });
     act(() => {
       hiLangBtn.props.onPress();
     });
     expect(props.onSelectLanguage).toHaveBeenCalledWith('hi');
 
-    const deviceTtsBtn = tree.root.findByProps({ accessibilityLabel: 'Select Android Device TTS' });
+    const engineContainer = tree.root.findByProps({ testID: 'live-engine-pills' });
+    const systemTtsBtn = engineContainer.findByProps({ accessibilityLabel: 'System' });
     act(() => {
-      deviceTtsBtn.props.onPress();
+      systemTtsBtn.props.onPress();
     });
     expect(props.onSelectTtsEngine).toHaveBeenCalledWith('android_tts');
 
@@ -402,10 +428,14 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
       tree.root.findByProps({ accessibilityLabel: 'Close Voice Studio' }).props.onPress();
       tree.root.findByProps({ testID: 'live-route-btn' }).props.onPress();
     });
-    expect(collectText(tree.root)).toContain('Audio Output Route');
+    const routeSheet = tree.root.findByProps({ testID: 'live-route-sheet' });
+    const routeText = collectText(routeSheet);
+    expect(routeText).toContain('Audio Output');
+    expect(routeText).not.toContain('LOW DRIFT');
+    expect(routeText).not.toContain('Hardware AEC');
 
-    const btRow = tree.root.findByProps({
-      accessibilityLabel: 'Bluetooth Audio, SCO / BLE wireless buds & headset audio',
+    const btRow = routeSheet.findByProps({
+      accessibilityLabel: 'Bluetooth Audio, Wireless earbuds & headset',
     });
     act(() => {
       btRow.props.onPress();
@@ -470,7 +500,7 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     const text = collectText(tree.root);
     expect(text).toContain('Explain photosynthesis');
     expect(text).toContain('Plants convert sunlight into chemical energy.');
-    expect(text).toContain('YOU · SPEAKING LIVE');
+    expect(text).toContain('YOU · LIVE');
     expect(text).toContain('What about night');
     act(() => {
       tree.unmount();

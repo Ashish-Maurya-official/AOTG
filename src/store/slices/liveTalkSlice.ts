@@ -118,7 +118,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'mms_tts_hin',
     label: 'Xenova MMS-TTS Hindi',
-    subtitle: 'Meta VITS INT8 · Fast pure-Devanagari Hindi (16 kHz)',
+    subtitle: 'Fast Hindi neural speech · 16 kHz',
     engineFamily: 'onnx_vits',
     languages: ['hi'],
     sampleRate: 16_000,
@@ -144,7 +144,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'indic_tiny_hi',
     label: 'Indic-Tiny-TTS Hindi',
-    subtitle: 'Matcha + Vocos 24 kHz studio Hindi (Female & Male)',
+    subtitle: 'Expressive studio Hindi voices · 24 kHz',
     engineFamily: 'onnx_matcha',
     languages: ['hi'],
     sampleRate: 24_000,
@@ -165,7 +165,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'piper_hi',
     label: 'Piper Hindi (VITS INT8)',
-    subtitle: 'Ultra-fast ~21 MB Hindi voices with eSpeak phonemizer',
+    subtitle: 'Fast lightweight Hindi voices · 22 kHz',
     engineFamily: 'sherpa_vits',
     languages: ['hi'],
     sampleRate: 22_050,
@@ -187,7 +187,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'kokoro_multi',
     label: 'Kokoro-82M Multi-Lang INT8',
-    subtitle: 'Bilingual English + Hindi 24 kHz studio neural voices',
+    subtitle: 'Bilingual English & Hindi voices · 24 kHz',
     engineFamily: 'sherpa_kokoro',
     languages: ['hi', 'en'],
     sampleRate: 24_000,
@@ -215,7 +215,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'piper_en',
     label: 'Piper English (VITS INT8)',
-    subtitle: 'Ultra-fast ~21 MB US English voices for low-RAM devices',
+    subtitle: 'Fast lightweight English voices · 22 kHz',
     engineFamily: 'sherpa_vits',
     languages: ['en'],
     sampleRate: 22_050,
@@ -236,7 +236,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'kitten_en',
     label: 'KittenTTS Nano v0.8 INT8',
-    subtitle: 'Tiny 31 MB 8-voice expressive English generator',
+    subtitle: 'Expressive 8-voice English · 24 kHz',
     engineFamily: 'sherpa_kitten',
     languages: ['en'],
     sampleRate: 24_000,
@@ -263,7 +263,7 @@ export const DEFAULT_SPEECH_MODELS: SpeechModelOption[] = [
   {
     id: 'pocket_tts',
     label: 'PocketTTS INT8 (Kyutai)',
-    subtitle: 'High-fidelity zero-shot voice-conditioned English (24 kHz)',
+    subtitle: 'High-fidelity English voice · 24 kHz',
     engineFamily: 'sherpa_pocket',
     languages: ['en'],
     sampleRate: 24_000,

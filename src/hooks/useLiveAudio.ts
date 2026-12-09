@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
+import { AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
@@ -51,6 +51,7 @@ import {
   updateRouteOrFocus,
 } from '../store/slices/liveTalkSlice';
 import LLMService from '../services/llmService';
+import { notifyAlert } from '../services/appNotificationService';
 import {
   removeCustomModelStorage,
   removeExternalModelPath,
@@ -268,7 +269,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
           }),
         );
         if (ev.focusState === 'focus_lost') {
-          dispatch(setLiveTalkError('Audio focus was taken by another app.'));
+          dispatch(setLiveTalkError('Audio paused by another app.'));
         } else if (ev.focusState === 'focus_gained') {
           dispatch(setLiveTalkError(null));
         }
@@ -591,9 +592,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       if (needModelInit) {
         if (status !== 'downloaded' && status !== 'loaded') {
           dispatch(closeLiveTalkModal());
-          Alert.alert(
+          notifyAlert(
             'Model Not Downloaded',
-            `Download "${model.name}" in the model selector before starting Live Voice Talk.`,
+            `Download "${model.name}" before starting Live Voice.`,
             [
               { text: 'Cancel', style: 'cancel' },
               { text: 'Select Model', onPress: onOpenModelSelector },
@@ -615,9 +616,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
             dispatch(deleteModel(model.id));
           }
           dispatch(closeLiveTalkModal());
-          Alert.alert(
+          notifyAlert(
             'Model File Not Found',
-            `"${model.name}" could not be found at ${modelPath}. It may have been moved or deleted from device storage.`,
+            `"${model.name}" could not be found at ${modelPath}.`,
             [
               { text: 'Cancel', style: 'cancel' },
               { text: 'Select Model', onPress: onOpenModelSelector },
@@ -773,17 +774,17 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     if (isGenerating) return;
 
     if (!liveAudioService.isSupported()) {
-      Alert.alert(
-        'Android Only (Phase 1)',
-        'Live Voice Talk is currently available on Android devices.'
+      notifyAlert(
+        'Unavailable',
+        'Live Voice is supported on Android devices.'
       );
       return;
     }
 
     if (agentExecutionStatus === 'running') {
-      Alert.alert(
-        'Automation Agent Running',
-        'Please wait for or stop the active Accessibility Agent task before starting Live Voice Talk.'
+      notifyAlert(
+        'Assistant Busy',
+        'Please finish or stop the active task before starting Live Voice.'
       );
       return;
     }
@@ -795,9 +796,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       selectedModel.isDraftModel ||
       selectedModel.isExperimental
     ) {
-      Alert.alert(
-        'Unsupported Model for Live Talk',
-        `"${selectedModel.name}" cannot be used for conversational voice chat. Please choose a conversational chat model.`,
+      notifyAlert(
+        'Unsupported Model',
+        `"${selectedModel.name}" cannot be used for voice conversation. Please choose a chat model.`,
         [
           { text: 'Cancel', style: 'cancel' },
           { text: 'Select Model', onPress: onOpenModelSelector },

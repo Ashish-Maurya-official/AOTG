@@ -28,6 +28,10 @@ const SHIMMER_PAUSE_MS = 200;
 const VISIT_STEP_INTERVAL_MS = 110;
 const SHIMMER_START = { x: 0, y: 0.5 };
 const SHIMMER_END = { x: 1, y: 0.5 };
+const LIVE_GLASS_START = { x: 0.5, y: 0 };
+const LIVE_GLASS_END = { x: 0.5, y: 1 };
+const DARK_LIVE_GLASS_SHEEN = ['rgba(255, 255, 255, 0.09)', 'rgba(255, 255, 255, 0)'];
+const LIGHT_LIVE_GLASS_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0)'];
 
 function withRgbaAlpha(color: string, alpha: number): string {
   const hex = color.trim();
@@ -424,25 +428,35 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
   );
   const previewGroups = useMemo(() => domainGroups.slice(0, 6), [domainGroups]);
 
+  const liveGlassSheenColors =
+    themeMode === 'dark' ? DARK_LIVE_GLASS_SHEEN : LIGHT_LIVE_GLASS_SHEEN;
+  const liveSurfaceColor = themeMode === 'dark' ? '#14151A' : '#FFFFFF';
+
   const containerStyle = useMemo(
     () => [
       styles.container,
       styles.liveContainer,
       isTablet ? styles.tabletLiveContainer : null,
-      { backgroundColor: colors.card, borderColor: colors.border },
+      {
+        backgroundColor:
+          themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.88)',
+        borderColor:
+          themeMode === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(9, 10, 13, 0.10)',
+      },
     ],
-    [colors.border, colors.card]
+    [themeMode]
   );
 
   const liveSourcesPillStyle = useMemo(
     () => [
       styles.liveSourcesRow,
       {
-        backgroundColor: themeMode === 'dark' ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
-        borderColor: colors.border,
+        backgroundColor: themeMode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(9,10,13,0.04)',
+        borderColor:
+          themeMode === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(9, 10, 13, 0.10)',
       },
     ],
-    [colors.border, themeMode]
+    [themeMode]
   );
   const liveCountTextStyle = useMemo(
     () => [styles.liveCountText, { color: colors.secondaryText }],
@@ -533,6 +547,13 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
 
   return (
     <View style={containerStyle} accessibilityLiveRegion="polite">
+      <LinearGradient
+        pointerEvents="none"
+        colors={liveGlassSheenColors}
+        start={LIVE_GLASS_START}
+        end={LIVE_GLASS_END}
+        style={StyleSheet.absoluteFill}
+      />
       <View style={styles.liveStepRow}>
         {isRunning && effectiveVisitingSite ? (
           renderVisitingRow(effectiveVisitingSite, true)
@@ -550,7 +571,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
               <ShimmerStepText
                 text={singleStepLabel}
                 textStyle={styles.liveStepText}
-                surfaceColor={colors.card}
+                surfaceColor={liveSurfaceColor}
                 isDark={themeMode === 'dark'}
               />
             ) : (
@@ -576,7 +597,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
                   url={group.items[0]?.source.url || `https://${group.host}`}
                   iconUrl={group.iconUrl}
                   size={18}
-                  borderColor={colors.card}
+                  borderColor={liveSurfaceColor}
                   containerStyle={idx > 0 ? styles.faviconOverlap : undefined}
                 />
               ))}
@@ -654,6 +675,10 @@ const styles = StyleSheet.create({
   liveContainer: {
     marginHorizontal: 16,
     marginBottom: 8,
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    overflow: 'hidden',
   },
   tabletLiveContainer: {
     alignSelf: 'center',
@@ -676,8 +701,8 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 12,
+    borderWidth: 1,
   },
   faviconStrip: {
     flexDirection: 'row',

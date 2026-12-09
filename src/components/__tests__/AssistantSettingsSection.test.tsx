@@ -15,6 +15,25 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+jest.mock('react-native-haptic-feedback', () => ({
+  __esModule: true,
+  default: {
+    trigger: jest.fn(),
+  },
+}));
+
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 24, bottom: 16, left: 0, right: 0 }),
+}));
+
+jest.mock('react-native-linear-gradient', () => {
+  const mockReact = require('react');
+  const { View } = require('react-native');
+  return function MockLinearGradient(props: Record<string, unknown>) {
+    return mockReact.createElement(View, props);
+  };
+});
+
 let mockThemeMode: 'dark' | 'light' = 'dark';
 jest.mock('../../theme/ThemeProvider', () => ({
   useTheme: () => ({
@@ -39,10 +58,20 @@ jest.mock('react-native-reanimated', () => {
     default: {
       View,
     },
+    Easing: {
+      linear: jest.fn(),
+      inOut: () => jest.fn(),
+      out: () => jest.fn(),
+      cubic: jest.fn(),
+      ease: jest.fn(),
+    },
+    cancelAnimation: jest.fn(),
     interpolate: (val: number, _input: number[], output: number[]) =>
       val <= 0 ? output[0] : output[1],
     useSharedValue: (initial: number) => ({ value: initial }),
     useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    withTiming: (val: number) => val,
+    withRepeat: (val: number) => val,
     withSpring: (val: number) => val,
   };
 });
@@ -166,10 +195,15 @@ describe('AssistantSettingsSection Monochrome Controls', () => {
     // Open and close Default Assistant Model modal dropdown
     act(() => {
       const selectModelRow = tree.root
-        .findAll(n => typeof n.props?.onPress === 'function' && collectText(n).includes('Tap to choose an offline LLM'))[0];
+        .findAll(n => typeof n.props?.onPress === 'function' && collectText(n).includes('Tap to choose an offline model'))[0];
       selectModelRow.props.onPress();
     });
     expect(collectText(tree.root)).toContain('No downloaded chat models found');
+
+    const modelModal = tree.root.findAllByType(require('react-native').Modal)[0];
+    act(() => {
+      modelModal.props.onRequestClose();
+    });
 
     // Light mode renders cleanly too
     mockThemeMode = 'light';

@@ -2867,12 +2867,13 @@ const HomePage = ({
         () => <MicIcon color={isDark ? '#FFFFFF' : '#09090B'} size={34} />,
         [isDark]
     );
+    const liveBannerIconColor = isDark ? '#FFFFFF' : '#09090B';
     const liveBannerLabel =
         liveTalk.assistantModeStatus === 'LOADING_MODEL'
-            ? 'Preparing Assistant...'
+            ? 'Preparing voice'
             : liveTalk.isMuted
-                ? 'Live Voice Muted · Tap to open'
-                : 'Live Voice Active · Tap to open';
+                ? 'Muted'
+                : 'Live Voice';
     const plusMenuItemIdleStyle = useMemo(
         () => [styles.plusMenuItem, { backgroundColor: isDark ? colors.background : '#FFF', transform: [{ scale: 1 }] }],
         [colors.background, isDark]
@@ -2999,6 +3000,11 @@ const HomePage = ({
                                 accessibilityRole="button"
                                 accessibilityLabel="Restore minimized Live Voice session">
                                 <Animated.View style={liveBannerDotStyle} />
+                                <LiveIcon
+                                    size={14}
+                                    color={liveBannerIconColor}
+                                    isAnimated={!liveTalk.isMuted}
+                                />
                                 <Text numberOfLines={1} ellipsizeMode="tail" style={liveBannerTextStyle}>
                                     {liveBannerLabel}
                                 </Text>
@@ -3420,8 +3426,8 @@ const HomePage = ({
                 {/* Microphone Permission Prompt */}
                 <PermissionModal
                     visible={micPermissionModal.visible}
-                    title="Microphone Permission Required"
-                    description="AOTG processes speech directly on your NPU/CPU hardware. Raw audio never leaves your device."
+                    title="Microphone Access"
+                    description="Allow microphone access to talk directly with AOTG. All speech is processed privately on your device."
                     isPermanentlyDenied={micPermissionModal.isPermanentlyDenied}
                     icon={micPermissionIcon}
                     onGrant={micPermissionModal.onGrant}
