@@ -43,6 +43,7 @@ import android.widget.ImageView
 import android.widget.RelativeLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
@@ -1494,7 +1495,9 @@ class CameraPickerFabricView(
             return
         }
 
-        val photoFile = File(themedContext.cacheDir, "photo_${System.currentTimeMillis()}.jpg")
+        val mediaTempDir = AppCacheManager.getMediaTempDir(themedContext).apply { mkdirs() }
+        val photoFile = File(mediaTempDir, "photo_${System.currentTimeMillis()}.jpg")
+        AppCacheManager.acquirePathLease(photoFile.absolutePath)
         val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
 
         capture.takePicture(
@@ -1502,17 +1505,26 @@ class CameraPickerFabricView(
             ContextCompat.getMainExecutor(themedContext),
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
-                    if (isDisposed || isClosing) return
-                    emitMediaCaptured(
-                        path = Uri.fromFile(photoFile).toString(),
-                        name = photoFile.name,
-                        type = "image/jpeg",
-                        mediaType = "image",
-                        duration = 0.0
-                    )
+                    try {
+                        if (isDisposed || isClosing) {
+                            photoFile.delete()
+                            return
+                        }
+                        emitMediaCaptured(
+                            path = Uri.fromFile(photoFile).toString(),
+                            name = photoFile.name,
+                            type = "image/jpeg",
+                            mediaType = "image",
+                            duration = 0.0
+                        )
+                    } finally {
+                        AppCacheManager.releasePathLease(photoFile.absolutePath)
+                    }
                 }
 
                 override fun onError(exception: ImageCaptureException) {
+                    AppCacheManager.releasePathLease(photoFile.absolutePath)
+                    photoFile.delete()
                     Log.e(TAG, "Photo capture failed", exception)
                     Toast.makeText(
                         themedContext,
@@ -1541,7 +1553,9 @@ class CameraPickerFabricView(
             applyTorchState(true)
         }
 
-        val videoFile = File(themedContext.cacheDir, "video_${System.currentTimeMillis()}.mp4")
+        val mediaTempDir = AppCacheManager.getMediaTempDir(themedContext).apply { mkdirs() }
+        val videoFile = File(mediaTempDir, "video_${System.currentTimeMillis()}.mp4")
+        AppCacheManager.acquirePathLease(videoFile.absolutePath)
         val fileOutputOptions = FileOutputOptions.Builder(videoFile).build()
         val recordingMode = currentMode
 
@@ -1562,35 +1576,40 @@ class CameraPickerFabricView(
                         Log.d(TAG, "Recording started")
                     }
                     is VideoRecordEvent.Finalize -> {
-                        val wasClosing = isClosing || isDisposed || discardPendingRecording
-                        discardPendingRecording = false
-                        isRecording = false
-                        updateRecordingUI(false)
+                        try {
+                            val wasClosing = isClosing || isDisposed || discardPendingRecording
+                            discardPendingRecording = false
+                            isRecording = false
+                            updateRecordingUI(false)
 
-                        if (wasClosing) {
-                            videoFile.delete()
-                        } else if (!recordEvent.hasError()) {
-                            val durationMs = extractVideoDurationMs(videoFile)
-                            emitMediaCaptured(
-                                path = Uri.fromFile(videoFile).toString(),
-                                name = videoFile.name,
-                                type = "video/mp4",
-                                mediaType =
-                                    if (recordingMode == CameraPickerHelpers.MODE_VIDEO_NOTE) "videoNote"
-                                    else "video",
-                                duration = durationMs
-                            )
-                        } else {
-                            Log.e(TAG, "Video capture failed: ${recordEvent.error}")
-                            Toast.makeText(
-                                themedContext,
-                                "Video recording failed",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                            emitCameraError(
-                                "VIDEO_CAPTURE_FAILED",
-                                "Video recording failed (${recordEvent.error})"
-                            )
+                            if (wasClosing) {
+                                videoFile.delete()
+                            } else if (!recordEvent.hasError()) {
+                                val durationMs = extractVideoDurationMs(videoFile)
+                                emitMediaCaptured(
+                                    path = Uri.fromFile(videoFile).toString(),
+                                    name = videoFile.name,
+                                    type = "video/mp4",
+                                    mediaType =
+                                        if (recordingMode == CameraPickerHelpers.MODE_VIDEO_NOTE) "videoNote"
+                                        else "video",
+                                    duration = durationMs
+                                )
+                            } else {
+                                Log.e(TAG, "Video capture failed: ${recordEvent.error}")
+                                videoFile.delete()
+                                Toast.makeText(
+                                    themedContext,
+                                    "Video recording failed",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                emitCameraError(
+                                    "VIDEO_CAPTURE_FAILED",
+                                    "Video recording failed (${recordEvent.error})"
+                                )
+                            }
+                        } finally {
+                            AppCacheManager.releasePathLease(videoFile.absolutePath)
                         }
                     }
                 }
@@ -1919,10 +1938,12 @@ class CameraPickerFabricView(
             Log.w(TAG, "Direct path query failed for gallery item", e)
         }
 
-        // Scoped storage fallback: copy stream into readable temp cache file
+        // Scoped storage fallback: copy stream into isolated media_tmp/ cache dir
+        val mediaTempDir = AppCacheManager.getMediaTempDir(themedContext).apply { mkdirs() }
+        val ext = if (item.isVideo) "mp4" else "jpg"
+        val destFile = File(mediaTempDir, "gallery_${item.id}.$ext")
+        AppCacheManager.acquirePathLease(destFile.absolutePath)
         return try {
-            val ext = if (item.isVideo) "mp4" else "jpg"
-            val destFile = File(themedContext.cacheDir, "gallery_${item.id}.$ext")
             resolver.openInputStream(item.uri)?.use { input ->
                 FileOutputStream(destFile).use { output ->
                     input.copyTo(output)
@@ -1931,24 +1952,15 @@ class CameraPickerFabricView(
             if (destFile.exists() && destFile.length() > 0) Uri.fromFile(destFile).toString() else null
         } catch (e: Exception) {
             Log.w(TAG, "Failed copying gallery stream to cache", e)
+            destFile.delete()
             null
+        } finally {
+            AppCacheManager.releasePathLease(destFile.absolutePath)
         }
     }
 
     private fun cleanupTempFiles() {
-        viewScope.launch(Dispatchers.IO) {
-            try {
-                val files = themedContext.cacheDir.listFiles() ?: return@launch
-                val now = System.currentTimeMillis()
-                files.forEach { file ->
-                    if (CameraPickerHelpers.isExpiredTempMedia(file.name, file.lastModified(), now)) {
-                        file.delete()
-                    }
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to cleanup temp files", e)
-            }
-        }
+        AppCacheManager.scheduleDeferredCleanup(themedContext)
     }
 
     private fun performHapticFeedback() {

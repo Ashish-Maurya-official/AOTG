@@ -5,6 +5,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.ashish.technologies.aotg.NativeDocumentProcessorSpec
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -65,6 +66,7 @@ class DocumentProcessorModule(
             return
         }
 
+        AppCacheManager.acquirePathLease(file.absolutePath)
         coroutineScope.launch {
             try {
                 val mimeType = detectMimeType(file)
@@ -96,6 +98,8 @@ class DocumentProcessorModule(
             } catch (e: Exception) {
                 Log.e(TAG, "Document processing error", e)
                 promise.resolve(createErrorResult("DOCUMENT_PROCESSING_FAILED", e.message ?: "Unknown error"))
+            } finally {
+                AppCacheManager.releasePathLease(file.absolutePath)
             }
         }
     }

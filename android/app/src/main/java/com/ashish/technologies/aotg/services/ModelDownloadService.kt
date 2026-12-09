@@ -711,6 +711,8 @@ class ModelDownloadService : Service() {
         @Volatile
         private var isServiceInstanceAlive = false
 
+        internal fun isDownloadRunning(): Boolean = isServiceInstanceAlive
+
         @Volatile
         private var listener: DownloadEventListener? = null
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Debug
 import android.util.Log
 import com.ashish.technologies.aotg.services.AgentForegroundService
+import com.ashish.technologies.aotg.services.ModelDownloadService
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsRuntime
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAssistantConfigStore
@@ -137,6 +138,7 @@ internal object LLMEngineRuntime {
 
     @Volatile private var isLoaded: Boolean = false
     @Volatile private var currentModelPath: String? = null
+    @Volatile private var activeModelCacheKey: String? = null
     private var currentBackend: String = "AUTO"
     private var currentBackendChain: List<String> = listOf("GPU", "CPU")
     @Volatile private var activeBackend: String = "CPU"
@@ -151,7 +153,19 @@ internal object LLMEngineRuntime {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        AppCacheManager.configureWorkloadHooks(
+            isBusy = { isBusyForMaintenance() },
+            activeSpeechDownloads = { LiveTalkCoordinator.getActiveSpeechDownloadIds() },
+            isPhononDownloading = { LiveTalkCoordinator.isPhononDownloading() }
+        )
     }
+
+    internal fun isBusyForMaintenance(): Boolean =
+        isInitializing.get() ||
+            isGenerationActive() ||
+            LiveTalkCoordinator.isActiveConversationOrLoading() ||
+            AgentForegroundService.isRunning ||
+            ModelDownloadService.isDownloadRunning()
 
     fun attachEventSink(sink: EventSink) {
         eventSink = sink
@@ -243,6 +257,11 @@ internal object LLMEngineRuntime {
         val before = Debug.getNativeHeapAllocatedSize()
         closeConversationSafely()
         closeEngineSafely()
+        val prevCacheKey = activeModelCacheKey
+        activeModelCacheKey = null
+        if (prevCacheKey != null) {
+            AppCacheManager.releaseModelCacheLease(prevCacheKey)
+        }
         isLoaded = false
         currentModelPath = null
         activeBackend = "CPU"
@@ -255,6 +274,7 @@ internal object LLMEngineRuntime {
         isLiveSpecActive = false
         engineLoadedByAssistant = false
         currentSession = null
+        appContext?.let { AppCacheManager.scheduleDeferredCleanup(it) }
         val after = Debug.getNativeHeapAllocatedSize()
         Log.i(TAG, "Engine released. Native heap: ${before / 1048576} MB -> ${after / 1048576} MB")
     }
@@ -514,7 +534,15 @@ internal object LLMEngineRuntime {
         effectiveMaxTokens: Int,
         convSpec: LiveConversationSpec?
     ): EngineInitOutcome {
-        val cacheDirPath = requireAppContext().cacheDir.absolutePath
+        val ctx = requireAppContext()
+        val nextCacheKey = AppCacheManager.computeModelCacheKey(file.absolutePath)
+        val prevCacheKey = activeModelCacheKey
+        if (prevCacheKey != null && prevCacheKey != nextCacheKey) {
+            AppCacheManager.releaseModelCacheLease(prevCacheKey)
+        }
+        AppCacheManager.acquireModelCacheLease(nextCacheKey)
+        activeModelCacheKey = nextCacheKey
+        val cacheDirPath = AppCacheManager.getOrCreateModelCacheDir(ctx, file.absolutePath).absolutePath
         var fellBackWithoutAudio = false
         var outcome: EngineInitOutcome? = null
         var lastError: Throwable? = null
@@ -547,6 +575,9 @@ internal object LLMEngineRuntime {
         }
 
         if (outcome == null) {
+            activeModelCacheKey = null
+            AppCacheManager.releaseModelCacheLease(nextCacheKey)
+            AppCacheManager.scheduleDeferredCleanup(ctx)
             val errorDetail = lastError?.message ?: lastError?.javaClass?.simpleName ?: "Unknown error"
             throw Exception("Failed to initialize on backends (${backendChain.joinToString(", ")}): $errorDetail")
         }
@@ -756,6 +787,7 @@ internal object LLMEngineRuntime {
             }
             agentOwnerId = null
             conversationNeedsReset = true
+            appContext?.let { AppCacheManager.deleteAgentScreenshotIfIdle(it) }
             true
         }
     }
@@ -789,26 +821,42 @@ internal object LLMEngineRuntime {
         ownerId: String,
         needsVisionRestore: Boolean = false,
         needsAudioRestore: Boolean = false,
+        leasedMediaPath: String? = null,
         buildContents: () -> Contents,
         promise: Promise
     ) {
         val ctx = requireAppContext()
+        if (!leasedMediaPath.isNullOrBlank()) {
+            AppCacheManager.acquirePathLease(leasedMediaPath)
+        }
         try {
             requireModelOwner(ownerId)
             check(ownerId.isEmpty() || AgentForegroundService.canAct(ctx, ownerId)) { "Agent task is paused or stopped" }
         } catch (error: Exception) {
+            if (!leasedMediaPath.isNullOrBlank()) {
+                AppCacheManager.releasePathLease(leasedMediaPath)
+            }
             promise.reject("ERR_MODEL_OWNER", error.message, error)
             return
         }
         if (conversation == null || engine == null || !isLoaded) {
+            if (!leasedMediaPath.isNullOrBlank()) {
+                AppCacheManager.releasePathLease(leasedMediaPath)
+            }
             promise.reject("ERR_NOT_LOADED", "No LiteRT-LM model is currently loaded in memory. Please download and load a model first.")
             return
         }
         if (isInitializing.get()) {
+            if (!leasedMediaPath.isNullOrBlank()) {
+                AppCacheManager.releasePathLease(leasedMediaPath)
+            }
             promise.reject("ERR_BUSY", "A model is currently being loaded. Please wait.")
             return
         }
         if (isGenerationBusy()) {
+            if (!leasedMediaPath.isNullOrBlank()) {
+                AppCacheManager.releasePathLease(leasedMediaPath)
+            }
             promise.reject("ERR_ALREADY_GENERATING", "Model is already generating a response.")
             return
         }
@@ -907,6 +955,9 @@ internal object LLMEngineRuntime {
             } finally {
                 AgentToolBridge.cancel(session.requestId)
                 session.pendingStart.set(false)
+                if (!leasedMediaPath.isNullOrBlank()) {
+                    AppCacheManager.releasePathLease(leasedMediaPath)
+                }
             }
         }
         session.job = job
@@ -927,6 +978,7 @@ internal object LLMEngineRuntime {
             requestId = requestId,
             ownerId = ownerId,
             needsVisionRestore = true,
+            leasedMediaPath = imagePath,
             buildContents = {
                 val imageFile = File(imagePath)
                 if (imageFile.exists() && imageFile.length() > 0) {
@@ -949,6 +1001,7 @@ internal object LLMEngineRuntime {
             requestId = requestId,
             ownerId = ownerId,
             needsAudioRestore = true,
+            leasedMediaPath = audioPath,
             buildContents = {
                 val audioFile = File(audioPath)
                 if (audioFile.exists() && audioFile.length() > 0) {

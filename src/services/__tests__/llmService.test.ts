@@ -21,6 +21,12 @@ jest.mock('../../native/turbo_modules/LLM/NativeLLM', () => ({
   stopGeneration: jest.fn(), resetConversation: jest.fn(),
   claimAgentSession: jest.fn(), releaseAgentSession: jest.fn(),
   exportModelFile: jest.fn(),
+  resolveReadableUriPath: jest.fn(),
+  copyMediaToTempCache: jest.fn(),
+  promoteTempMediaToChat: jest.fn(),
+  deleteTempCacheFile: jest.fn(),
+  getCacheSizeBytes: jest.fn(),
+  clearAppCache: jest.fn(),
 }));
 jest.mock('../../agentCore/toolRuntime', () => ({
   prepareModelTools: jest.fn(async () => {}),
@@ -129,4 +135,20 @@ it('exports a model file natively, filters export progress by fileName, and clea
   native.exportModelFile.mockRejectedValueOnce(new Error('Permission denied'));
   await expect(LLMService.exportModelFile('/models/gemma.litertlm', 'gemma.litertlm', onProgress)).rejects.toThrow('Permission denied');
   expect(DeviceEventEmitter.listenerCount('onExportProgress')).toBe(0);
+});
+
+it('delegates cache and media lifecycle helpers cleanly to NativeLLM', async () => {
+  native.resolveReadableUriPath.mockResolvedValueOnce('file:///storage/emulated/0/Download/doc.pdf');
+  native.copyMediaToTempCache.mockResolvedValueOnce('file:///cache/media_tmp/123_pic.jpg');
+  native.promoteTempMediaToChat.mockResolvedValueOnce('file:///files/chat_media/123_pic.jpg');
+  native.deleteTempCacheFile.mockResolvedValueOnce(true);
+  native.getCacheSizeBytes.mockResolvedValueOnce(4096);
+  native.clearAppCache.mockResolvedValueOnce(1024);
+
+  await expect(LLMService.resolveReadableUriPath('content://doc/1')).resolves.toBe('file:///storage/emulated/0/Download/doc.pdf');
+  await expect(LLMService.copyMediaToTempCache('content://pic/1', 'pic.jpg')).resolves.toBe('file:///cache/media_tmp/123_pic.jpg');
+  await expect(LLMService.promoteTempMediaToChat('file:///cache/media_tmp/123_pic.jpg')).resolves.toBe('file:///files/chat_media/123_pic.jpg');
+  await expect(LLMService.deleteTempCacheFile('file:///cache/media_tmp/123_pic.jpg')).resolves.toBe(true);
+  await expect(LLMService.getCacheSizeBytes()).resolves.toBe(4096);
+  await expect(LLMService.clearAppCache()).resolves.toBe(1024);
 });

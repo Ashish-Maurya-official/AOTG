@@ -119,10 +119,14 @@ jest.mock('../../../services/accessibilityService', () => ({
 }));
 
 const mockGetModelsDirectory = jest.fn(async () => '/data/user/0/ai.aotg.mobile/files/models');
+const mockGetCacheSizeBytes = jest.fn(async () => 536870912); // 512.0 MB
+const mockClearAppCache = jest.fn(async () => 0);
 jest.mock('../../../services/llmService', () => ({
   __esModule: true,
   default: {
     getModelsDirectory: () => mockGetModelsDirectory(),
+    getCacheSizeBytes: () => mockGetCacheSizeBytes(),
+    clearAppCache: () => mockClearAppCache(),
   },
 }));
 
@@ -478,6 +482,47 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
       confirmClearBtn?.onPress?.();
     });
     expect(store.getState().personalization.memories).toEqual([]);
+
+    alertSpy.mockRestore();
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('displays formatted App Cache footprint and clears ephemeral cache on confirmation', async () => {
+    const store = createTestStore();
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} initialCategory="storage" />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(collectText(tree.root)).toContain('512.0 MB');
+
+    await act(async () => {
+      tree.root.findByProps({ accessibilityLabel: 'Clear App Cache' }).props.onPress();
+    });
+
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Clear App Cache',
+      expect.stringContaining('Downloaded models and saved chat attachments will not be removed'),
+      expect.any(Array),
+    );
+    const confirmBtn = alertSpy.mock.calls[0]?.[2]?.find((b) => b.text === 'Clear Cache');
+    await act(async () => {
+      await confirmBtn?.onPress?.();
+      await Promise.resolve();
+    });
+
+    expect(mockClearAppCache).toHaveBeenCalledTimes(1);
+    expect(collectText(tree.root)).toContain('0.0 MB');
 
     alertSpy.mockRestore();
     act(() => {

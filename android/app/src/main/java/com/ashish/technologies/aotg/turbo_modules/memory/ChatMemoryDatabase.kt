@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,9 +15,11 @@ import org.json.JSONObject
 internal class ChatMemoryDatabase private constructor(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
+    private val appContext: Context = context.applicationContext
+
     companion object {
         private const val DB_NAME = "aotg_chat_memory.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
         private const val MAX_SESSIONS = 200
         private const val KEY_ACTIVE_SESSION_ID = "active_session_id"
         private const val KEY_LEGACY_MIGRATED = "legacy_v1_migrated"
@@ -79,6 +82,9 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
             "CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages(session_id, seq)",
         )
         db.execSQL(
+            "CREATE INDEX IF NOT EXISTS idx_chat_messages_attachments ON chat_messages(attachment_json) WHERE attachment_json IS NOT NULL",
+        )
+        db.execSQL(
             "CREATE VIRTUAL TABLE IF NOT EXISTS chat_messages_fts USING fts4(session_id, title, body, notindexed=session_id, tokenize=unicode61)",
         )
         db.execSQL(
@@ -118,7 +124,13 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS idx_chat_messages_attachments ON chat_messages(attachment_json) WHERE attachment_json IS NOT NULL",
+            )
+        }
+    }
 
     fun migrateLegacyJson(
         sessionsJson: String,
@@ -222,15 +234,17 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
     fun upsertSessionJson(sessionJson: String): Boolean {
         val obj = JSONObject(sessionJson)
         val db = writableDatabase
+        var prunedAttachments: Set<String> = emptySet()
         db.beginTransaction()
         try {
             upsertSessionInternal(db, obj)
-            pruneSessionsInternal(db)
+            prunedAttachments = pruneSessionsInternal(db)
             db.setTransactionSuccessful()
-            return true
         } finally {
             db.endTransaction()
         }
+        cleanupUnreferencedAttachments(db, prunedAttachments)
+        return true
     }
 
     fun updateSessionFieldsJson(sessionId: String, patchJson: String): String {
@@ -304,18 +318,24 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
     fun deleteSession(sessionId: String): Boolean {
         if (sessionId.isBlank()) return false
         val db = writableDatabase
+        var candidateUris: Set<String> = emptySet()
+        var removed = 0
         db.beginTransaction()
         try {
+            candidateUris = collectSessionAttachmentUris(db, listOf(sessionId))
             db.delete("chat_messages_fts", "session_id = ?", arrayOf(sessionId))
-            val removed = db.delete("chat_sessions", "id = ?", arrayOf(sessionId))
+            removed = db.delete("chat_sessions", "id = ?", arrayOf(sessionId))
             if (queryMeta(db, KEY_ACTIVE_SESSION_ID) == sessionId) {
                 db.delete("app_meta", "key = ?", arrayOf(KEY_ACTIVE_SESSION_ID))
             }
             db.setTransactionSuccessful()
-            return removed > 0
         } finally {
             db.endTransaction()
         }
+        if (removed > 0) {
+            cleanupUnreferencedAttachments(db, candidateUris)
+        }
+        return removed > 0
     }
 
     fun clearAllSessions(): Boolean {
@@ -327,10 +347,16 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
             db.delete("chat_sessions", null, null)
             db.delete("app_meta", "key = ?", arrayOf(KEY_ACTIVE_SESSION_ID))
             db.setTransactionSuccessful()
-            return true
         } finally {
             db.endTransaction()
         }
+        val chatMediaDir = AppCacheManager.getChatMediaDir(appContext)
+        chatMediaDir.listFiles()?.forEach { file ->
+            if (!AppCacheManager.isPathProtected(file)) {
+                file.delete()
+            }
+        }
+        return true
     }
 
     fun searchSessionsJson(query: String, includeArchived: Boolean): String {
@@ -660,9 +686,9 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
         )
     }
 
-    private fun pruneSessionsInternal(db: SQLiteDatabase) {
+    private fun pruneSessionsInternal(db: SQLiteDatabase): Set<String> {
         val total = countRows(db, "chat_sessions")
-        if (total <= MAX_SESSIONS) return
+        if (total <= MAX_SESSIONS) return emptySet()
         val excess = total - MAX_SESSIONS
         val idsToDrop = mutableListOf<String>()
         db.rawQuery(
@@ -678,9 +704,45 @@ internal class ChatMemoryDatabase private constructor(context: Context) :
                 idsToDrop.add(cursor.getString(0))
             }
         }
+        if (idsToDrop.isEmpty()) return emptySet()
+        val droppedAttachments = collectSessionAttachmentUris(db, idsToDrop)
         idsToDrop.forEach { dropId ->
             db.delete("chat_messages_fts", "session_id = ?", arrayOf(dropId))
             db.delete("chat_sessions", "id = ?", arrayOf(dropId))
+        }
+        return droppedAttachments
+    }
+
+    private fun collectSessionAttachmentUris(db: SQLiteDatabase, sessionIds: List<String>): Set<String> {
+        if (sessionIds.isEmpty()) return emptySet()
+        val result = HashSet<String>()
+        sessionIds.chunked(100).forEach { chunk ->
+            val placeholders = chunk.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT attachment_json FROM chat_messages WHERE session_id IN ($placeholders) AND attachment_json IS NOT NULL AND attachment_json != ''",
+                chunk.toTypedArray(),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    result.addAll(AppCacheManager.extractAttachmentPathsFromJson(cursor.getString(0)))
+                }
+            }
+        }
+        return result
+    }
+
+    private fun cleanupUnreferencedAttachments(db: SQLiteDatabase, candidateUris: Set<String>) {
+        if (candidateUris.isEmpty()) return
+        val remainingAttachments = HashSet<String>()
+        db.rawQuery(
+            "SELECT attachment_json FROM chat_messages WHERE attachment_json IS NOT NULL AND attachment_json != ''",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                remainingAttachments.addAll(AppCacheManager.extractAttachmentPathsFromJson(cursor.getString(0)))
+            }
+        }
+        AppCacheManager.deleteUnreferencedChatMedia(appContext, candidateUris) { token ->
+            remainingAttachments.any { uri -> uri == token || uri.endsWith("/$token") }
         }
     }
 

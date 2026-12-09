@@ -8,6 +8,7 @@ import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.util.Log
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -144,9 +145,19 @@ internal class AndroidStreamingTtsEngine(private val context: Context) : Streami
     }
 
     private fun getTtsCacheDir(): File {
-        val dir = File(context.cacheDir, "live_tts_tmp")
+        val dir = AppCacheManager.getTtsTempDir(context)
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    internal fun clearTempCache() {
+        try {
+            getTtsCacheDir().listFiles()?.forEach { file ->
+                if (!AppCacheManager.isPathProtected(file)) {
+                    file.delete()
+                }
+            }
+        } catch (_: Throwable) {}
     }
 
     override suspend fun initialize(): Boolean {
@@ -284,6 +295,7 @@ internal class AndroidStreamingTtsEngine(private val context: Context) : Streami
 
         val uttId = "aotg_${turnEpoch}_${clauseId}_${seqCounter.incrementAndGet()}"
         val tempFile = File(getTtsCacheDir(), "$uttId.wav")
+        AppCacheManager.acquirePathLease(tempFile.absolutePath)
         val utt = ActiveUtterance(onPcmChunk, onFallbackWav, tempFile)
         activeUtterances[uttId] = utt
         currentUtterance = utt
@@ -306,6 +318,7 @@ internal class AndroidStreamingTtsEngine(private val context: Context) : Streami
                 currentUtterance = null
             }
             activeUtterances.remove(uttId)
+            AppCacheManager.releasePathLease(tempFile.absolutePath)
             try {
                 if (tempFile.exists()) tempFile.delete()
             } catch (_: Throwable) {}

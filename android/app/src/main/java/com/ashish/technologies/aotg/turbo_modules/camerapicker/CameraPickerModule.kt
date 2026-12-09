@@ -8,6 +8,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.NativeCameraPickerSpec
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -72,10 +73,12 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
     override fun cleanupTempMedia(promise: Promise) {
         ioScope.launch {
             try {
-                val files = reactApplicationContext.cacheDir.listFiles()
+                val mediaTempFiles = AppCacheManager.getMediaTempDir(reactApplicationContext).listFiles()
                 val now = System.currentTimeMillis()
-                files?.forEach { file ->
-                    if (CameraPickerHelpers.isExpiredTempMedia(file.name, file.lastModified(), now)) {
+                mediaTempFiles?.forEach { file ->
+                    if (!AppCacheManager.isPathProtected(file) &&
+                        CameraPickerHelpers.isExpiredTempMedia(file.name, file.lastModified(), now)
+                    ) {
                         file.delete()
                     }
                 }

@@ -413,6 +413,69 @@ class LLMServiceImpl {
   }
 
   /**
+   * Resolve a picked media/document content:// URI to a directly readable local file:// path without copying.
+   */
+  public async resolveReadableUriPath(contentUri: string): Promise<string> {
+    if (Platform.OS !== 'android') return '';
+    try {
+      return await NativeLLM.resolveReadableUriPath(contentUri);
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Copy an unreadable picked media/document stream into the managed media_tmp/ cache folder.
+   */
+  public async copyMediaToTempCache(contentUri: string, fileName: string): Promise<string> {
+    return await NativeLLM.copyMediaToTempCache(contentUri, fileName);
+  }
+
+  /**
+   * Move a sent media draft out of media_tmp/ into persistent chat_media/ storage.
+   */
+  public async promoteTempMediaToChat(uriOrPath: string): Promise<string> {
+    if (Platform.OS !== 'android' || !uriOrPath) return uriOrPath;
+    try {
+      return await NativeLLM.promoteTempMediaToChat(uriOrPath);
+    } catch {
+      return uriOrPath;
+    }
+  }
+
+  /**
+   * Delete a temporary cache file only if it belongs to managed temp media/document storage.
+   */
+  public async deleteTempCacheFile(uriOrPath: string): Promise<boolean> {
+    if (Platform.OS !== 'android' || !uriOrPath) return false;
+    try {
+      return await NativeLLM.deleteTempCacheFile(uriOrPath);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Measure total size of ephemeral app caches in bytes.
+   */
+  public async getCacheSizeBytes(): Promise<number> {
+    if (Platform.OS !== 'android') return 0;
+    try {
+      return await NativeLLM.getCacheSizeBytes();
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Clear ephemeral caches while sparing active/protected model caches and saved chat media.
+   */
+  public async clearAppCache(): Promise<number> {
+    if (Platform.OS !== 'android') return 0;
+    return await NativeLLM.clearAppCache();
+  }
+
+  /**
    * Resolve a picked content:// URI to its direct local filesystem path without copying.
    */
   public async importModelFile(contentUri: string, fileName: string): Promise<string> {

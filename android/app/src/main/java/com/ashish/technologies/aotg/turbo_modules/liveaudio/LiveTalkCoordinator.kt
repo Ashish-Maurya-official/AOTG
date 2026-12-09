@@ -228,6 +228,12 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     @Volatile private var ttsChannel: Channel<QueuedClause>? = null
     @Volatile private var ttsWorkerJob: Job? = null
 
+    internal fun getActiveSpeechDownloadIds(): Set<String> =
+        if (initialized) speechModelManager.getActiveDownloadIds() else emptySet()
+
+    internal fun isPhononDownloading(): Boolean =
+        initialized && phononModelManager.isDownloading()
+
     private val memoryCallbacks = object : ComponentCallbacks2 {
         @Suppress("DEPRECATION")
         override fun onTrimMemory(level: Int) {
@@ -239,6 +245,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                     memoryPressureDegraded = true
                     phononTtsEngine.releaseMemoryIfIdle()
                     if (coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) {
+                        androidTtsEngine.clearTempCache()
                         mmsHindiTtsEngine.shutdown()
                         indicTinyHindiTtsEngine.shutdown()
                         sherpaTtsEngine.shutdown()

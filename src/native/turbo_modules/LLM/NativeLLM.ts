@@ -34,6 +34,12 @@ export interface Spec extends TurboModule {
   deleteDownloadedModel(pathOrName: string): Promise<boolean>;
   hasStoragePermission(): Promise<boolean>;
   requestStoragePermission(): Promise<boolean>;
+  resolveReadableUriPath(contentUri: string): Promise<string>;
+  copyMediaToTempCache(contentUri: string, fileName: string): Promise<string>;
+  promoteTempMediaToChat(uriOrPath: string): Promise<string>;
+  deleteTempCacheFile(uriOrPath: string): Promise<boolean>;
+  getCacheSizeBytes(): Promise<number>;
+  clearAppCache(): Promise<number>;
   importModelFile(contentUri: string, fileName: string): Promise<string>;
   exportModelFile(sourcePath: string, fileName: string): Promise<string>;
   getModelsDirectory(): Promise<string>;

@@ -1109,6 +1109,16 @@ const HomePage = ({
         return stopGeneration();
     }, [stopGeneration]);
 
+    const messagesRef = useRef<ChatMessage[]>(messages);
+    messagesRef.current = messages;
+    const pendingAttachmentRef = useRef<Attachment | null>(pendingAttachment);
+    pendingAttachmentRef.current = pendingAttachment;
+
+    const discardDraftTempFile = useCallback((uri?: string | null) => {
+        if (!uri || messagesRef.current.some((m) => m.attachment?.uri === uri)) return;
+        LLMService.deleteTempCacheFile(uri).catch(() => {});
+    }, []);
+
     // New Chat: stop any in-flight answer, clear the transcript and give the
     // model a fresh context window (drops the KV cache on the same engine).
     const handleNewChat = useCallback(async () => {
@@ -1133,12 +1143,13 @@ const HomePage = ({
         setMessages([]);
         setInputText('');
         setIsMultiline(false);
+        discardDraftTempFile(pendingAttachmentRef.current?.uri);
         setPendingAttachment(null);
         inputHeightAnim.setValue(INPUT_HEIGHT_NORMAL);
         if (currentStatus === 'loaded') {
             await LLMService.resetConversation();
         }
-    }, [isGenerating, stopGeneration, resetStreamedText, currentStatus, inputHeightAnim]);
+    }, [isGenerating, stopGeneration, resetStreamedText, currentStatus, inputHeightAnim, discardDraftTempFile]);
 
     const handleSelectSession = useCallback(async (sessionId: string) => {
         activeTurnSeqRef.current += 1;
@@ -1163,6 +1174,7 @@ const HomePage = ({
             await saveActiveSessionId(found.id);
             setMessages(found.messages || []);
             setInputText('');
+            discardDraftTempFile(pendingAttachmentRef.current?.uri);
             setPendingAttachment(null);
             inputHeightAnim.setValue(INPUT_HEIGHT_NORMAL);
             if (currentStatus === 'loaded') {
@@ -1220,6 +1232,7 @@ const HomePage = ({
         inferencePrefs.responseTone,
         inferencePrefs.temperature,
         useThinking,
+        discardDraftTempFile,
     ]);
 
     const handleDeleteSession = useCallback(async (sessionId: string) => {
@@ -1244,13 +1257,14 @@ const HomePage = ({
             await saveActiveSessionId(null);
             setMessages([]);
             setInputText('');
+            discardDraftTempFile(pendingAttachmentRef.current?.uri);
             setPendingAttachment(null);
             inputHeightAnim.setValue(INPUT_HEIGHT_NORMAL);
             if (currentStatus === 'loaded') {
                 await LLMService.resetConversation();
             }
         }
-    }, [currentStatus, inputHeightAnim, isGenerating, resetStreamedText, stopGeneration]);
+    }, [currentStatus, inputHeightAnim, isGenerating, resetStreamedText, stopGeneration, discardDraftTempFile]);
 
     // --- Attachment Handlers ---
     const animateInputHeight = useCallback((toValue: number) => {
@@ -1260,9 +1274,6 @@ const HomePage = ({
             useNativeDriver: false,
         }).start();
     }, [inputHeightAnim]);
-
-    const messagesRef = useRef<ChatMessage[]>(messages);
-    messagesRef.current = messages;
 
     const handleLiveTurnsPersisted = useCallback((sessionId: string, addedMessages: ChatMessage[]) => {
         if (!activeSessionIdRef.current && sessionId) {
@@ -1432,23 +1443,37 @@ const HomePage = ({
             if (fileSize > MAX_FILE_SIZE_BYTES) {
                 notifyAlert(
                     'File Too Large',
-                    `"${file.name}" is ${(fileSize / (1024 * 1024)).toFixed(1)} MB. Maximum allowed is 10 MB.`,
+                    `"${file.name}" is ${(fileSize / (1024 * 1024)).toFixed(1)} MB. Maximum allowed is 50 MB.`,
                     [{ text: 'OK' }]
                 );
                 return;
             }
 
-            let fileUri = file.uri;
-            try {
-                const copyResult = await keepLocalCopy({
-                    files: [{ uri: file.uri, fileName: file.name || 'file' }],
-                    destination: 'cachesDirectory',
-                });
-                if (copyResult[0].status === 'success') {
-                    fileUri = copyResult[0].localUri;
+            let fileUri = await LLMService.resolveReadableUriPath(file.uri);
+            if (!fileUri) {
+                try {
+                    if (Platform.OS === 'android') {
+                        fileUri = await LLMService.copyMediaToTempCache(file.uri, file.name || 'file');
+                    } else {
+                        const copyResult = await keepLocalCopy({
+                            files: [{ uri: file.uri, fileName: file.name || 'file' }],
+                            destination: 'cachesDirectory',
+                        });
+                        if (copyResult[0].status === 'success') {
+                            fileUri = copyResult[0].localUri;
+                        }
+                    }
+                } catch (copyErr) {
+                    console.warn('[HomePage] Failed to create local copy:', copyErr);
                 }
-            } catch (copyErr) {
-                console.warn('[HomePage] Failed to create local copy:', copyErr);
+            }
+            if (!fileUri) {
+                fileUri = file.uri;
+            }
+
+            const prevDraftUri = pendingAttachmentRef.current?.uri;
+            if (prevDraftUri && prevDraftUri !== fileUri) {
+                discardDraftTempFile(prevDraftUri);
             }
 
             setPendingAttachment({
@@ -1463,7 +1488,7 @@ const HomePage = ({
             console.error('[HomePage] handlePickFile error:', err);
             notifyAlert('Error', 'Could not pick file. Please try again.', [{ text: 'OK' }]);
         }
-    }, [animateInputHeight]);
+    }, [animateInputHeight, discardDraftTempFile]);
 
     const cameraModeOptions = useMemo(() => ({ camera: true, video: true, videoNote: true }), []);
 
@@ -1480,6 +1505,10 @@ const HomePage = ({
     const handleCameraMediaSelected = useCallback(
         (media: CameraMediaResult) => {
             setIsCameraModalVisible(false);
+            const prevDraftUri = pendingAttachmentRef.current?.uri;
+            if (prevDraftUri && prevDraftUri !== media.path) {
+                discardDraftTempFile(prevDraftUri);
+            }
             setPendingAttachment({
                 uri: media.path,
                 name: media.name,
@@ -1489,7 +1518,7 @@ const HomePage = ({
             });
             animateInputHeight(INPUT_HEIGHT_WITH_PREVIEW);
         },
-        [animateInputHeight]
+        [animateInputHeight, discardDraftTempFile]
     );
 
     const handleCameraOpenGallery = useCallback(() => {
@@ -1498,9 +1527,10 @@ const HomePage = ({
     }, [handlePickFile]);
 
     const handleRemoveAttachment = useCallback(() => {
+        discardDraftTempFile(pendingAttachmentRef.current?.uri);
         setPendingAttachment(null);
         animateInputHeight(INPUT_HEIGHT_NORMAL);
-    }, [animateInputHeight]);
+    }, [animateInputHeight, discardDraftTempFile]);
 
     const executeRoutedTurn = useCallback(async ({
         userMessage,
@@ -2111,6 +2141,9 @@ const HomePage = ({
                     throw new Error(`Failed to process document: ${docErr.message}`);
                 } finally {
                     setIsProcessingDocument(false);
+                    if (!priorMessages.some((m) => m.attachment?.uri === attachment.uri)) {
+                        LLMService.deleteTempCacheFile(attachment.uri).catch(() => {});
+                    }
                 }
             } else {
                 runDirect = true;
@@ -2451,12 +2484,26 @@ const HomePage = ({
         const userMsgId = Date.now().toString();
         const assistantMsgId = (Date.now() + 1).toString();
 
-        // Build the single combined user message
+        // Build the single combined user message, promoting persistent media out of media_tmp/
+        let finalAttachment = attachment || undefined;
+        if (finalAttachment) {
+            const lowerType = finalAttachment.type.toLowerCase();
+            const isPersistentMedia =
+                SUPPORTED_IMAGE_TYPES.includes(lowerType) ||
+                SUPPORTED_AUDIO_TYPES.includes(lowerType) ||
+                isVideoAttachmentData(finalAttachment);
+            if (isPersistentMedia) {
+                const durableUri = await LLMService.promoteTempMediaToChat(finalAttachment.uri);
+                if (durableUri && durableUri !== finalAttachment.uri) {
+                    finalAttachment = { ...finalAttachment, uri: durableUri };
+                }
+            }
+        }
         const userMessage: ChatMessage = {
             id: userMsgId,
             role: 'user',
             text: query,
-            attachment: attachment || undefined,
+            attachment: finalAttachment,
         };
 
         setMessages((prev) => [...prev, userMessage]);

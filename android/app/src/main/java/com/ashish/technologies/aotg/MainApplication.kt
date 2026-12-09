@@ -7,6 +7,7 @@ import com.facebook.react.ReactHost
 import com.facebook.react.ReactNativeApplicationEntryPoint.loadReactNative
 import com.facebook.react.defaults.DefaultReactHost.getDefaultReactHost
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMPackage
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import com.ashish.technologies.aotg.turbo_modules.accessibility.AccessibilityPackage
 import com.ashish.technologies.aotg.turbo_modules.document.DocumentProcessorPackage
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
@@ -35,6 +36,7 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     LiveTalkCoordinator.init(this)
+    AppCacheManager.scheduleDeferredCleanup(this)
     loadReactNative(this)
   }
 }

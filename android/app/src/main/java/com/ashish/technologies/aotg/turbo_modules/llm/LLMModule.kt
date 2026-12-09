@@ -277,6 +277,86 @@ class LLMModule(
         promise.resolve(getModelsDir().absolutePath)
     }
 
+    override fun resolveReadableUriPath(contentUri: String, promise: Promise) {
+        coroutineScope.launch {
+            try {
+                if (contentUri.isBlank()) {
+                    promise.resolve("")
+                    return@launch
+                }
+                if (contentUri.startsWith("/") || contentUri.startsWith("file://")) {
+                    val file = resolveLocalSourceFile(contentUri)
+                    promise.resolve(if (file.exists() && file.isFile && file.canRead() && file.length() > 0L) Uri.fromFile(file).toString() else "")
+                    return@launch
+                }
+                val realPath = UriUtils.getPath(reactContext, Uri.parse(contentUri))
+                if (realPath != null) {
+                    val file = File(realPath)
+                    if (file.exists() && file.isFile && file.canRead() && file.length() > 0L) {
+                        promise.resolve(Uri.fromFile(file).toString())
+                        return@launch
+                    }
+                }
+                promise.resolve("")
+            } catch (_: Exception) {
+                promise.resolve("")
+            }
+        }
+    }
+
+    override fun copyMediaToTempCache(contentUri: String, fileName: String, promise: Promise) {
+        coroutineScope.launch {
+            try {
+                val uri = Uri.parse(contentUri)
+                val dest = AppCacheManager.copyStreamToMediaTemp(reactContext, uri, fileName)
+                promise.resolve(Uri.fromFile(dest).toString())
+            } catch (e: Exception) {
+                promise.reject("ERR_MEDIA_CACHE_COPY", e.message ?: "Could not cache selected media", e)
+            }
+        }
+    }
+
+    override fun promoteTempMediaToChat(uriOrPath: String, promise: Promise) {
+        coroutineScope.launch {
+            try {
+                promise.resolve(AppCacheManager.promoteTempMediaToChat(reactContext, uriOrPath))
+            } catch (_: Exception) {
+                promise.resolve(uriOrPath)
+            }
+        }
+    }
+
+    override fun deleteTempCacheFile(uriOrPath: String, promise: Promise) {
+        coroutineScope.launch {
+            try {
+                promise.resolve(AppCacheManager.deleteTempMediaIfManaged(reactContext, uriOrPath))
+            } catch (_: Exception) {
+                promise.resolve(false)
+            }
+        }
+    }
+
+    override fun getCacheSizeBytes(promise: Promise) {
+        coroutineScope.launch {
+            try {
+                promise.resolve(AppCacheManager.getCacheSizeBytes(reactContext).toDouble())
+            } catch (_: Exception) {
+                promise.resolve(0.0)
+            }
+        }
+    }
+
+    override fun clearAppCache(promise: Promise) {
+        coroutineScope.launch {
+            try {
+                AppCacheManager.clearAllAppCaches(reactContext)
+                promise.resolve(AppCacheManager.getCacheSizeBytes(reactContext).toDouble())
+            } catch (e: Exception) {
+                promise.reject("ERR_CLEAR_CACHE", e.message ?: "Failed to clear cache", e)
+            }
+        }
+    }
+
     override fun checkModelStatus(fileName: String, promise: Promise) {
         try {
             val file = File(getModelsDir(), fileName)
@@ -372,10 +452,17 @@ class LLMModule(
             pathOrName = pathOrName,
             onBeforeDelete = {
                 val file = resolveLocalSourceFile(pathOrName)
+                AppCacheManager.deleteModelCacheForPath(reactContext, file.absolutePath)
 
                 if (!isInternalModelFile(file, getModelsDir())) {
+                    AppCacheManager.scheduleDeferredCleanup(reactContext)
                     promise.resolve(true)
                     return@unloadIfPathMatches
+                }
+
+                val tempPartialFile = File(getModelsDir(), "${file.name}.tmp")
+                if (tempPartialFile.exists()) {
+                    tempPartialFile.delete()
                 }
 
                 if (file.exists()) {
@@ -383,9 +470,11 @@ class LLMModule(
                     if (deleted) {
                         ModelDownloadService.clearRecordForFile(reactContext, file.name)
                     }
+                    AppCacheManager.scheduleDeferredCleanup(reactContext)
                     promise.resolve(deleted)
                 } else {
                     ModelDownloadService.clearRecordForFile(reactContext, file.name)
+                    AppCacheManager.scheduleDeferredCleanup(reactContext)
                     promise.resolve(true)
                 }
             },

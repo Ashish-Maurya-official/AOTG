@@ -79,6 +79,8 @@ internal class SpeechModelManager(private val context: Context) {
 
     private val activeDownloads = ConcurrentHashMap<String, ActiveDownload>()
 
+    internal fun getActiveDownloadIds(): Set<String> = activeDownloads.keys.toSet()
+
     fun getModelsRootDir(): File = File(context.filesDir, ROOT_DIR_RELATIVE)
 
     fun getModelDir(modelId: String): File = File(getModelsRootDir(), sanitizeModelId(modelId))
@@ -199,6 +201,9 @@ internal class SpeechModelManager(private val context: Context) {
         cancelDownload(clean)
         val dir = getModelDir(clean)
         val deleted = if (dir.exists()) dir.deleteRecursively() else true
+        val rootDir = getModelsRootDir()
+        File(rootDir, "$clean.tar.bz2.tmp").takeIf { it.exists() }?.delete()
+        File(rootDir, "$clean.staging").takeIf { it.exists() }?.deleteRecursively()
         return deleted && !dir.exists()
     }
 

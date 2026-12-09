@@ -13,6 +13,7 @@ import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.modules.core.DeviceEventManagerModule
@@ -696,10 +697,15 @@ class AOTGAccessibilityService : AccessibilityService() {
                             val scaledBitmap = scaleBitmap(bitmap, 720)
                             cacheDir.mkdirs()
                             val outFile = File(cacheDir, "agent_screenshot.jpg")
-                            FileOutputStream(outFile).use { fos ->
-                                scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 70, fos)
+                            AppCacheManager.acquirePathLease(outFile.absolutePath)
+                            try {
+                                FileOutputStream(outFile).use { fos ->
+                                    scaledBitmap.compress(Bitmap.CompressFormat.JPEG, 70, fos)
+                                }
+                                resultRef.set(outFile.absolutePath)
+                            } finally {
+                                AppCacheManager.releasePathLease(outFile.absolutePath)
                             }
-                            resultRef.set(outFile.absolutePath)
 
                             if (scaledBitmap !== bitmap) scaledBitmap.recycle()
                             bitmap.recycle()

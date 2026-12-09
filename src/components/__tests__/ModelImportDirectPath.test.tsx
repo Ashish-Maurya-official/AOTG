@@ -1,9 +1,8 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { AppState, Platform, Text } from 'react-native';
+import { AppState, Modal, Platform, Text } from 'react-native';
 import { pick, types as DocumentPickerTypes } from '@react-native-documents/picker';
 import ModelSelectorModal from '../ModelSelectorModal';
-import PermissionModal from '../PermissionModal';
 import LLMService from '../../services/llmService';
 import { notifyAlert } from '../../services/appNotificationService';
 import {
@@ -260,12 +259,14 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       await flushPromises();
     });
 
-    const permModal = renderer.root.findByType(PermissionModal);
-    expect(permModal.props.visible).toBe(true);
+    const modalsAfterImportPress = renderer.root.findAllByType(Modal);
+    const permModalBeforeGrant = modalsAfterImportPress[modalsAfterImportPress.length - 1];
+    expect(permModalBeforeGrant.props.visible).toBe(true);
     expect(mockPick).not.toHaveBeenCalled();
 
+    const grantBtn = renderer.root.findByProps({ testID: 'permission-grant-btn' });
     await act(async () => {
-      await permModal.props.onGrant();
+      await grantBtn.props.onPress();
       await flushPromises();
     });
     expect(mockLlmService.requestStoragePermission).toHaveBeenCalledTimes(1);
@@ -276,7 +277,8 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       await flushPromises();
     });
 
-    expect(renderer.root.findByType(PermissionModal).props.visible).toBe(false);
+    const modalsAfterGrant = renderer.root.findAllByType(Modal);
+    expect(modalsAfterGrant[modalsAfterGrant.length - 1].props.visible).toBe(false);
     expect(mockPick).toHaveBeenCalledWith({
       type: [DocumentPickerTypes.allFiles],
       mode: 'open',
@@ -324,6 +326,9 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       catalogModel.supportsFunctionCalling,
       expect.any(Number),
     );
+    await act(async () => {
+      renderer.unmount();
+    });
   });
 
   it('cleans stale Redux state and aborts load when an external model file was deleted on disk', async () => {
@@ -372,6 +377,9 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       expect.stringContaining(missingPath),
     );
     expect(mockState.llm.modelStatuses[catalogModel.id]?.status).toBe('not_downloaded');
+    await act(async () => {
+      renderer.unmount();
+    });
   });
 
   it('uses Remove Model confirmation copy (never deleting external user files) on delete press', async () => {
@@ -409,5 +417,8 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       expect.any(Array),
     );
     expect(removeCustomModelStorage).not.toHaveBeenCalled();
+    await act(async () => {
+      renderer.unmount();
+    });
   });
 });

@@ -541,6 +541,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const [modelsDirectory, setModelsDirectory] = useState('');
     const [copiedPath, setCopiedPath] = useState(false);
     const [savedChatCount, setSavedChatCount] = useState(0);
+    const [cacheSizeBytes, setCacheSizeBytes] = useState(0);
+    const [isClearingCache, setIsClearingCache] = useState(false);
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const syncAssistantInstructions = useCallback(
@@ -632,9 +634,22 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
             ? subscribeToolsEnabled(setToolsEnabledState)
             : () => {};
 
+        const refreshCacheSize = () => {
+            if (typeof LLMService.getCacheSizeBytes !== 'function') return;
+            LLMService.getCacheSizeBytes()
+                .then(bytes => {
+                    if (!cancelled && typeof bytes === 'number' && Number.isFinite(bytes)) {
+                        setCacheSizeBytes(bytes);
+                    }
+                })
+                .catch(() => {});
+        };
+        refreshCacheSize();
+
         const appStateSub = AppState.addEventListener('change', nextState => {
             if (nextState === 'active') {
                 refreshAccessibility();
+                refreshCacheSize();
             }
         });
 
@@ -650,6 +665,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         };
     }, [dispatch]);
 
+    const formattedCacheSize = useMemo(() => {
+        if (cacheSizeBytes <= 0) return '0.0 MB';
+        if (cacheSizeBytes >= 1024 * 1024 * 1024) {
+            return `${(cacheSizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+        }
+        return `${(cacheSizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+    }, [cacheSizeBytes]);
     const { totalDownloadedSizeGB, downloadedModelCount } = useMemo(() => {
         let totalBytes = 0;
         let count = 0;
@@ -663,6 +685,37 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
             totalBytes === 0 ? '0.00 GB' : `${(totalBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
         return { totalDownloadedSizeGB: gbLabel, downloadedModelCount: count };
     }, [modelStatuses]);
+
+    const handleClearCache = useCallback(() => {
+        if (isClearingCache) return;
+        notifyAlert(
+            'Clear App Cache',
+            'Clear temporary media drafts, inactive model weight caches, and scratch files? Downloaded models and saved chat attachments will not be removed.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Clear Cache',
+                    style: 'destructive',
+                    onPress: async () => {
+                        setIsClearingCache(true);
+                        try {
+                            const remaining = await LLMService.clearAppCache();
+                            if (typeof remaining === 'number' && Number.isFinite(remaining)) {
+                                setCacheSizeBytes(remaining);
+                            } else if (typeof LLMService.getCacheSizeBytes === 'function') {
+                                setCacheSizeBytes(await LLMService.getCacheSizeBytes());
+                            }
+                            notifyAlert('Cache Cleared', 'Ephemeral app caches have been cleared.');
+                        } catch (err: any) {
+                            notifyAlert('Clear Cache Failed', err?.message || 'Could not clear cache.');
+                        } finally {
+                            setIsClearingCache(false);
+                        }
+                    },
+                },
+            ],
+        );
+    }, [isClearingCache]);
 
     const handleSelectTheme = useCallback(
         (selectedTheme: ThemeMode) => {
@@ -743,6 +796,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                             }
                         }
                         setSavedChatCount(0);
+                        if (typeof LLMService.getCacheSizeBytes === 'function') {
+                            LLMService.getCacheSizeBytes()
+                                .then(bytes => {
+                                    if (typeof bytes === 'number' && Number.isFinite(bytes)) {
+                                        setCacheSizeBytes(bytes);
+                                    }
+                                })
+                                .catch(() => {});
+                        }
                         notifyAlert('Success', 'All chat history has been cleared.');
                     },
                 },
@@ -1239,6 +1301,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                             </Text>
                         </View>
 
+                        <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
+                            <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
+                                App Cache
+                            </Text>
+                            <Text style={[styles.metricBoxValue, monochromeTheme.primaryText]}>
+                                {formattedCacheSize}
+                            </Text>
+                        </View>
+
                         <Text style={[styles.directoryHeading, monochromeTheme.secondaryText]}>
                             Models Directory
                         </Text>
@@ -1254,6 +1325,18 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                                 <CopyIcon color={copiedPath ? iconInk : mutedInk} />
                             </Pressable>
                         </View>
+
+                        <Pressable
+                            onPress={handleClearCache}
+                            disabled={isClearingCache}
+                            accessibilityRole="button"
+                            accessibilityLabel="Clear App Cache"
+                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <ReloadIcon color={iconInk} size={15} />
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                {isClearingCache ? 'Clearing Cache...' : 'Clear Cache'}
+                            </Text>
+                        </Pressable>
 
                         <Pressable
                             onPress={handlePurgeChats}
@@ -1581,6 +1664,9 @@ const styles = StyleSheet.create({
     },
     copyButton: {
         padding: 6,
+    },
+    clearCacheButton: {
+        marginBottom: 10,
     },
     purgeButton: {
         flexDirection: 'row',
