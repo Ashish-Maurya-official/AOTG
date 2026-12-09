@@ -277,6 +277,13 @@ class LLMModule(
         promise.resolve(getModelsDir().absolutePath)
     }
 
+    private fun isReadableRegularFile(file: File): Boolean {
+        if (!file.exists() || !file.isFile || !file.canRead() || file.length() <= 0L) return false
+        return runCatching {
+            FileInputStream(file).use { it.read() != -1 }
+        }.getOrDefault(false)
+    }
+
     override fun resolveReadableUriPath(contentUri: String, promise: Promise) {
         coroutineScope.launch {
             try {
@@ -284,15 +291,15 @@ class LLMModule(
                     promise.resolve("")
                     return@launch
                 }
-                if (contentUri.startsWith("/") || contentUri.startsWith("file://")) {
+                if (contentUri.startsWith("/") || contentUri.startsWith("file://", ignoreCase = true)) {
                     val file = resolveLocalSourceFile(contentUri)
-                    promise.resolve(if (file.exists() && file.isFile && file.canRead() && file.length() > 0L) Uri.fromFile(file).toString() else "")
+                    promise.resolve(if (isReadableRegularFile(file)) Uri.fromFile(file).toString() else "")
                     return@launch
                 }
                 val realPath = UriUtils.getPath(reactContext, Uri.parse(contentUri))
                 if (realPath != null) {
                     val file = File(realPath)
-                    if (file.exists() && file.isFile && file.canRead() && file.length() > 0L) {
+                    if (isReadableRegularFile(file)) {
                         promise.resolve(Uri.fromFile(file).toString())
                         return@launch
                     }
@@ -374,8 +381,8 @@ class LLMModule(
 
     private fun resolveLocalSourceFile(path: String): File {
         return when {
-            path.startsWith("file://") -> File(Uri.parse(path).path ?: path.removePrefix("file://"))
-            path.startsWith("/") -> File(path)
+            path.startsWith("file://", ignoreCase = true) || path.startsWith("/") ->
+                AppCacheManager.resolveLocalFile(path) ?: File(path)
             else -> File(getModelsDir(), path)
         }
     }

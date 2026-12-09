@@ -1,6 +1,6 @@
 import {DeviceEventEmitter} from 'react-native';
 import NativeLLM from '../../native/turbo_modules/LLM/NativeLLM';
-import LLMService from '../llmService';
+import LLMService, { uriToLocalFilePath } from '../llmService';
 
 jest.mock('react-native', () => {
   const emitter = new (require('events').EventEmitter)();
@@ -151,4 +151,39 @@ it('delegates cache and media lifecycle helpers cleanly to NativeLLM', async () 
   await expect(LLMService.deleteTempCacheFile('file:///cache/media_tmp/123_pic.jpg')).resolves.toBe(true);
   await expect(LLMService.getCacheSizeBytes()).resolves.toBe(4096);
   await expect(LLMService.clearAppCache()).resolves.toBe(1024);
+});
+
+it('decodes percent-encoded file:// URIs when converting paths for native calls', async () => {
+  expect(uriToLocalFilePath('file:///storage/emulated/0/Download/Ashish%20Resume%20(2).pdf')).toBe(
+    '/storage/emulated/0/Download/Ashish Resume (2).pdf',
+  );
+  expect(uriToLocalFilePath('file:///data/user/0/app/100%25%20Test%231.pdf')).toBe(
+    '/data/user/0/app/100% Test#1.pdf',
+  );
+  expect(uriToLocalFilePath('content://com.android.providers.downloads.documents/document/msf%3A99')).toBe(
+    'content://com.android.providers.downloads.documents/document/msf%3A99',
+  );
+  expect(uriToLocalFilePath('file:///bad%ZZescape.pdf')).toBe('/bad%ZZescape.pdf');
+
+  const vision = LLMService.generateWithVision('inspect', 'file:///storage/emulated/0/Download/My%20Photo%20(1).jpg');
+  const visionReqId = native.startGenerationWithImage.mock.calls[0][2];
+  expect(native.startGenerationWithImage).toHaveBeenCalledWith(
+    'inspect',
+    '/storage/emulated/0/Download/My Photo (1).jpg',
+    visionReqId,
+    '',
+  );
+  DeviceEventEmitter.emit('onGenerationComplete', { requestId: visionReqId, fullText: 'ok' });
+  await expect(vision).resolves.toBe('ok');
+
+  const audio = LLMService.generateWithAudio('transcribe', 'file:///storage/emulated/0/Download/Voice%20Note%20(1).wav');
+  const audioReqId = native.startGenerationWithAudio.mock.calls[0][2];
+  expect(native.startGenerationWithAudio).toHaveBeenCalledWith(
+    'transcribe',
+    '/storage/emulated/0/Download/Voice Note (1).wav',
+    audioReqId,
+    '',
+  );
+  DeviceEventEmitter.emit('onGenerationComplete', { requestId: audioReqId, fullText: 'done' });
+  await expect(audio).resolves.toBe('done');
 });

@@ -106,4 +106,36 @@ class AppCacheManagerTest {
         assertEquals(emptyList<String>(), AppCacheManager.extractAttachmentPathsFromJson("{invalid"))
         assertEquals(emptyList<String>(), AppCacheManager.extractAttachmentPathsFromJson("""{"name":"doc.pdf"}"""))
     }
+
+    @Test
+    fun resolveLocalFile_and_percentDecode_handleEncodedSpacesAndLiteralPercentPaths() {
+        val root = createTempDirectory("aotg_uri_decode").toFile()
+        try {
+            val realFile = File(root, "Ashish Resume (2).pdf").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val literalPercentFile = File(root, "literal%20name.pdf").apply { writeBytes(byteArrayOf(5, 6)) }
+
+            val fileUri = "file://${root.absolutePath}/Ashish%20Resume%20(2).pdf"
+            val strippedEncodedPath = "${root.absolutePath}/Ashish%20Resume%20(2).pdf"
+
+            val resolvedFromUri = AppCacheManager.resolveLocalFile(fileUri)
+            val resolvedFromStripped = AppCacheManager.resolveLocalFile(strippedEncodedPath)
+            val resolvedLiteral = AppCacheManager.resolveLocalFile(literalPercentFile.absolutePath)
+
+            assertEquals(realFile.canonicalPath, resolvedFromUri?.canonicalPath)
+            assertEquals(realFile.canonicalPath, resolvedFromStripped?.canonicalPath)
+            assertEquals(literalPercentFile.canonicalPath, resolvedLiteral?.canonicalPath)
+            assertEquals("C+++notes (1).pdf", AppCacheManager.percentDecode("C%2B%2B+notes%20(1).pdf"))
+            assertEquals("100%real.pdf", AppCacheManager.percentDecode("100%real.pdf"))
+
+            AppCacheManager.acquirePathLease(fileUri)
+            try {
+                assertTrue(AppCacheManager.isPathProtected(realFile))
+            } finally {
+                AppCacheManager.releasePathLease(fileUri)
+                assertFalse(AppCacheManager.isPathProtected(realFile))
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }

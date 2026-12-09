@@ -37,6 +37,21 @@ export function mapNativeErrorMessage(rawError?: string): string {
 }
 
 /**
+ * Converts a `file://` URI into a decoded local filesystem path while leaving
+ * `content://` URIs and unencoded paths unchanged.
+ */
+export function uriToLocalFilePath(uriOrPath: string): string {
+  if (!uriOrPath) return '';
+  if (!/^file:\/\//i.test(uriOrPath)) return uriOrPath;
+  const stripped = uriOrPath.replace(/^file:\/\//i, '');
+  try {
+    return decodeURIComponent(stripped);
+  } catch {
+    return stripped;
+  }
+}
+
+/**
  * Conservative chars→tokens estimate for on-device tokenizers. JSON-heavy
  * prompts (accessibility trees) tokenize densely, so ~3.2 chars/token.
  */
@@ -743,7 +758,7 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithImage(prompt, imagePath, requestId, ownerId);
+        await NativeLLM.startGenerationWithImage(prompt, uriToLocalFilePath(imagePath), requestId, ownerId);
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -810,7 +825,7 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithAudio(prompt, audioPath, requestId, ownerId);
+        await NativeLLM.startGenerationWithAudio(prompt, uriToLocalFilePath(audioPath), requestId, ownerId);
       } catch (err) {
         if (!settled) {
           settled = true;

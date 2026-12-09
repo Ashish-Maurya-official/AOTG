@@ -102,6 +102,7 @@ import LLMService, {
     estimateTokens,
     resolveBackendChain,
     RESPONSE_RESERVE_TOKENS,
+    uriToLocalFilePath,
 } from '../../services/llmService';
 import {
     buildSessionSeedHistory,
@@ -1997,7 +1998,7 @@ const HomePage = ({
                 });
                 if (turnController.signal.aborted || isSuperseded()) return;
 
-                const mediaPath = attachment.uri.replace('file://', '');
+                const mediaPath = uriToLocalFilePath(attachment.uri);
                 const mediaPrompt = query || (decision.route === 'vision' ? 'Describe this image.' : 'Describe this audio.');
                 const mediaReserve = decision.route === 'vision' ? 512 : 256;
                 const wasReset = await LLMService.ensureContextBudget(estimateTokens(mediaPrompt) + mediaReserve);
@@ -2054,7 +2055,7 @@ const HomePage = ({
                 });
 
                 try {
-                    const filePath = attachment.uri.replace('file://', '');
+                    const filePath = uriToLocalFilePath(attachment.uri);
                     const docResult = await documentService.processDocument(filePath);
                     unsubscribe();
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -145,20 +146,66 @@ internal object AppCacheManager {
     }
 
     private fun canonicalPathKey(uriOrPath: String): String? {
-        val clean = normalizeUriToPath(uriOrPath) ?: return null
-        return runCatching { File(clean).canonicalPath }.getOrDefault(File(clean).absolutePath)
+        val file = resolveLocalFile(uriOrPath) ?: return null
+        return runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+    }
+
+    internal fun percentDecode(value: String): String {
+        if (!value.contains('%')) return value
+        val baos = ByteArrayOutputStream(value.length)
+        var i = 0
+        val len = value.length
+        while (i < len) {
+            val ch = value[i]
+            if (ch == '%' && i + 2 < len) {
+                val hi = Character.digit(value[i + 1], 16)
+                val lo = Character.digit(value[i + 2], 16)
+                if (hi >= 0 && lo >= 0) {
+                    baos.write((hi shl 4) or lo)
+                    i += 3
+                    continue
+                }
+            }
+            if (ch.code < 0x80) {
+                baos.write(ch.code)
+                i++
+            } else {
+                val end = if (Character.isHighSurrogate(ch) && i + 1 < len && Character.isLowSurrogate(value[i + 1])) {
+                    i + 2
+                } else {
+                    i + 1
+                }
+                val bytes = value.substring(i, end).toByteArray(Charsets.UTF_8)
+                baos.write(bytes, 0, bytes.size)
+                i = end
+            }
+        }
+        return baos.toString(Charsets.UTF_8.name())
     }
 
     internal fun normalizeUriToPath(uriOrPath: String?): String? {
         if (uriOrPath.isNullOrBlank()) return null
         val trimmed = uriOrPath.trim()
         if (trimmed.startsWith("content://")) return null
-        val path = if (trimmed.startsWith("file://")) {
-            runCatching { Uri.parse(trimmed).path }.getOrNull() ?: trimmed.removePrefix("file://")
+        val path = if (trimmed.startsWith("file://", ignoreCase = true)) {
+            val parsed = runCatching { Uri.parse(trimmed).path }.getOrNull()
+            if (!parsed.isNullOrBlank()) parsed else percentDecode(trimmed.substring(7))
         } else {
             trimmed
         }
         return path.takeIf { it.isNotBlank() }
+    }
+
+    internal fun resolveLocalFile(uriOrPath: String?): File? {
+        val normalized = normalizeUriToPath(uriOrPath) ?: return null
+        val direct = File(normalized)
+        if (direct.exists()) return direct
+        val decoded = percentDecode(normalized)
+        if (decoded != normalized) {
+            val decodedFile = File(decoded)
+            if (decodedFile.exists()) return decodedFile
+        }
+        return direct
     }
 
     internal fun isInsideDir(candidate: File, dir: File): Boolean {
@@ -213,8 +260,7 @@ internal object AppCacheManager {
     }
 
     fun promoteTempMediaToChat(context: Context, uriOrPath: String): String {
-        val rawPath = normalizeUriToPath(uriOrPath) ?: return uriOrPath
-        val sourceFile = File(rawPath)
+        val sourceFile = resolveLocalFile(uriOrPath) ?: return uriOrPath
         if (!sourceFile.exists() || !sourceFile.isFile) return uriOrPath
         if (isInsideDir(sourceFile, getChatMediaDir(context))) {
             return Uri.fromFile(sourceFile).toString()
@@ -262,8 +308,7 @@ internal object AppCacheManager {
     }
 
     fun deleteTempMediaIfManaged(context: Context, uriOrPath: String?): Boolean {
-        val rawPath = normalizeUriToPath(uriOrPath) ?: return false
-        val file = File(rawPath)
+        val file = resolveLocalFile(uriOrPath) ?: return false
         if (!isManagedTempMediaFile(context, file)) return false
         if (isPathProtected(file)) return false
         return deleteManagedFileWithEmptyUuidParent(context, file)
@@ -276,8 +321,7 @@ internal object AppCacheManager {
     ) {
         val chatMediaDir = getChatMediaDir(context)
         candidateUris.forEach { uriOrPath ->
-            val rawPath = normalizeUriToPath(uriOrPath) ?: return@forEach
-            val file = File(rawPath)
+            val file = resolveLocalFile(uriOrPath) ?: return@forEach
             if (!isInsideDir(file, chatMediaDir) && !isManagedTempMediaFile(context, file)) {
                 return@forEach
             }

@@ -1929,7 +1929,7 @@ class CameraPickerFabricView(
                     if (col >= 0) {
                         val path = cursor.getString(col)
                         if (!path.isNullOrBlank() && File(path).canRead()) {
-                            return "file://$path"
+                            return Uri.fromFile(File(path)).toString()
                         }
                     }
                 }

@@ -974,21 +974,22 @@ internal object LLMEngineRuntime {
     }
 
     fun startGenerationWithImage(prompt: String, imagePath: String, requestId: String, ownerId: String, promise: Promise) {
+        val resolvedImageFile = AppCacheManager.resolveLocalFile(imagePath) ?: File(imagePath)
+        val resolvedImagePath = resolvedImageFile.absolutePath
         startGenerationInternal(
             requestId = requestId,
             ownerId = ownerId,
             needsVisionRestore = true,
-            leasedMediaPath = imagePath,
+            leasedMediaPath = resolvedImagePath,
             buildContents = {
-                val imageFile = File(imagePath)
-                if (imageFile.exists() && imageFile.length() > 0) {
-                    Log.d(TAG, "Vision inference: using image ${imageFile.absolutePath} (${imageFile.length()} bytes)")
+                if (resolvedImageFile.exists() && resolvedImageFile.length() > 0) {
+                    Log.d(TAG, "Vision inference: using image ${resolvedImageFile.absolutePath} (${resolvedImageFile.length()} bytes)")
                     Contents.of(
-                        Content.ImageFile(imageFile.absolutePath),
+                        Content.ImageFile(resolvedImageFile.absolutePath),
                         Content.Text(prompt)
                     )
                 } else {
-                    Log.w(TAG, "Vision fallback: image not found at $imagePath — using text only")
+                    Log.w(TAG, "Vision fallback: image not found at $resolvedImagePath — using text only")
                     Contents.of(Content.Text(prompt))
                 }
             },
@@ -997,21 +998,22 @@ internal object LLMEngineRuntime {
     }
 
     fun startGenerationWithAudio(prompt: String, audioPath: String, requestId: String, ownerId: String, promise: Promise) {
+        val resolvedAudioFile = AppCacheManager.resolveLocalFile(audioPath) ?: File(audioPath)
+        val resolvedAudioPath = resolvedAudioFile.absolutePath
         startGenerationInternal(
             requestId = requestId,
             ownerId = ownerId,
             needsAudioRestore = true,
-            leasedMediaPath = audioPath,
+            leasedMediaPath = resolvedAudioPath,
             buildContents = {
-                val audioFile = File(audioPath)
-                if (audioFile.exists() && audioFile.length() > 0) {
-                    Log.d(TAG, "Audio inference: using audio ${audioFile.absolutePath} (${audioFile.length()} bytes)")
+                if (resolvedAudioFile.exists() && resolvedAudioFile.length() > 0) {
+                    Log.d(TAG, "Audio inference: using audio ${resolvedAudioFile.absolutePath} (${resolvedAudioFile.length()} bytes)")
                     Contents.of(
-                        Content.AudioFile(audioFile.absolutePath),
+                        Content.AudioFile(resolvedAudioFile.absolutePath),
                         Content.Text(prompt)
                     )
                 } else {
-                    Log.w(TAG, "Audio fallback: audio not found at $audioPath — using text only")
+                    Log.w(TAG, "Audio fallback: audio not found at $resolvedAudioPath — using text only")
                     Contents.of(Content.Text(prompt))
                 }
             },

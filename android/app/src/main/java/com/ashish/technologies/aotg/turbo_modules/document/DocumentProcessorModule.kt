@@ -2,10 +2,13 @@ package com.ashish.technologies.aotg.turbo_modules.document
 
 import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
+import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.util.Log
 import com.ashish.technologies.aotg.NativeDocumentProcessorSpec
 import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
+import com.ashish.technologies.aotg.turbo_modules.llm.UriUtils
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
@@ -53,22 +56,60 @@ class DocumentProcessorModule(
 
     override fun getName(): String = NAME
 
+    private fun queryContentDisplayName(uri: Uri): String? {
+        return runCatching {
+            reactContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && !cursor.isNull(idx)) cursor.getString(idx) else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
     override fun processDocument(filePath: String, optionsJson: String, promise: Promise) {
         isCancelled.set(false)
-        val file = File(filePath)
-        
-        if (!file.exists()) {
-            promise.resolve(createErrorResult("DOCUMENT_NOT_FOUND", "File not found at $filePath"))
-            return
-        }
-        if (file.length() > MAX_FILE_SIZE_BYTES) {
-            promise.resolve(createErrorResult("DOCUMENT_TOO_LARGE", "File exceeds 50MB limit"))
-            return
-        }
-
-        AppCacheManager.acquirePathLease(file.absolutePath)
         coroutineScope.launch {
+            var tempCopiedFile: File? = null
+            var leasedPath: String? = null
             try {
+                val file: File = if (filePath.startsWith("content://")) {
+                    val contentUri = Uri.parse(filePath)
+                    val directPath = UriUtils.getPath(reactContext, contentUri)
+                    val directFile = directPath?.let { File(it) }?.takeIf {
+                        it.exists() && it.isFile && it.canRead() &&
+                            runCatching { FileInputStream(it).use { true } }.getOrDefault(false)
+                    }
+                    if (directFile != null) {
+                        directFile
+                    } else {
+                        val displayName = queryContentDisplayName(contentUri) ?: "document"
+                        AppCacheManager.copyStreamToMediaTemp(reactContext, contentUri, displayName).also {
+                            tempCopiedFile = it
+                        }
+                    }
+                } else {
+                    AppCacheManager.resolveLocalFile(filePath) ?: File(filePath)
+                }
+
+                if (!file.exists() || !file.isFile) {
+                    promise.resolve(createErrorResult("DOCUMENT_NOT_FOUND", "File not found at ${file.path}"))
+                    return@launch
+                }
+                if (!file.canRead()) {
+                    promise.resolve(createErrorResult("DOCUMENT_PERMISSION_DENIED", "Cannot read file at ${file.path}"))
+                    return@launch
+                }
+                if (file.length() > MAX_FILE_SIZE_BYTES) {
+                    promise.resolve(createErrorResult("DOCUMENT_TOO_LARGE", "File exceeds 50MB limit"))
+                    return@launch
+                }
+
+                leasedPath = file.absolutePath
+                AppCacheManager.acquirePathLease(leasedPath)
+
                 val mimeType = detectMimeType(file)
                 sendProgress("Detected file type: $mimeType", 0.05)
 
@@ -99,7 +140,10 @@ class DocumentProcessorModule(
                 Log.e(TAG, "Document processing error", e)
                 promise.resolve(createErrorResult("DOCUMENT_PROCESSING_FAILED", e.message ?: "Unknown error"))
             } finally {
-                AppCacheManager.releasePathLease(file.absolutePath)
+                if (!leasedPath.isNullOrBlank()) {
+                    AppCacheManager.releasePathLease(leasedPath)
+                }
+                tempCopiedFile?.delete()
             }
         }
     }
