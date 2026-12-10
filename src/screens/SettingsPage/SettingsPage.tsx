@@ -30,6 +30,7 @@ import { RootState } from '../../store/store';
 import {
     BackendType,
     ContextCap,
+    IdleUnloadMinutes,
     ResponseTone,
     hydrateInferencePrefs,
     hydratePreferredBackend,
@@ -38,9 +39,13 @@ import {
     resetInferencePrefs,
     setContextCap,
     setDocumentChunkSize,
+    setIdleUnloadMinutes,
     setPreferredBackend,
     setResponseTone,
     setTemperature,
+    setThermalGuard,
+    setUnloadOnBackground,
+    unloadModel,
 } from '../../store/slices/llmSlice';
 import { hydratePersonalization } from '../../store/slices/personalizationSlice';
 import {
@@ -51,7 +56,7 @@ import {
 import { formatPersonalizationContext } from '../../prompts/contextBuilders';
 import liveAudioService from '../../services/liveAudioService';
 import { ThemeMode, setTheme } from '../../store/slices/themeSlice';
-import LLMService from '../../services/llmService';
+import LLMService, { ThermalStatusInfo } from '../../services/llmService';
 import {
     clearAllSessions,
     deleteSession,
@@ -131,6 +136,23 @@ const TONE_OPTIONS: { key: ResponseTone; label: string }[] = [
     { key: 'concise', label: 'Concise' },
     { key: 'balanced', label: 'Balanced' },
     { key: 'detailed', label: 'Detailed' },
+];
+
+const IDLE_UNLOAD_OPTIONS: { key: IdleUnloadMinutes; label: string }[] = [
+    { key: 1, label: '1 min' },
+    { key: 2, label: '2 min' },
+    { key: 5, label: '5 min' },
+    { key: 0, label: 'Off' },
+];
+
+const BOOLEAN_TOGGLE_OPTIONS: { key: 'on' | 'off'; label: string }[] = [
+    { key: 'on', label: 'On' },
+    { key: 'off', label: 'Off' },
+];
+
+const THERMAL_GUARD_OPTIONS: { key: 'on' | 'off'; label: string }[] = [
+    { key: 'on', label: 'Auto' },
+    { key: 'off', label: 'Off' },
 ];
 
 const AMBIENT_START = { x: 0.5, y: 0 };
@@ -524,6 +546,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
 
     const currentThemeMode = useSelector((state: RootState) => state.theme.themeMode);
     const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
+    const loadedModelId = useSelector((state: RootState) => state.llm.loadedModelId);
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
     const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
     const liveTalk = useSelector((state: RootState) => state.liveTalk);
@@ -534,6 +557,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const temperature = inferencePrefs.temperature;
     const documentChunkSize = inferencePrefs.documentChunkSize;
     const responseTone = inferencePrefs.responseTone;
+    const idleUnloadMinutes = inferencePrefs.idleUnloadMinutes ?? 2;
+    const unloadOnBackground = inferencePrefs.unloadOnBackground ?? true;
+    const thermalGuard = inferencePrefs.thermalGuard ?? true;
 
     const [toolsEnabledState, setToolsEnabledState] = useState(false);
     const [modelsDirectory, setModelsDirectory] = useState('');
@@ -541,6 +567,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const [savedChatCount, setSavedChatCount] = useState(0);
     const [cacheSizeBytes, setCacheSizeBytes] = useState(0);
     const [isClearingCache, setIsClearingCache] = useState(false);
+    const [isUnloadingNow, setIsUnloadingNow] = useState(false);
+    const [thermalStatus, setThermalStatus] = useState<ThermalStatusInfo>({
+        status: 0,
+        label: 'Cool',
+        headroom: -1,
+        isThrottling: false,
+        isSevere: false,
+    });
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const syncAssistantInstructions = useCallback(
@@ -633,9 +667,35 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         };
         refreshCacheSize();
 
+        const refreshThermal = () => {
+            if (typeof LLMService.getThermalStatus !== 'function') return;
+            LLMService.getThermalStatus()
+                .then(info => {
+                    if (!cancelled && info) setThermalStatus(info);
+                })
+                .catch(() => {});
+        };
+        refreshThermal();
+
+        const unsubThermal =
+            typeof LLMService.onThermalStateChanged === 'function'
+                ? LLMService.onThermalStateChanged(ev => {
+                      if (!cancelled) {
+                          setThermalStatus({
+                              status: ev.status,
+                              label: ev.label,
+                              headroom: ev.headroom,
+                              isThrottling: ev.isThrottling,
+                              isSevere: ev.isSevere,
+                          });
+                      }
+                  })
+                : () => {};
+
         const appStateSub = AppState.addEventListener('change', nextState => {
             if (nextState === 'active') {
                 refreshCacheSize();
+                refreshThermal();
             }
         });
 
@@ -643,6 +703,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
             cancelled = true;
             unsubTools();
             unsubSessions();
+            unsubThermal();
             appStateSub.remove();
             if (copyTimerRef.current) {
                 clearTimeout(copyTimerRef.current);
@@ -746,6 +807,49 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         [dispatch],
     );
 
+    const handleSelectIdleUnload = useCallback(
+        (minutes: IdleUnloadMinutes) => {
+            dispatch(setIdleUnloadMinutes(minutes));
+            if (typeof LLMService.setLifecycleConfig === 'function') {
+                LLMService.setLifecycleConfig(minutes, unloadOnBackground, thermalGuard).catch(() => {});
+            }
+        },
+        [dispatch, thermalGuard, unloadOnBackground],
+    );
+
+    const handleSelectBackgroundUnload = useCallback(
+        (choice: 'on' | 'off') => {
+            const nextVal = choice === 'on';
+            dispatch(setUnloadOnBackground(nextVal));
+            if (typeof LLMService.setLifecycleConfig === 'function') {
+                LLMService.setLifecycleConfig(idleUnloadMinutes, nextVal, thermalGuard).catch(() => {});
+            }
+        },
+        [dispatch, idleUnloadMinutes, thermalGuard],
+    );
+
+    const handleSelectThermalGuard = useCallback(
+        (choice: 'on' | 'off') => {
+            const nextVal = choice === 'on';
+            dispatch(setThermalGuard(nextVal));
+            if (typeof LLMService.setLifecycleConfig === 'function') {
+                LLMService.setLifecycleConfig(idleUnloadMinutes, unloadOnBackground, nextVal).catch(() => {});
+            }
+        },
+        [dispatch, idleUnloadMinutes, unloadOnBackground],
+    );
+
+    const handleUnloadModelNow = useCallback(async () => {
+        if (isUnloadingNow) return;
+        setIsUnloadingNow(true);
+        try {
+            await LLMService.unloadModel();
+            dispatch(unloadModel());
+        } finally {
+            setIsUnloadingNow(false);
+        }
+    }, [dispatch, isUnloadingNow]);
+
     const handleCopyPath = useCallback(() => {
         if (!modelsDirectory) return;
         Clipboard.setString(modelsDirectory);
@@ -807,6 +911,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                         dispatch(setTheme('system'));
                         dispatch(setPreferredBackend('AUTO'));
                         dispatch(resetInferencePrefs());
+                        if (typeof LLMService.setLifecycleConfig === 'function') {
+                            LLMService.setLifecycleConfig(2, true, true).catch(() => {});
+                        }
                         syncAssistantInstructions('concise', personalization);
                     },
                 },
@@ -1164,6 +1271,74 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                             isDark={isDark}
                             accessibilityLabel="Document Chunk Size"
                         />
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                            Idle Auto-Unload
+                        </Text>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Frees RAM and GPU/NPU after inactivity; next chat reloads automatically from cache
+                        </Text>
+                        <MonochromeSegmentedPills
+                            options={IDLE_UNLOAD_OPTIONS}
+                            selectedKey={idleUnloadMinutes}
+                            onSelect={handleSelectIdleUnload}
+                            isDark={isDark}
+                            accessibilityLabel="Idle Auto-Unload"
+                        />
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                            Background &amp; Screen-Off Cooldown
+                        </Text>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Releases idle model 15s after leaving the app or 10s after screen lock
+                        </Text>
+                        <MonochromeSegmentedPills
+                            options={BOOLEAN_TOGGLE_OPTIONS}
+                            selectedKey={unloadOnBackground ? 'on' : 'off'}
+                            onSelect={handleSelectBackgroundUnload}
+                            isDark={isDark}
+                            accessibilityLabel="Background and Screen-Off Cooldown"
+                        />
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <View style={styles.metricHeaderRow}>
+                            <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                                Thermal Guard
+                            </Text>
+                            <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
+                                {thermalStatus.label}
+                            </Text>
+                        </View>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Monitors Android thermal headroom to cool idle models and prevent throttling
+                        </Text>
+                        <MonochromeSegmentedPills
+                            options={THERMAL_GUARD_OPTIONS}
+                            selectedKey={thermalGuard ? 'on' : 'off'}
+                            onSelect={handleSelectThermalGuard}
+                            isDark={isDark}
+                            accessibilityLabel="Thermal Guard"
+                        />
+
+                        {loadedModelId ? (
+                            <Pressable
+                                testID="settings-unload-model-btn"
+                                onPress={handleUnloadModelNow}
+                                disabled={isUnloadingNow}
+                                accessibilityRole="button"
+                                accessibilityLabel="Unload Model from RAM"
+                                style={[
+                                    styles.purgeButton,
+                                    styles.unloadModelButton,
+                                    monochromeTheme.pillIdle,
+                                ]}>
+                                <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                    {isUnloadingNow ? 'Unloading Model...' : 'Unload Model from RAM'}
+                                </Text>
+                            </Pressable>
+                        ) : null}
                     </GlassCategorySection>
 
                     {/* 3. Voice & Hands-Free Assistant */}
@@ -1566,6 +1741,9 @@ const styles = StyleSheet.create({
     },
     clearCacheButton: {
         marginBottom: 10,
+    },
+    unloadModelButton: {
+        marginTop: 14,
     },
     purgeButton: {
         flexDirection: 'row',

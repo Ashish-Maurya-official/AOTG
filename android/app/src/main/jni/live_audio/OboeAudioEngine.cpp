@@ -788,6 +788,7 @@ void OboeAudioEngine::vadLoop() {
     float smoothedMicLevel = 0.0f;
     float smoothedSpeakerLevel = 0.0f;
     int64_t lastLevelEmitMs = 0;
+    uint32_t standbySilentFrames = 0;
     int32_t prevObservedEpoch = currentTurnEpoch_.load(std::memory_order_acquire);
     EngineState prevLoopState = EngineState::Idle;
 
@@ -893,13 +894,25 @@ void OboeAudioEngine::vadLoop() {
         echoReferenceRms = std::max(std::max(speakerRms, speakerEnv), echoReferenceRms * 0.80f);
 
         float vadProb = 0.0f;
-        if (callbacks_.evaluateVad) {
-            vadProb = callbacks_.evaluateVad(input576.data(), kVadTotalSamples);
+        const bool standbyQuietFrame =
+            standbyOnly_.load(std::memory_order_acquire) &&
+            !inSpeech &&
+            frameRms < 0.0012f;
+        if (standbyQuietFrame) {
+            ++standbySilentFrames;
         } else {
-            vadProb = -1.0f;
+            standbySilentFrames = 0;
         }
-        if (vadProb < 0.0f) {
-            vadProb = fallbackDspVad(frame512.data(), kVadFrameSamples, noiseFloorRms);
+        const bool runVadInference = !standbyQuietFrame || (standbySilentFrames % 16 == 0);
+        if (runVadInference) {
+            if (callbacks_.evaluateVad) {
+                vadProb = callbacks_.evaluateVad(input576.data(), kVadTotalSamples);
+            } else {
+                vadProb = -1.0f;
+            }
+            if (vadProb < 0.0f) {
+                vadProb = fallbackDspVad(frame512.data(), kVadFrameSamples, noiseFloorRms);
+            }
         }
 
         // Throttle onAudioLevel to ~30Hz (33ms minimum spacing)

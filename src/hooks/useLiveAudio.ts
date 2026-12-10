@@ -128,6 +128,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   ttsEnginePrefRef.current = liveTalk.ttsEnginePref;
   const selectedVoiceIdRef = useRef<string>(liveTalk.selectedVoiceId);
   selectedVoiceIdRef.current = liveTalk.selectedVoiceId;
+  const isAppActiveRef = useRef(
+    AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+  );
   const languagePrefRef = useRef<LiveLanguage>(liveTalk.language);
   languagePrefRef.current = liveTalk.language;
   const ttsModelsRef = useRef(liveTalk.ttsModels);
@@ -217,6 +220,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     }
     const subs = [
       liveAudioService.onAudioLevel((ev) => {
+        if (!isAppActiveRef.current) {
+          return;
+        }
         micLevelSV.value = withTiming(ev.micLevel, { duration: 45 });
         speakerLevelSV.value = withTiming(ev.speakerLevel, { duration: 45 });
         if (speechActiveRef.current !== ev.speechActive) {
@@ -432,8 +438,13 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     });
 
     const appStateSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') {
+      const active = nextState === 'active';
+      isAppActiveRef.current = active;
+      if (active) {
         rehydrateActiveSession(false).catch(() => {});
+      } else {
+        micLevelSV.value = 0;
+        speakerLevelSV.value = 0;
       }
     });
 

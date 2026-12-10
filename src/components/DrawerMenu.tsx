@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {
+    AppState,
     BackHandler,
     FlatList,
     Image,
@@ -473,7 +474,7 @@ const DrawerTelemetryFooter = memo(
                     {/* One UI-inspired Fluid Monochrome Progress Bar */}
                     <OneUiFluidProgressBar
                         progress={telemetry.usedPercentage}
-                        active={isModelActiveInMemory}
+                        active={isModelActiveInMemory && isPollActive}
                         isDark={isDark}
                         testID="drawer-ram-progress"
                     />
@@ -745,6 +746,18 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     const [renameDraft, setRenameDraft] = useState('');
     const [isPointerActive, setIsPointerActive] = useState(isVisible);
     const [isOpenSettled, setIsOpenSettled] = useState(isVisible);
+    const [isAppActive, setIsAppActive] = useState(
+        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+    );
+
+    useEffect(() => {
+        const sub = AppState.addEventListener('change', (nextState) => {
+            setIsAppActive(nextState === 'active');
+        });
+        return () => {
+            sub.remove();
+        };
+    }, []);
 
     const historyReqSeqRef = useRef(0);
     const isClosingRef = useRef(false);
@@ -1502,7 +1515,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                 resizeMode="contain"
                             />
                             <NeuralPulseDot
-                                active={isOpenSettled}
+                                active={isOpenSettled && isVisible && isAppActive}
                                 dotStyle={
                                     isModelActiveInMemory
                                         ? themeStyles.dotActive
@@ -1688,7 +1701,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
                 {/* Isolated Telemetry & Device Controls Footer */}
                 <DrawerTelemetryFooter
-                    isPollActive={isVisible && isOpenSettled}
+                    isPollActive={isVisible && isOpenSettled && isAppActive}
                     isDark={isDark}
                     primaryInk={primaryInk}
                     mutedInk={mutedInk}

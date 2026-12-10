@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Dimensions, LayoutChangeEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, View } from 'react-native';
+import { AppState, Dimensions, LayoutChangeEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, {
   Easing,
@@ -65,6 +65,7 @@ interface ShimmerStepTextProps {
   textStyle: StyleProp<TextStyle>;
   surfaceColor: string;
   isDark: boolean;
+  active?: boolean;
   ellipsizeMode?: 'head' | 'middle' | 'tail' | 'clip';
 }
 
@@ -73,15 +74,19 @@ const ShimmerStepText = memo(({
   textStyle,
   surfaceColor,
   isDark,
+  active = true,
   ellipsizeMode = 'tail',
 }: ShimmerStepTextProps) => {
   const widthSV = useSharedValue(0);
   const phaseSV = useSharedValue(0);
 
   useEffect(() => {
-    const easing = typeof Easing?.inOut === 'function' ? Easing.inOut(Easing.ease) : undefined;
     cancelAnimation(phaseSV);
     phaseSV.value = 0;
+    if (!active) {
+      return undefined;
+    }
+    const easing = typeof Easing?.inOut === 'function' ? Easing.inOut(Easing.ease) : undefined;
     phaseSV.value = withRepeat(
       withSequence(
         withTiming(1, {
@@ -96,7 +101,7 @@ const ShimmerStepText = memo(({
     return () => {
       cancelAnimation(phaseSV);
     };
-  }, [phaseSV]);
+  }, [active, phaseSV]);
 
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => {
@@ -288,6 +293,18 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
   const lastVisitShownAtRef = useRef(0);
   const currentVisitSiteRef = useRef<VisitingSiteInfo | null>(null);
   const [currentVisitSite, setCurrentVisitSite] = useState<VisitingSiteInfo | null>(null);
+  const [isAppActive, setIsAppActive] = useState(
+    () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+  );
+
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (nextState) => {
+      setIsAppActive(nextState === 'active');
+    });
+    return () => {
+      sub.remove();
+    };
+  }, []);
 
   const initialVisitFallback = useMemo<VisitingSiteInfo | null>(() => {
     if (!isVisitRunning || !activity) return null;
@@ -417,11 +434,14 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
     };
 
     syncElapsed();
+    if (!isAppActive) {
+      return undefined;
+    }
     const timerId = setInterval(syncElapsed, 1000);
     return () => {
       clearInterval(timerId);
     };
-  }, [explicitStartMs, isThinkingRunning, thinkingGenId]);
+  }, [explicitStartMs, isAppActive, isThinkingRunning, thinkingGenId]);
   const domainGroups = useMemo(
     () => (activity?.sources?.length ? groupSourcesByDomain(activity.sources) : []),
     [activity?.sources]
@@ -486,6 +506,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
           textStyle={textStyle}
           surfaceColor={surfaceColor}
           isDark={themeMode === 'dark'}
+          active={isAppActive}
         />
         <WebsiteFavicon
           url={site.url}
@@ -499,6 +520,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
             textStyle={textStyle}
             surfaceColor={surfaceColor}
             isDark={themeMode === 'dark'}
+            active={isAppActive}
             ellipsizeMode="middle"
           />
         </View>
@@ -533,6 +555,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
                 textStyle={styles.chatSingleText}
                 surfaceColor={colors.background}
                 isDark={themeMode === 'dark'}
+                active={isAppActive}
               />
             ) : (
               <Text style={[styles.chatSingleText, { color: textColor }]} numberOfLines={1}>
@@ -573,6 +596,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
                 textStyle={styles.liveStepText}
                 surfaceColor={liveSurfaceColor}
                 isDark={themeMode === 'dark'}
+                active={isAppActive}
               />
             ) : (
               <Text style={[styles.liveStepText, { color: isErrorLike ? colors.error : colors.text }]} numberOfLines={1}>

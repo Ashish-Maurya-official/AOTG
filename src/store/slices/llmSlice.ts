@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 export type ContextCap = 2048 | 4096 | 8192;
 export type StreamingMode = 'Smooth Typewriter' | 'Instant Block';
 export type ResponseTone = 'concise' | 'balanced' | 'detailed';
+export type IdleUnloadMinutes = 0 | 1 | 2 | 5;
 
 export interface InferencePrefs {
   contextCap: ContextCap;
@@ -12,6 +13,9 @@ export interface InferencePrefs {
   streamingMode: StreamingMode;
   responseTone: ResponseTone;
   thinkingEnabled: boolean;
+  idleUnloadMinutes: IdleUnloadMinutes;
+  unloadOnBackground: boolean;
+  thermalGuard: boolean;
 }
 
 export const INFERENCE_PREFS_STORAGE_KEY = '@aotg/inference_prefs';
@@ -24,6 +28,9 @@ export const DEFAULT_INFERENCE_PREFS: InferencePrefs = {
   streamingMode: 'Smooth Typewriter',
   responseTone: 'concise',
   thinkingEnabled: false,
+  idleUnloadMinutes: 2,
+  unloadOnBackground: true,
+  thermalGuard: true,
 };
 
 function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
@@ -53,7 +60,32 @@ function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
     typeof candidate.thinkingEnabled === 'boolean'
       ? candidate.thinkingEnabled
       : DEFAULT_INFERENCE_PREFS.thinkingEnabled;
-  return { contextCap, temperature, documentChunkSize, streamingMode, responseTone, thinkingEnabled };
+  const idleUnloadMinutes: IdleUnloadMinutes =
+    candidate.idleUnloadMinutes === 0 ||
+    candidate.idleUnloadMinutes === 1 ||
+    candidate.idleUnloadMinutes === 2 ||
+    candidate.idleUnloadMinutes === 5
+      ? candidate.idleUnloadMinutes
+      : DEFAULT_INFERENCE_PREFS.idleUnloadMinutes;
+  const unloadOnBackground =
+    typeof candidate.unloadOnBackground === 'boolean'
+      ? candidate.unloadOnBackground
+      : DEFAULT_INFERENCE_PREFS.unloadOnBackground;
+  const thermalGuard =
+    typeof candidate.thermalGuard === 'boolean'
+      ? candidate.thermalGuard
+      : DEFAULT_INFERENCE_PREFS.thermalGuard;
+  return {
+    contextCap,
+    temperature,
+    documentChunkSize,
+    streamingMode,
+    responseTone,
+    thinkingEnabled,
+    idleUnloadMinutes,
+    unloadOnBackground,
+    thermalGuard,
+  };
 }
 
 export async function loadPersistedInferencePrefs(): Promise<InferencePrefs> {
@@ -2881,6 +2913,25 @@ const llmSlice = createSlice({
       state.inferencePrefs.thinkingEnabled = Boolean(action.payload);
       savePersistedInferencePrefs({ ...state.inferencePrefs });
     },
+    setIdleUnloadMinutes: (state, action: PayloadAction<IdleUnloadMinutes>) => {
+      if (
+        action.payload === 0 ||
+        action.payload === 1 ||
+        action.payload === 2 ||
+        action.payload === 5
+      ) {
+        state.inferencePrefs.idleUnloadMinutes = action.payload;
+        savePersistedInferencePrefs({ ...state.inferencePrefs });
+      }
+    },
+    setUnloadOnBackground: (state, action: PayloadAction<boolean>) => {
+      state.inferencePrefs.unloadOnBackground = Boolean(action.payload);
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
+    setThermalGuard: (state, action: PayloadAction<boolean>) => {
+      state.inferencePrefs.thermalGuard = Boolean(action.payload);
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
     resetInferencePrefs: (state) => {
       state.inferencePrefs = { ...DEFAULT_INFERENCE_PREFS };
       savePersistedInferencePrefs(state.inferencePrefs);
@@ -2919,6 +2970,9 @@ export const {
   setStreamingMode,
   setResponseTone,
   setThinkingEnabled,
+  setIdleUnloadMinutes,
+  setUnloadOnBackground,
+  setThermalGuard,
   resetInferencePrefs,
 } = llmSlice.actions;
 

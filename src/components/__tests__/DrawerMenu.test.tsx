@@ -310,6 +310,14 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         expect(closedRoot.props.pointerEvents).toBe('none');
         expect(closedRoot.props.accessibilityElementsHidden).toBe(true);
 
+        // Even with a model loaded in RAM, offscreen drawer keeps OneUiFluidProgressBar inactive
+        act(() => {
+            store.dispatch(setLoadedModel({ modelId: AVAILABLE_MODELS[0].id, backend: 'GPU' }));
+        });
+        expect(
+            renderer.root.findByProps({ testID: 'drawer-ram-progress' }).props.active,
+        ).toBe(false);
+
         // Open drawer
         await act(async () => {
             renderer.update(

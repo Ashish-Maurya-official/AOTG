@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import Reanimated, {
     Easing,
     cancelAnimation,
@@ -34,10 +34,22 @@ const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = fal
 
     const startMsRef = useRef<number | null>(startedAt ?? (isStreaming ? Date.now() : null));
     const wasStreamingRef = useRef(isStreaming);
+    const [isAppActive, setIsAppActive] = useState(
+        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+    );
     const [elapsedSec, setElapsedSec] = useState(() =>
         isStreaming && startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0,
     );
     const [completedSec, setCompletedSec] = useState<number | null>(null);
+
+    useEffect(() => {
+        const sub = AppState.addEventListener('change', (nextState) => {
+            setIsAppActive(nextState === 'active');
+        });
+        return () => {
+            sub.remove();
+        };
+    }, []);
 
     useEffect(() => {
         if (isStreaming) {
@@ -48,6 +60,9 @@ const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = fal
                 setElapsedSec(Math.max(0, Math.floor((Date.now() - baseStart) / 1000)));
             };
             syncElapsed();
+            if (!isAppActive) {
+                return undefined;
+            }
             const timerId = setInterval(syncElapsed, 1000);
             return () => {
                 clearInterval(timerId);
@@ -62,7 +77,7 @@ const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = fal
             }
         }
         return undefined;
-    }, [isStreaming, startedAt]);
+    }, [isAppActive, isStreaming, startedAt]);
 
     useEffect(() => {
         return () => {

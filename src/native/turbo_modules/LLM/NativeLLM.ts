@@ -23,6 +23,14 @@ export interface ContextUsage {
   isLoaded: boolean;
 }
 
+export interface ThermalStatusInfo {
+  status: number;
+  label: string;
+  headroom: number;
+  isThrottling: boolean;
+  isSevere: boolean;
+}
+
 export interface Spec extends TurboModule {
   downloadModel(modelId: string, url: string, fileName: string): Promise<string>;
   pauseDownload(modelId: string): Promise<boolean>;
@@ -62,6 +70,8 @@ export interface Spec extends TurboModule {
   configureConversation(configJson: string): Promise<boolean>;
   runStatelessTurn(prompt: string, configJson: string, requestId: string): Promise<string>;
   unloadModel(): Promise<boolean>;
+  setLifecycleConfig(idleMinutes: number, unloadInBackground: boolean, thermalGuard: boolean): Promise<boolean>;
+  getThermalStatus(): Promise<ThermalStatusInfo>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

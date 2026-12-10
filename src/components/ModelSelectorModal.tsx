@@ -266,6 +266,7 @@ interface ModelItemProps {
     isCustomModel: boolean;
     exportProgress?: number | null;
     isOtherLoading?: boolean;
+    isVisualActive?: boolean;
     isTablet: boolean;
     isDark: boolean;
     primaryInk: string;
@@ -294,6 +295,7 @@ const ModelItem = memo(
         isCustomModel,
         exportProgress = null,
         isOtherLoading = false,
+        isVisualActive = true,
         isTablet,
         isDark,
         primaryInk,
@@ -662,7 +664,7 @@ const ModelItem = memo(
 
                             <ColorOsWaveProgressBar
                                 progress={clampedProgress}
-                                active={isDownloading}
+                                active={isDownloading && isVisualActive}
                                 paused={isPaused}
                                 isDark={isDark}
                                 testID={`model-wave-progress-${model.id}`}
@@ -782,7 +784,7 @@ const ModelItem = memo(
                                 </Text>
                             </View>
                             <OrbProgressBar
-                                active
+                                active={isVisualActive}
                                 mode="loading"
                                 isDark={isDark}
                                 cardVariant="idle"
@@ -819,7 +821,7 @@ const ModelItem = memo(
                                         ) : null}
                                     </View>
                                     <OrbProgressBar
-                                        active
+                                        active={isVisualActive}
                                         mode="unloading"
                                         isDark={isDark}
                                         cardVariant="loaded"
@@ -922,6 +924,18 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
 
     const [activeCategory, setActiveCategory] = useState<CategoryFilter>('all');
     const [isOpenSettled, setIsOpenSettled] = useState(false);
+    const [isAppActive, setIsAppActive] = useState(
+        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+    );
+
+    useEffect(() => {
+        const sub = AppState.addEventListener('change', (nextState) => {
+            setIsAppActive(nextState === 'active');
+        });
+        return () => {
+            sub.remove();
+        };
+    }, []);
 
     const listDropSV = useSharedValue(1);
     const listDropAnimStyle = useAnimatedStyle(
@@ -2179,6 +2193,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     isCustomModel={customModelIds.has(item.id)}
                     exportProgress={exportState?.modelId === item.id ? exportState.progress : null}
                     isOtherLoading={!!loadingModelId && loadingModelId !== item.id}
+                    isVisualActive={visible && isAppActive}
                     isTablet={isTablet}
                     isDark={isDark}
                     primaryInk={primaryInk}
@@ -2206,6 +2221,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             customModelIds,
             exportState,
             loadingModelId,
+            visible,
+            isAppActive,
             isTablet,
             isDark,
             primaryInk,

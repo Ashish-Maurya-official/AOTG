@@ -18,6 +18,7 @@ import com.ashish.technologies.aotg.services.ModelDownloadHelpers
 import com.ashish.technologies.aotg.services.ModelDownloadService
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.BaseActivityEventListener
+import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.WritableMap
@@ -38,7 +39,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class LLMModule(
     private val reactContext: ReactApplicationContext
-) : NativeLLMSpec(reactContext) {
+) : NativeLLMSpec(reactContext), LifecycleEventListener {
 
     companion object {
         const val NAME = "LLM"
@@ -50,6 +51,8 @@ class LLMModule(
         const val EVENT_ON_GENERATION_ERROR = "onGenerationError"
         const val EVENT_ON_GENERATION_STOPPED = "onGenerationStopped"
         const val EVENT_ON_MODEL_LOADED = "onModelLoaded"
+        const val EVENT_ON_MODEL_UNLOADED = "onModelUnloaded"
+        const val EVENT_ON_THERMAL_STATE_CHANGED = "onThermalStateChanged"
 
         // Download & Export Events
         const val EVENT_ON_DOWNLOAD_PROGRESS = "onDownloadProgress"
@@ -128,6 +131,23 @@ class LLMModule(
                 putString("requestedBackend", requestedBackend)
                 putString("actualBackend", actualBackend)
                 putBoolean("wasFallback", wasFallback)
+            })
+        }
+
+        override fun emitModelUnloaded(modelPath: String, reason: String) {
+            sendEvent(EVENT_ON_MODEL_UNLOADED, Arguments.createMap().apply {
+                putString("modelPath", modelPath)
+                putString("reason", reason)
+            })
+        }
+
+        override fun emitThermalStateChanged(status: Int, label: String, headroom: Float) {
+            sendEvent(EVENT_ON_THERMAL_STATE_CHANGED, Arguments.createMap().apply {
+                putInt("status", status)
+                putString("label", label)
+                putDouble("headroom", if (headroom.isNaN()) -1.0 else headroom.toDouble())
+                putBoolean("isThrottling", status >= 2)
+                putBoolean("isSevere", status >= 3)
             })
         }
     }
@@ -228,16 +248,28 @@ class LLMModule(
         LLMEngineRuntime.init(reactContext)
         LLMEngineRuntime.attachEventSink(runtimeEventSink)
         reactContext.addActivityEventListener(exportActivityEventListener)
+        reactContext.addLifecycleEventListener(this)
         ModelDownloadService.setEventListener(downloadEventListener)
     }
 
     override fun getName(): String = NAME
+
+    override fun onHostResume() {
+        LLMEngineRuntime.onAppForegrounded()
+    }
+
+    override fun onHostPause() {
+        LLMEngineRuntime.onAppBackgrounded()
+    }
+
+    override fun onHostDestroy() = Unit
 
     override fun invalidate() {
         LLMEngineRuntime.detachEventSink(runtimeEventSink)
         LLMEngineRuntime.onUiModuleInvalidated()
         ModelDownloadService.clearEventListenerIfMatches(downloadEventListener)
         reactContext.removeActivityEventListener(exportActivityEventListener)
+        reactContext.removeLifecycleEventListener(this)
         synchronized(exportLock) {
             pendingExportPromise?.reject("ERR_CANCELLED", "Export cancelled")
             pendingExportPromise = null
@@ -778,6 +810,16 @@ class LLMModule(
 
     override fun unloadModel(promise: Promise) =
         LLMEngineRuntime.unloadModel(promise)
+
+    override fun setLifecycleConfig(
+        idleMinutes: Double,
+        unloadInBackground: Boolean,
+        thermalGuard: Boolean,
+        promise: Promise
+    ) = LLMEngineRuntime.setLifecycleConfig(idleMinutes.toInt(), unloadInBackground, thermalGuard, promise)
+
+    override fun getThermalStatus(promise: Promise) =
+        LLMEngineRuntime.getThermalStatus(promise)
 
     override fun addListener(eventName: String) {
         listenerCount++

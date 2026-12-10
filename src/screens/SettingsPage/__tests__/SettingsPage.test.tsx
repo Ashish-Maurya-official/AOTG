@@ -111,12 +111,26 @@ jest.mock('react-native-reanimated', () => {
 const mockGetModelsDirectory = jest.fn(async () => '/data/user/0/ai.aotg.mobile/files/models');
 const mockGetCacheSizeBytes = jest.fn(async () => 536870912); // 512.0 MB
 const mockClearAppCache = jest.fn(async () => 0);
+const mockSetLifecycleConfig = jest.fn(async (_idle: number, _bg: boolean, _thermal: boolean) => true);
+const mockGetThermalStatus = jest.fn(async () => ({
+  status: 1,
+  label: 'Warm',
+  headroom: 0.85,
+  isThrottling: false,
+  isSevere: false,
+}));
+const mockUnloadModel = jest.fn(async () => true);
 jest.mock('../../../services/llmService', () => ({
   __esModule: true,
   default: {
     getModelsDirectory: () => mockGetModelsDirectory(),
     getCacheSizeBytes: () => mockGetCacheSizeBytes(),
     clearAppCache: () => mockClearAppCache(),
+    setLifecycleConfig: (idleMinutes: number, unloadInBackground: boolean, thermalGuard: boolean) =>
+      mockSetLifecycleConfig(idleMinutes, unloadInBackground, thermalGuard),
+    getThermalStatus: () => mockGetThermalStatus(),
+    onThermalStateChanged: jest.fn(() => () => {}),
+    unloadModel: () => mockUnloadModel(),
   },
 }));
 
@@ -164,7 +178,13 @@ jest.mock('../../../components/AssistantSettingsSection', () => {
 });
 
 import SettingsPage from '../SettingsPage';
-import llmReducer, { DEFAULT_INFERENCE_PREFS, syncModelStatus } from '../../../store/slices/llmSlice';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import llmReducer, {
+  DEFAULT_INFERENCE_PREFS,
+  loadPersistedInferencePrefs,
+  setLoadedModel,
+  syncModelStatus,
+} from '../../../store/slices/llmSlice';
 import themeReducer from '../../../store/slices/themeSlice';
 import liveTalkReducer from '../../../store/slices/liveTalkSlice';
 import personalizationReducer from '../../../store/slices/personalizationSlice';
@@ -508,6 +528,65 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     expect(collectText(tree.root)).toContain('0.0 MB');
 
     alertSpy.mockRestore();
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('migrates persisted inferencePrefs safely and updates idle/thermal engine controls', async () => {
+    const mockedStorage = jest.mocked(AsyncStorage);
+    mockedStorage.getItem.mockResolvedValueOnce(
+      JSON.stringify({ contextCap: 2048, temperature: 0.5, responseTone: 'detailed' }),
+    );
+    const migrated = await loadPersistedInferencePrefs();
+    expect(migrated).toEqual({
+      ...DEFAULT_INFERENCE_PREFS,
+      contextCap: 2048,
+      temperature: 0.5,
+      responseTone: 'detailed',
+      idleUnloadMinutes: 2,
+      unloadOnBackground: true,
+      thermalGuard: true,
+    });
+
+    const store = createTestStore();
+    store.dispatch(setLoadedModel({ modelId: 'gemma-4-e2b-it-litert-lm', backend: 'GPU' }));
+
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} initialCategory="engine" />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(collectText(tree.root)).toContain('Idle Auto-Unload');
+    expect(collectText(tree.root)).toContain('Thermal Guard');
+    expect(collectText(tree.root)).toContain('Warm');
+
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: '1 min' }).props.onPress();
+    });
+    expect(store.getState().llm.inferencePrefs.idleUnloadMinutes).toBe(1);
+    expect(mockSetLifecycleConfig).toHaveBeenCalledWith(1, true, true);
+
+    act(() => {
+      tree.root
+        .findByProps({ testID: 'settings-category-body-engine' })
+        .findAllByProps({ accessibilityLabel: 'Off' })[0]
+        .props.onPress();
+    });
+    expect(store.getState().llm.inferencePrefs.idleUnloadMinutes).toBe(0);
+
+    await act(async () => {
+      await tree.root.findByProps({ testID: 'settings-unload-model-btn' }).props.onPress();
+    });
+    expect(mockUnloadModel).toHaveBeenCalledTimes(1);
+    expect(store.getState().llm.loadedModelId).toBeNull();
+
     act(() => {
       tree.unmount();
     });

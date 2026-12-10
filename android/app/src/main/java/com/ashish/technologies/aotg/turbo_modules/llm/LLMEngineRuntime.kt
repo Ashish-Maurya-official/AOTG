@@ -1,11 +1,20 @@
 package com.ashish.technologies.aotg.turbo_modules.llm
 
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Debug
+import android.os.PowerManager
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.services.ModelDownloadService
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsRuntime
+import com.ashish.technologies.aotg.turbo_modules.agenttools.SilentWebRenderer
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAssistantConfigStore
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 import com.facebook.react.bridge.Arguments
@@ -29,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -43,6 +53,7 @@ import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Process-lifetime singleton owning the LiteRT-LM [Engine], [Conversation],
@@ -54,6 +65,11 @@ internal object LLMEngineRuntime {
     private const val TAG = "LLMEngineRuntime"
     const val MAX_NUM_TOKENS = 16384
     private const val STOP_TIMEOUT_MS = 8000L
+    private const val DEFAULT_IDLE_UNLOAD_MS = 120_000L
+    private const val BACKGROUND_GRACE_MS = 15_000L
+    private const val SCREEN_OFF_GRACE_MS = 10_000L
+    private const val MODERATE_THERMAL_IDLE_CAP_MS = 20_000L
+    private const val SEVERE_THERMAL_CONTEXT_CAP = 2048
 
     internal data class LiveTurnMessage(
         val role: String,
@@ -92,6 +108,8 @@ internal object LLMEngineRuntime {
         fun emitGenerationError(requestId: String, error: String)
         fun emitGenerationStopped(requestId: String, reason: String, partialText: String)
         fun emitModelLoaded(modelPath: String, requestedBackend: String, actualBackend: String, wasFallback: Boolean)
+        fun emitModelUnloaded(modelPath: String, reason: String)
+        fun emitThermalStateChanged(status: Int, label: String, headroom: Float)
     }
 
     private class GenerationSession(
@@ -148,13 +166,308 @@ internal object LLMEngineRuntime {
     @Volatile private var engineLoadedByAssistant: Boolean = false
     @Volatile private var prewarmJob: Job? = null
 
+    @Volatile private var idleUnloadTimeoutMs: Long = DEFAULT_IDLE_UNLOAD_MS
+    @Volatile private var unloadOnBackground: Boolean = true
+    @Volatile private var thermalAutoCooldown: Boolean = true
+    @Volatile private var pendingThermalUnload: Boolean = false
+    @Volatile private var idleUnloadJob: Job? = null
+    @Volatile private var backgroundUnloadJob: Job? = null
+    @Volatile private var isAppForeground: Boolean = false
+    @Volatile private var isScreenOff: Boolean = false
+    @Volatile private var lastHeadroom: Float = Float.NaN
+    private val currentThermalStatus = AtomicInteger(0)
+    private val monitorsRegistered = AtomicBoolean(false)
+    private var thermalListener: Any? = null
+
     fun init(context: Context) {
-        appContext = context.applicationContext
+        val appCtx = context.applicationContext
+        appContext = appCtx
         AppCacheManager.configureWorkloadHooks(
             isBusy = { isBusyForMaintenance() },
             activeSpeechDownloads = { LiveTalkCoordinator.getActiveSpeechDownloadIds() },
             isPhononDownloading = { LiveTalkCoordinator.isPhononDownloading() }
         )
+        registerLifecycleMonitors(appCtx)
+    }
+
+    internal fun shouldReleaseOnTrimMemory(level: Int): Boolean =
+        (level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW until ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+
+    internal fun thermalStatusLabel(status: Int): String = when {
+        status >= 4 -> "Critical"
+        status == 3 -> "Hot"
+        status == 2 -> "Moderate"
+        status == 1 -> "Warm"
+        else -> "Cool"
+    }
+
+    internal fun computeEffectiveIdleDelayMs(
+        configuredIdleMs: Long,
+        thermalStatus: Int,
+        thermalGuardEnabled: Boolean
+    ): Long {
+        if (thermalGuardEnabled && thermalStatus >= 2) {
+            return if (configuredIdleMs > 0L) minOf(configuredIdleMs, MODERATE_THERMAL_IDLE_CAP_MS) else MODERATE_THERMAL_IDLE_CAP_MS
+        }
+        return configuredIdleMs
+    }
+
+    private fun registerLifecycleMonitors(appCtx: Context) {
+        if (!monitorsRegistered.compareAndSet(false, true)) return
+
+        runCatching {
+            appCtx.registerComponentCallbacks(object : ComponentCallbacks2 {
+                @Suppress("DEPRECATION")
+                override fun onTrimMemory(level: Int) {
+                    this@LLMEngineRuntime.onSystemTrimMemory(level)
+                }
+
+                override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+                @Suppress("DEPRECATION")
+                override fun onLowMemory() {
+                    this@LLMEngineRuntime.onSystemTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+                }
+            })
+        }
+
+        runCatching {
+            val screenReceiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    when (intent?.action) {
+                        Intent.ACTION_SCREEN_OFF -> {
+                            isScreenOff = true
+                            onScreenOff()
+                        }
+                        Intent.ACTION_SCREEN_ON -> {
+                            isScreenOff = false
+                            if (isAppForeground) {
+                                cancelBackgroundUnload()
+                            }
+                        }
+                    }
+                }
+            }
+            val filter = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+            }
+            ContextCompat.registerReceiver(appCtx, screenReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val pm = appCtx.getSystemService(PowerManager::class.java) ?: return@runCatching
+                handleThermalStatusUpdate(pm.currentThermalStatus, pm)
+                val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                    handleThermalStatusUpdate(status, pm)
+                }
+                thermalListener = listener
+                pm.addThermalStatusListener(listener)
+            }
+        }
+    }
+
+    private fun readThermalHeadroom(pm: PowerManager?): Float {
+        if (pm == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return Float.NaN
+        return runCatching { pm.getThermalHeadroom(10) }.getOrDefault(Float.NaN)
+    }
+
+    private fun handleThermalStatusUpdate(status: Int, pm: PowerManager? = null) {
+        currentThermalStatus.set(status)
+        val effectivePm = pm ?: appContext?.getSystemService(PowerManager::class.java)
+        val headroom = readThermalHeadroom(effectivePm)
+        lastHeadroom = headroom
+        val label = thermalStatusLabel(status)
+        eventSink?.emitThermalStateChanged(status, label, headroom)
+
+        if (!thermalAutoCooldown) return
+
+        val severeThreshold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PowerManager.THERMAL_STATUS_SEVERE else 3
+        val moderateThreshold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PowerManager.THERMAL_STATUS_MODERATE else 2
+        val criticalThreshold = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) PowerManager.THERMAL_STATUS_CRITICAL else 4
+
+        if (status >= severeThreshold) {
+            prewarmJob?.cancel()
+            prewarmJob = null
+            coroutineScope.launch(actorDispatcher) {
+                lifecycleMutex.withLock {
+                    if (!isLoaded) return@withLock
+                    if (!isGenerationActive() && !isInitializing.get() && !LiveTalkCoordinator.isActiveConversationOrLoading()) {
+                        Log.w(TAG, "Thermal status $label ($status) — unloading idle LLM engine")
+                        releaseEngineResources("thermal")
+                    } else if (status >= criticalThreshold && isGenerationActive() && !LiveTalkCoordinator.isActiveConversationOrLoading()) {
+                        Log.e(TAG, "Critical thermal status $label ($status) — aborting active turn and cooling down")
+                        stopGenerationAndAwait(3000L)
+                        releaseEngineResources("thermal")
+                    } else {
+                        pendingThermalUnload = true
+                    }
+                }
+            }
+        } else if (status >= moderateThreshold && isLoaded && !isGenerationActive() && !isInitializing.get()) {
+            scheduleIdleUnload()
+        }
+    }
+
+    private fun cancelScheduledUnloads() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        backgroundUnloadJob?.cancel()
+        backgroundUnloadJob = null
+    }
+
+    private fun cancelBackgroundUnload() {
+        backgroundUnloadJob?.cancel()
+        backgroundUnloadJob = null
+    }
+
+    private fun scheduleIdleUnload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        if (!isLoaded) return
+        val delayMs = computeEffectiveIdleDelayMs(
+            configuredIdleMs = idleUnloadTimeoutMs,
+            thermalStatus = currentThermalStatus.get(),
+            thermalGuardEnabled = thermalAutoCooldown
+        )
+        if (delayMs <= 0L) return
+
+        idleUnloadJob = coroutineScope.launch {
+            delay(delayMs)
+            lifecycleMutex.withLock {
+                if (!isLoaded || isInitializing.get() || isGenerationActive() || LiveTalkCoordinator.isActiveConversationOrLoading()) {
+                    return@withLock
+                }
+                val cfg = appContext?.let { LiveAssistantConfigStore.loadConfig(it) }
+                val keepWarmInStandby = LiveTalkCoordinator.isSessionOrStandbyActive() &&
+                    cfg?.keepModelWarm == true &&
+                    currentThermalStatus.get() < 3
+                if (keepWarmInStandby) return@withLock
+                withContext(actorDispatcher) {
+                    if (isLoaded && !isInitializing.get() && !isGenerationActive()) {
+                        Log.i(TAG, "Idle cooldown (${delayMs / 1000}s) reached — releasing LLM engine")
+                        releaseEngineResources("idle")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleDelayedBackgroundUnload(reason: String, delayMs: Long) {
+        if (!unloadOnBackground && !thermalAutoCooldown) return
+        if (!unloadOnBackground && currentThermalStatus.get() < 2) return
+        backgroundUnloadJob?.cancel()
+        backgroundUnloadJob = coroutineScope.launch {
+            delay(delayMs)
+            withContext(actorDispatcher) {
+                lifecycleMutex.withLock {
+                    if (LiveTalkCoordinator.isActiveConversationOrLoading() || isGenerationActive() || isInitializing.get()) {
+                        return@withLock
+                    }
+                    SilentWebRenderer.releaseAll()
+                    if (!isLoaded) return@withLock
+                    val cfg = appContext?.let { LiveAssistantConfigStore.loadConfig(it) }
+                    val keepWarmInStandby = LiveTalkCoordinator.isSessionOrStandbyActive() &&
+                        cfg?.keepModelWarm == true &&
+                        currentThermalStatus.get() < 3
+                    if (keepWarmInStandby) return@withLock
+                    Log.i(TAG, "Lifecycle cooldown ($reason) — unloading idle LLM engine")
+                    releaseEngineResources(reason)
+                }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        isAppForeground = false
+        prewarmJob?.cancel()
+        prewarmJob = null
+        if (isLoaded && !isGenerationActive() && !LiveTalkCoordinator.isActiveConversationOrLoading()) {
+            if (isScreenOff && backgroundUnloadJob?.isActive == true) {
+                return
+            }
+            val reason = if (isScreenOff) "screen_off" else "background"
+            val delayMs = if (isScreenOff) SCREEN_OFF_GRACE_MS else BACKGROUND_GRACE_MS
+            scheduleDelayedBackgroundUnload(reason, delayMs)
+        } else {
+            SilentWebRenderer.pauseAllIfIdle()
+        }
+    }
+
+    fun onAppForegrounded() {
+        isAppForeground = true
+        cancelBackgroundUnload()
+        if (isLoaded && !isGenerationActive()) {
+            scheduleIdleUnload()
+        }
+    }
+
+    private fun onScreenOff() {
+        prewarmJob?.cancel()
+        prewarmJob = null
+        SilentWebRenderer.pauseAllIfIdle()
+        if (isLoaded && !isGenerationActive() && !LiveTalkCoordinator.isActiveConversationOrLoading()) {
+            scheduleDelayedBackgroundUnload("screen_off", SCREEN_OFF_GRACE_MS)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun onSystemTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            SilentWebRenderer.releaseAll()
+        }
+        if (!shouldReleaseOnTrimMemory(level)) return
+
+        coroutineScope.launch(actorDispatcher) {
+            lifecycleMutex.withLock {
+                if (!isLoaded || isInitializing.get() || isGenerationActive() || LiveTalkCoordinator.isActiveConversationOrLoading()) {
+                    return@withLock
+                }
+                Log.w(TAG, "Memory trim (level=$level) — unloading idle LLM engine")
+                releaseEngineResources("memory")
+            }
+        }
+    }
+
+    fun setLifecycleConfig(
+        idleMinutes: Int,
+        unloadInBackground: Boolean,
+        thermalGuard: Boolean,
+        promise: Promise
+    ) {
+        idleUnloadTimeoutMs = if (idleMinutes <= 0) 0L else idleMinutes.toLong() * 60_000L
+        unloadOnBackground = unloadInBackground
+        thermalAutoCooldown = thermalGuard
+        if (isLoaded && !isGenerationActive() && !isInitializing.get()) {
+            scheduleIdleUnload()
+        } else if (idleUnloadTimeoutMs == 0L && (!thermalAutoCooldown || currentThermalStatus.get() < 2)) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+        }
+        promise.resolve(true)
+    }
+
+    fun getThermalStatus(promise: Promise) {
+        val appCtx = appContext
+        if (appCtx != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val pm = appCtx.getSystemService(PowerManager::class.java)
+                if (pm != null) {
+                    currentThermalStatus.set(pm.currentThermalStatus)
+                    lastHeadroom = readThermalHeadroom(pm)
+                }
+            }
+        }
+        val status = currentThermalStatus.get()
+        val headroom = if (lastHeadroom.isNaN()) -1.0 else lastHeadroom.toDouble()
+        promise.resolve(Arguments.createMap().apply {
+            putInt("status", status)
+            putString("label", thermalStatusLabel(status))
+            putDouble("headroom", headroom)
+            putBoolean("isThrottling", status >= 2)
+            putBoolean("isSevere", status >= 3)
+        })
     }
 
     internal fun isBusyForMaintenance(): Boolean =
@@ -242,8 +555,12 @@ internal object LLMEngineRuntime {
         }
     }
 
-    private fun releaseEngineResources() {
+    private fun releaseEngineResources(unloadReason: String = "manual") {
         val before = Debug.getNativeHeapAllocatedSize()
+        val prevModelPath = currentModelPath
+        val wasLoaded = isLoaded
+        cancelScheduledUnloads()
+        pendingThermalUnload = false
         closeConversationSafely()
         closeEngineSafely()
         val prevCacheKey = activeModelCacheKey
@@ -265,7 +582,10 @@ internal object LLMEngineRuntime {
         currentSession = null
         appContext?.let { AppCacheManager.scheduleDeferredCleanup(it) }
         val after = Debug.getNativeHeapAllocatedSize()
-        Log.i(TAG, "Engine released. Native heap: ${before / 1048576} MB -> ${after / 1048576} MB")
+        Log.i(TAG, "Engine released ($unloadReason). Native heap: ${before / 1048576} MB -> ${after / 1048576} MB")
+        if (wasLoaded && prevModelPath != null && unloadReason != "manual" && unloadReason != "replace") {
+            eventSink?.emitModelUnloaded(prevModelPath, unloadReason)
+        }
     }
 
     private fun createBackend(name: String): Backend {
@@ -596,7 +916,7 @@ internal object LLMEngineRuntime {
     }
 
     private fun resolveBackendChain(backend: String): List<String> {
-        return if (backend.contains(",")) {
+        val raw = if (backend.contains(",")) {
             backend.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }
         } else {
             when (backend.uppercase()) {
@@ -606,15 +926,24 @@ internal object LLMEngineRuntime {
                 else -> listOf("GPU", "CPU")
             }
         }
+        if (thermalAutoCooldown && currentThermalStatus.get() >= 3 && "CPU" in raw) {
+            return listOf("CPU")
+        }
+        return raw
     }
 
     private fun resolveEffectiveMaxTokens(file: File, requestedMaxContext: Int): Int {
         val modelEkvCap = Regex("ekv(\\d+)", RegexOption.IGNORE_CASE).find(file.name)?.groupValues?.get(1)?.toIntOrNull()
         val contextCap = modelEkvCap?.coerceIn(512, MAX_NUM_TOKENS) ?: MAX_NUM_TOKENS
-        return if (requestedMaxContext > 0) {
+        val resolved = if (requestedMaxContext > 0) {
             minOf(requestedMaxContext, contextCap)
         } else {
             contextCap
+        }
+        return if (thermalAutoCooldown && currentThermalStatus.get() >= 3) {
+            minOf(resolved, SEVERE_THERMAL_CONTEXT_CAP)
+        } else {
+            resolved
         }
     }
 
@@ -634,6 +963,8 @@ internal object LLMEngineRuntime {
             promise.reject("ERR_BUSY", "A model is already being loaded. Please wait for it to finish.")
             return
         }
+        cancelScheduledUnloads()
+        pendingThermalUnload = false
 
         coroutineScope.launch(actorDispatcher) {
             try {
@@ -691,6 +1022,7 @@ internal object LLMEngineRuntime {
 
                     Log.i(TAG, "Model loaded. Native heap: ${Debug.getNativeHeapAllocatedSize() / 1048576} MB")
                     eventSink?.emitModelLoaded(file.absolutePath, backend, outcome.backend, wasFallback)
+                    scheduleIdleUnload()
                     promise.resolve(promiseParams)
                 }
             } catch (e: Exception) {
@@ -710,7 +1042,7 @@ internal object LLMEngineRuntime {
                 lifecycleMutex.withLock {
                     if (currentModelPath?.endsWith(pathOrName) == true || currentModelPath == pathOrName) {
                         stopGenerationAndAwait()
-                        releaseEngineResources()
+                        releaseEngineResources("manual")
                     }
                     onBeforeDelete()
                 }
@@ -753,6 +1085,7 @@ internal object LLMEngineRuntime {
             return
         }
 
+        cancelScheduledUnloads()
         val previous = currentSession
         val session = GenerationSession(isLiveTurn = false, requestId = requestId)
         currentSession = session
@@ -787,7 +1120,7 @@ internal object LLMEngineRuntime {
                             val targetVision = if (needVision) savedReqVision else activeIsVision
                             val targetAudio = if (needAudio) savedReqAudio else activeIsAudio
 
-                            releaseEngineResources()
+                            releaseEngineResources("replace")
                             requestedIsVision = savedReqVision
                             requestedIsAudio = savedReqAudio
                             audioFallbackExhausted = savedAudioFallback
@@ -847,6 +1180,17 @@ internal object LLMEngineRuntime {
                 session.pendingStart.set(false)
                 if (!leasedMediaPath.isNullOrBlank()) {
                     AppCacheManager.releasePathLease(leasedMediaPath)
+                }
+                if (pendingThermalUnload && !LiveTalkCoordinator.isActiveConversationOrLoading() && !isInitializing.get()) {
+                    coroutineScope.launch(actorDispatcher) {
+                        lifecycleMutex.withLock {
+                            if (isLoaded && !isGenerationActive() && !isInitializing.get()) {
+                                releaseEngineResources("thermal")
+                            }
+                        }
+                    }
+                } else {
+                    scheduleIdleUnload()
                 }
             }
         }
@@ -933,6 +1277,7 @@ internal object LLMEngineRuntime {
                             currentSession = null
                         }
                     }
+                    scheduleIdleUnload()
                 }
             } catch (error: Throwable) {
                 Log.e(TAG, "Generation cleanup failed; retaining the session until it stops", error)
@@ -981,6 +1326,7 @@ internal object LLMEngineRuntime {
                     )
                     isLiveSpecActive = false
                     currentSession = null
+                    scheduleIdleUnload()
                     promise.resolve(true)
                 }
             } catch (e: Exception) {
@@ -1010,6 +1356,7 @@ internal object LLMEngineRuntime {
                     currentSession = null
                     activeLiveConversationSpec = spec
                     conversationNeedsReset = false
+                    scheduleIdleUnload()
                     promise.resolve(true)
                 }
             } catch (e: Throwable) {
@@ -1038,6 +1385,7 @@ internal object LLMEngineRuntime {
             return
         }
 
+        cancelScheduledUnloads()
         val settled = AtomicBoolean(false)
         val previous = currentSession
         val session = GenerationSession(isLiveTurn = false, requestId = requestId)
@@ -1141,6 +1489,17 @@ internal object LLMEngineRuntime {
                 session.pendingStart.set(false)
                 if (currentSession === session) {
                     currentSession = null
+                }
+                if (pendingThermalUnload && !LiveTalkCoordinator.isActiveConversationOrLoading() && !isInitializing.get()) {
+                    coroutineScope.launch(actorDispatcher) {
+                        lifecycleMutex.withLock {
+                            if (isLoaded && !isGenerationActive() && !isInitializing.get()) {
+                                releaseEngineResources("thermal")
+                            }
+                        }
+                    }
+                } else {
+                    scheduleIdleUnload()
                 }
             }
 
@@ -1378,7 +1737,7 @@ internal object LLMEngineRuntime {
                     )
                 }
 
-                releaseEngineResources()
+                releaseEngineResources("replace")
 
                 val effectiveMaxTokens = resolveEffectiveMaxTokens(targetFile, config.effectiveMaxTokens)
                 val configuredBackend = config.defaultBackend.ifBlank { "AUTO" }
@@ -1388,12 +1747,17 @@ internal object LLMEngineRuntime {
                 } else {
                     resolveBackendChain(configuredBackend)
                 }
+                val baseChain = if (thermalAutoCooldown && currentThermalStatus.get() >= 3 && "CPU" in allowedSet) {
+                    listOf("CPU")
+                } else {
+                    rawChain
+                }
                 val backendChain = if (allowedSet.isNotEmpty()) {
-                    rawChain.filter { it in allowedSet }.ifEmpty {
+                    baseChain.filter { it in allowedSet }.ifEmpty {
                         listOfNotNull(allowedSet.firstOrNull()).ifEmpty { listOf("CPU") }
                     }
                 } else {
-                    rawChain
+                    baseChain
                 }
 
                 val spec = LiveConversationSpec(
@@ -1451,6 +1815,10 @@ internal object LLMEngineRuntime {
      * Keep Model Warm is OFF so loading overlaps with the trailing user command.
      */
     internal fun prewarmAssistantModelAsync(config: LiveAssistantConfigStore.AssistantConfig) {
+        if (thermalAutoCooldown && currentThermalStatus.get() >= 3) {
+            Log.i(TAG, "Skipping assistant prewarm while thermal status is elevated (${currentThermalStatus.get()})")
+            return
+        }
         val rawPath = config.defaultModelPath.trim()
         if (rawPath.isBlank()) return
         if (prewarmJob?.isActive == true) return
@@ -1559,7 +1927,7 @@ internal object LLMEngineRuntime {
                 val shouldUnload = forceUnload || (unloadIfLoadedByAssistant && engineLoadedByAssistant)
                 if (shouldUnload) {
                     stopGenerationAndAwait(STOP_TIMEOUT_MS)
-                    releaseEngineResources()
+                    releaseEngineResources("idle")
                     return@withLock
                 }
                 awaitSessionAndRecreateLocked(
@@ -1569,6 +1937,7 @@ internal object LLMEngineRuntime {
                 if (currentSession?.isLiveTurn == true) {
                     currentSession = null
                 }
+                scheduleIdleUnload()
             }
         }
     }
@@ -1584,6 +1953,7 @@ internal object LLMEngineRuntime {
         contents: Contents,
         listener: LiveGenerationListener
     ): Job {
+        cancelScheduledUnloads()
         val previous = currentSession
         val session = GenerationSession(isLiveTurn = true)
         currentSession = session
@@ -1641,6 +2011,7 @@ internal object LLMEngineRuntime {
             } finally {
                 AgentToolBridge.cancel(session.requestId)
                 session.pendingStart.set(false)
+                scheduleIdleUnload()
             }
         }
         session.job = job

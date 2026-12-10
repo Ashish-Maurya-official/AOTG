@@ -193,6 +193,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     @Volatile private var pendingRecoveryGate: CompletableDeferred<Unit>? = null
     @Volatile private var autoSleepJob: Job? = null
     @Volatile private var standbyRecoveryJob: Job? = null
+    @Volatile private var ttsIdleReleaseJob: Job? = null
     @Volatile private var lastStandbyModelName: String = ""
 
     private val committedTurnIds = ConcurrentHashMap.newKeySet<String>()
@@ -236,20 +237,14 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     private val memoryCallbacks = object : ComponentCallbacks2 {
         @Suppress("DEPRECATION")
         override fun onTrimMemory(level: Int) {
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-            ) {
-                if (!memoryPressureDegraded) {
+            val isMemoryPressure =
+                (level in ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW until ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) ||
+                    level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            if (isMemoryPressure) {
+                if (!memoryPressureDegraded && coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) {
                     Log.w(TAG, "Low memory trim (level=$level) — releasing idle neural TTS sessions")
                     memoryPressureDegraded = true
-                    phononTtsEngine.releaseMemoryIfIdle()
-                    if (coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) {
-                        androidTtsEngine.clearTempCache()
-                        mmsHindiTtsEngine.shutdown()
-                        indicTinyHindiTtsEngine.shutdown()
-                        sherpaTtsEngine.shutdown()
-                        activeTtsEngine = androidTtsEngine
-                    }
+                    releaseIdleNeuralTtsLocked()
                     eventSink?.onTtsConfigChanged()
                 }
             }
@@ -1231,6 +1226,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
     override fun onNativeAudioLevel(micRms: Float, speakerRms: Float, vadProb: Float) {
         if (coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) return
+        if (!uiModalVisible.get()) return
         val now = System.currentTimeMillis()
         if (now - lastAudioLevelEmitMs < 33L) return
         lastAudioLevelEmitMs = now
@@ -2101,15 +2097,16 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
         val cfg = LiveAssistantConfigStore.loadConfig(appContext)
         val timeoutSec = cfg.standbyTimeoutSec
-        if (timeoutSec <= 0) return
-
-        // Auto-sleep applies whenever running in Assistant Mode without an open foreground chat UI,
-        // or when woken/triggered outside HomePage chat.
-        val shouldAutoSleep = !startedFromUiChat || !uiModalVisible.get()
-        if (!shouldAutoSleep || !cfg.enabled) return
+        val assistantAutoSleep = cfg.enabled && timeoutSec > 0 && (!startedFromUiChat || !uiModalVisible.get())
+        // Also prevent active duplex Oboe + PARTIAL_WAKE_LOCK from staying active indefinitely if UI chat Live Talk is left idle
+        val delaySec = when {
+            assistantAutoSleep -> timeoutSec
+            !uiModalVisible.get() -> 60
+            else -> 300
+        }
 
         autoSleepJob = coordinatorScope.launch {
-            delay(timeoutSec.toLong() * 1000L)
+            delay(delaySec.toLong() * 1000L)
             if (coordinatorMode.get() == MODE_ACTIVE_CONVERSATION &&
                 currentStateRef.get() == "LISTENING" &&
                 !vadSpeechActive.get()
@@ -2119,7 +2116,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                         currentStateRef.get() == "LISTENING" &&
                         !vadSpeechActive.get()
                     ) {
-                        Log.i(TAG, "Assistant idle for ${timeoutSec}s — auto-sleeping back to wake standby")
+                        Log.i(TAG, "Live Talk idle for ${delaySec}s — sleeping audio engine cleanly")
                         val latestCfg = LiveAssistantConfigStore.loadConfig(appContext)
                         cleanupToStoppedOrStandbyLocked(returnToStandbyIfEnabled = latestCfg.enabled)
                     }
@@ -2236,8 +2233,32 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     // Cleanup & Standby Transitions
     // -------------------------------------------------------------------------
 
+    private fun releaseIdleNeuralTtsLocked() {
+        if (coordinatorMode.get() == MODE_ACTIVE_CONVERSATION) return
+        phononTtsEngine.releaseMemoryIfIdle()
+        androidTtsEngine.clearTempCache()
+        mmsHindiTtsEngine.shutdown()
+        indicTinyHindiTtsEngine.shutdown()
+        sherpaTtsEngine.shutdown()
+        activeTtsEngine = androidTtsEngine
+    }
+
+    private fun scheduleIdleTtsRelease() {
+        ttsIdleReleaseJob?.cancel()
+        ttsIdleReleaseJob = coordinatorScope.launch {
+            delay(60_000L)
+            sessionControlMutex.withLock {
+                val m = coordinatorMode.get()
+                if (m == MODE_STOPPED || m == MODE_WAKE_LISTENING) {
+                    releaseIdleNeuralTtsLocked()
+                }
+            }
+        }
+    }
+
     private suspend fun cleanupToStoppedOrStandbyLocked(returnToStandbyIfEnabled: Boolean) {
         cancelAutoSleepTimer()
+        ttsIdleReleaseJob?.cancel()
         val prevMode = coordinatorMode.get()
         activeTurnEpoch.incrementAndGet()
         activeUserUtteranceRef.set(null)
@@ -2299,6 +2320,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             startSessionCancelRequested = false
             coordinatorMode.set(MODE_STOPPED) // Allow enterStandbyLocked to start cleanly
             if (enterStandbyLocked(cfg)) {
+                scheduleIdleTtsRelease()
                 return
             }
         }
@@ -2312,6 +2334,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         coordinatorMode.set(MODE_STOPPED)
         emitAssistantStateChanged()
         LiveTalkForegroundService.stop(appContext)
+        scheduleIdleTtsRelease()
     }
 
     // -------------------------------------------------------------------------

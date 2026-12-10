@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Color
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -85,6 +87,9 @@ internal object SilentWebRenderer {
     private val poolSemaphore = Semaphore(MAX_POOL_SIZE)
     private val pool = ArrayDeque<PooledWebView>()
     private var activeRenders = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val idleReleaseRunnable = Runnable { releaseAll() }
+    private const val POOL_IDLE_RELEASE_MS = 30_000L
 
     private fun blockedResponse(): WebResourceResponse =
         WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
@@ -126,12 +131,17 @@ internal object SilentWebRenderer {
     }
 
     private fun acquireWebView(appContext: Context, activity: Activity): PooledWebView {
+        mainHandler.removeCallbacks(idleReleaseRunnable)
         val pooled = if (pool.isNotEmpty()) {
             pool.removeFirst().also { it.contextWrapper.baseContext = activity }
         } else {
             val wrapper = MutableContextWrapper(activity)
             val webView = WebView(wrapper)
             PooledWebView(webView, wrapper)
+        }
+        runCatching {
+            pooled.webView.onResume()
+            pooled.webView.resumeTimers()
         }
         configureWebView(pooled.webView)
         runCatching {
@@ -164,26 +174,54 @@ internal object SilentWebRenderer {
         if (renderProcessGone || pool.size >= MAX_POOL_SIZE) {
             runCatching { view.destroy() }
         } else {
+            runCatching {
+                view.onPause()
+                view.pauseTimers()
+            }
             pool.addLast(pooled)
         }
         activeRenders = (activeRenders - 1).coerceAtLeast(0)
         clearBrowsingDataIfIdle()
+        if (activeRenders == 0 && pool.isNotEmpty()) {
+            mainHandler.removeCallbacks(idleReleaseRunnable)
+            mainHandler.postDelayed(idleReleaseRunnable, POOL_IDLE_RELEASE_MS)
+        }
+    }
+
+    fun pauseAllIfIdle() {
+        val pausePool = {
+            if (activeRenders == 0) {
+                for (item in pool) {
+                    runCatching {
+                        item.webView.onPause()
+                        item.webView.pauseTimers()
+                    }
+                }
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            pausePool()
+        } else {
+            mainHandler.post(pausePool)
+        }
     }
 
     fun releaseAll() {
+        mainHandler.removeCallbacks(idleReleaseRunnable)
         val destroyPool = {
             while (pool.isNotEmpty()) {
                 val item = pool.removeFirst()
                 runCatching { item.webView.stopLoading() }
+                runCatching { item.webView.onPause() }
                 runCatching { (item.webView.parent as? ViewGroup)?.removeView(item.webView) }
                 runCatching { item.webView.destroy() }
             }
             clearBrowsingDataIfIdle()
         }
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             destroyPool()
         } else {
-            android.os.Handler(android.os.Looper.getMainLooper()).post(destroyPool)
+            mainHandler.post(destroyPool)
         }
     }
 

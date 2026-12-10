@@ -1,5 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AppState,
   Dimensions,
   Modal,
   PanResponder,
@@ -1169,6 +1170,18 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     const [isCaptionsEnabled, setIsCaptionsEnabled] = useState(true);
     const [isVoiceStudioOpen, setIsVoiceStudioOpen] = useState(false);
     const [isRouteSheetOpen, setIsRouteSheetOpen] = useState(false);
+    const [isAppActive, setIsAppActive] = useState(
+      () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+    );
+
+    useEffect(() => {
+      const sub = AppState.addEventListener('change', (nextState) => {
+        setIsAppActive(nextState === 'active');
+      });
+      return () => {
+        sub.remove();
+      };
+    }, []);
 
     const isListening = liveTalk.sessionState === 'LISTENING';
     const isThinking = liveTalk.sessionState === 'THINKING';
@@ -1180,7 +1193,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       !isMuted && (isSpeaking || (isListening && liveTalk.vadSpeechActive));
 
     useEffect(() => {
-      if (!liveTalk.isVisible) {
+      if (!liveTalk.isVisible || !isAppActive) {
         cancelAnimation(pulseSV);
         cancelAnimation(wavePhaseSV);
         cancelAnimation(thinkingSweepSV);
@@ -1189,8 +1202,10 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         wavePhaseSV.value = 0;
         thinkingSweepSV.value = 0;
         sonarSV.value = 0;
-        setIsVoiceStudioOpen(false);
-        setIsRouteSheetOpen(false);
+        if (!liveTalk.isVisible) {
+          setIsVoiceStudioOpen(false);
+          setIsRouteSheetOpen(false);
+        }
         return;
       }
 
@@ -1270,6 +1285,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       isListening,
       isLiveWave,
       isMuted,
+      isAppActive,
       isSonarActive,
       isSpeaking,
       isThinkingWave,
@@ -1918,7 +1934,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                   <LiveIcon
                     size={isTablet ? 19 : 17}
                     color={primaryInk}
-                    isAnimated={isLiveWave}
+                    isAnimated={isLiveWave && liveTalk.isVisible && isAppActive}
                   />
                   <Text style={[styles.liveWordmarkText, dynamicStyles.primaryText]}>Live</Text>
                 </View>
@@ -2024,7 +2040,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                   </View>
                   <ColorOsWaveProgressBar
                     progress={activeDownloadingModel.percent}
-                    active
+                    active={liveTalk.isVisible && isAppActive}
                     isDark={isDark}
                   />
                 </View>
@@ -2288,7 +2304,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                             {liveTalk.userTranscriptIsFinal ? '' : ' '}
                           </Text>
                           <BlinkingCursor
-                            active={!liveTalk.userTranscriptIsFinal}
+                            active={!liveTalk.userTranscriptIsFinal && liveTalk.isVisible && isAppActive}
                             cursorColorStyle={dynamicStyles.liveCursorColor}
                           />
                         </View>

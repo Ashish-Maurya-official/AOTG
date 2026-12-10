@@ -26,6 +26,9 @@ jest.mock('../../native/turbo_modules/LLM/NativeLLM', () => ({
   deleteTempCacheFile: jest.fn(),
   getCacheSizeBytes: jest.fn(),
   clearAppCache: jest.fn(),
+  setLifecycleConfig: jest.fn(),
+  getThermalStatus: jest.fn(),
+  unloadModel: jest.fn(),
 }));
 jest.mock('../../agentCore/toolRuntime', () => ({
   prepareModelTools: jest.fn(async () => {}),
@@ -182,4 +185,54 @@ it('decodes percent-encoded file:// URIs when converting paths for native calls'
   );
   DeviceEventEmitter.emit('onGenerationComplete', { requestId: audioReqId, fullText: 'done' });
   await expect(audio).resolves.toBe('done');
+});
+
+it('syncs lifecycle config, reads thermal status, and delivers unload/thermal events', async () => {
+  native.setLifecycleConfig.mockResolvedValueOnce(true);
+  native.getThermalStatus.mockResolvedValueOnce({
+    status: 2,
+    label: 'Moderate',
+    headroom: 0.4,
+    isThrottling: true,
+    isSevere: false,
+  });
+
+  await expect(LLMService.setLifecycleConfig(2, true, true)).resolves.toBe(true);
+  expect(native.setLifecycleConfig).toHaveBeenCalledWith(2, true, true);
+
+  await expect(LLMService.getThermalStatus()).resolves.toEqual({
+    status: 2,
+    label: 'Moderate',
+    headroom: 0.4,
+    isThrottling: true,
+    isSevere: false,
+  });
+
+  const onUnload = jest.fn();
+  const onThermal = jest.fn();
+  const unsubUnload = LLMService.onModelUnloaded(onUnload);
+  const unsubThermal = LLMService.onThermalStateChanged(onThermal);
+
+  DeviceEventEmitter.emit('onModelUnloaded', { modelPath: '/models/gemma.litertlm', reason: 'idle' });
+  DeviceEventEmitter.emit('onThermalStateChanged', {
+    status: 3,
+    label: 'Hot',
+    headroom: 0.1,
+    isThrottling: true,
+    isSevere: true,
+  });
+
+  expect(onUnload).toHaveBeenCalledWith({ modelPath: '/models/gemma.litertlm', reason: 'idle' });
+  expect(onThermal).toHaveBeenCalledWith({
+    status: 3,
+    label: 'Hot',
+    headroom: 0.1,
+    isThrottling: true,
+    isSevere: true,
+  });
+
+  unsubUnload();
+  unsubThermal();
+  expect(DeviceEventEmitter.listenerCount('onModelUnloaded')).toBe(0);
+  expect(DeviceEventEmitter.listenerCount('onThermalStateChanged')).toBe(0);
 });

@@ -57,6 +57,7 @@ import {
     loadPersistedPreferredBackend,
     setIsGenerating,
     setThinkingEnabled,
+    unloadModel,
 } from '../../store/slices/llmSlice';
 import {
     deleteMemoriesByIds,
@@ -611,6 +612,12 @@ const HomePage = ({
     const [pendingAttachment, setPendingAttachment] = useState<Attachment | null>(null);
     const [isPlusMenuVisible, setIsPlusMenuVisible] = useState(false);
     const [isCameraModalVisible, setIsCameraModalVisible] = useState(false);
+    const [isAppActive, setIsAppActive] = useState(
+        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
+    );
+    const isAppActiveRef = useRef(isAppActive);
+    isAppActiveRef.current = isAppActive;
+    const thermalStatusRef = useRef(0);
     const useThinking = inferencePrefs.thinkingEnabled;
     const setUseThinking = useCallback(
         (next: boolean) => {
@@ -1021,17 +1028,67 @@ const HomePage = ({
         });
 
         const appStateSub = AppState.addEventListener('change', (nextState) => {
-            if (nextState === 'active') {
+            const active = nextState === 'active';
+            setIsAppActive(active);
+            isAppActiveRef.current = active;
+            if (active) {
                 syncNativeDownloads();
+            } else if (nextState === 'background') {
+                bgIdleAbortRef.current?.abort();
             }
         });
+
+        const unsubUnloaded = LLMService.onModelUnloaded((ev) => {
+            dispatch(unloadModel());
+            if (ev.reason === 'thermal') {
+                showAppToast({
+                    title: 'Thermal Protection',
+                    message: 'Idle model paused to let device cool. Send a message anytime to resume.',
+                    tone: 'info',
+                    durationMs: 3200,
+                });
+            } else if (ev.reason === 'memory') {
+                showAppToast({
+                    title: 'Memory Freed',
+                    message: 'Idle model released under system memory pressure.',
+                    tone: 'info',
+                    durationMs: 2600,
+                });
+            }
+        });
+
+        const unsubThermal = LLMService.onThermalStateChanged((ev) => {
+            thermalStatusRef.current = ev.status;
+        });
+
+        LLMService.getThermalStatus()
+            .then((info) => {
+                if (!cancelled) {
+                    thermalStatusRef.current = info.status;
+                }
+            })
+            .catch(() => {});
 
         return () => {
             cancelled = true;
             unsubscribeDownloads();
+            unsubUnloaded();
+            unsubThermal();
             appStateSub.remove();
         };
     }, [dispatch]);
+
+    useEffect(() => {
+        LLMService.setLifecycleConfig(
+            inferencePrefs.idleUnloadMinutes,
+            inferencePrefs.unloadOnBackground,
+            inferencePrefs.thermalGuard,
+        ).catch(() => {});
+    }, [
+        inferencePrefs.idleUnloadMinutes,
+        inferencePrefs.unloadOnBackground,
+        inferencePrefs.thermalGuard,
+    ]);
 
     // Preserved animation definition
     const widthAnim = useRef(new Animated.Value(COLLAPSED_WIDTH)).current;
@@ -2266,10 +2323,18 @@ const HomePage = ({
                     sessionSeed.droppedCount >= 2 &&
                     (!activeRollingSummaryRef.current || sessionSeed.droppedCount % 4 === 0);
 
-                if (shouldAutoExtract || shouldSummarize) {
+                if ((shouldAutoExtract || shouldSummarize) && isAppActiveRef.current && thermalStatusRef.current < 3) {
                     (async () => {
                         await Promise.resolve();
-                        if (bgController.signal.aborted || isSuperseded() || isTurnInFlightRef.current) return;
+                        if (
+                            bgController.signal.aborted ||
+                            isSuperseded() ||
+                            isTurnInFlightRef.current ||
+                            !isAppActiveRef.current ||
+                            thermalStatusRef.current >= 3
+                        ) {
+                            return;
+                        }
                         if (await LLMService.isGenerating().catch(() => true)) return;
 
                         if (shouldAutoExtract && !bgController.signal.aborted && !isTurnInFlightRef.current) {
@@ -2779,7 +2844,7 @@ const HomePage = ({
             useNativeDriver: true,
         }).start();
 
-        if (!liveTalk.isMuted) {
+        if (!liveTalk.isMuted && isAppActive) {
             const pulseLoop = Animated.loop(
                 Animated.sequence([
                     Animated.timing(liveBannerDotAnim, {
@@ -2798,7 +2863,7 @@ const HomePage = ({
             return () => pulseLoop.stop();
         }
         liveBannerDotAnim.setValue(0.5);
-    }, [liveBannerDotAnim, liveBannerSlideAnim, liveBannerVisible, liveTalk.isMuted]);
+    }, [isAppActive, liveBannerDotAnim, liveBannerSlideAnim, liveBannerVisible, liveTalk.isMuted]);
 
     const liveBannerSheenColors = useMemo(
         () =>
@@ -2969,7 +3034,7 @@ const HomePage = ({
                                 },
                             ]}>
                             <View style={{ marginRight: 4 }}>
-                                <LiveIcon color={dotColor} size={14} isAnimated={isGenerating} />
+                                <LiveIcon color={dotColor} size={14} isAnimated={isGenerating && isAppActive} />
                             </View>
                             <Text
                                 numberOfLines={1}
@@ -3001,7 +3066,7 @@ const HomePage = ({
                                 <LiveIcon
                                     size={14}
                                     color={liveBannerIconColor}
-                                    isAnimated={!liveTalk.isMuted}
+                                    isAnimated={!liveTalk.isMuted && isAppActive}
                                 />
                                 <Text numberOfLines={1} ellipsizeMode="tail" style={liveBannerTextStyle}>
                                     {liveBannerLabel}

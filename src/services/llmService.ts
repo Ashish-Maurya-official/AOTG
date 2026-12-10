@@ -3,6 +3,7 @@ import NativeLLM, {
   ModelStatusResult,
   InitializeResult,
   ContextUsage,
+  ThermalStatusInfo,
 } from '../native/turbo_modules/LLM/NativeLLM';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
 import {
@@ -12,7 +13,20 @@ import {
 } from '../prompts/contextBuilders';
 import type { ChatMessage } from './chatStorageService';
 
-export type { ContextUsage };
+export type { ContextUsage, ThermalStatusInfo };
+
+export interface ModelUnloadedEvent {
+  modelPath: string;
+  reason: 'idle' | 'background' | 'screen_off' | 'thermal' | 'memory' | 'manual';
+}
+
+export interface ThermalStateChangedEvent {
+  status: number;
+  label: string;
+  headroom: number;
+  isThrottling: boolean;
+  isSevere: boolean;
+}
 
 export interface ConversationConfigOptions {
   systemInstruction?: string;
@@ -545,12 +559,21 @@ class LLMServiceImpl {
     try {
       // Determine the fallback chain based on user preference and model capabilities.
       await prepareModelTools(supportsFunctionCalling);
-      const backendStr = resolveBackendChain(modelPath, backend, supportedBackends).join(',');
+      let effectiveBackend = backend;
+      let effectiveContextCap = contextCap;
+      if (typeof NativeLLM?.getThermalStatus === 'function') {
+        const thermal = await Promise.resolve(NativeLLM.getThermalStatus()).catch(() => null);
+        if (thermal?.isSevere && effectiveBackend === 'AUTO' && supportedBackends.includes('CPU')) {
+          effectiveBackend = 'CPU';
+          effectiveContextCap = effectiveContextCap ? Math.min(effectiveContextCap, 2048) : 2048;
+        }
+      }
+      const backendStr = resolveBackendChain(modelPath, effectiveBackend, supportedBackends).join(',');
       
       // Enforce mobile KV-cache ceiling (16K max for large-context models, respecting ekv<N> suffixes and user cap)
       const ekvMatch = modelPath.match(/ekv(\d+)/i);
       const modelCap = ekvMatch ? Math.max(512, parseInt(ekvMatch[1], 10)) : 16384;
-      const requestedLength = contextCap ? Math.min(maxContextLength || 4096, contextCap) : (maxContextLength || 4096);
+      const requestedLength = effectiveContextCap ? Math.min(maxContextLength || 4096, effectiveContextCap) : (maxContextLength || 4096);
       const safeContextLength = Math.min(Math.max(requestedLength, 512), modelCap);
       const result = await NativeLLM.initialize(modelPath, backendStr, isVision, isAudio, safeContextLength);
       
@@ -992,6 +1015,52 @@ class LLMServiceImpl {
       console.error('[LLMService] unloadModel error:', err);
       return false;
     }
+  }
+
+  public async setLifecycleConfig(
+    idleMinutes: number,
+    unloadInBackground: boolean,
+    thermalGuard: boolean,
+  ): Promise<boolean> {
+    if (typeof NativeLLM?.setLifecycleConfig !== 'function') return false;
+    try {
+      return await Promise.resolve(
+        NativeLLM.setLifecycleConfig(idleMinutes, unloadInBackground, thermalGuard),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  public async getThermalStatus(): Promise<ThermalStatusInfo> {
+    if (typeof NativeLLM?.getThermalStatus !== 'function') {
+      return { status: 0, label: 'Cool', headroom: -1, isThrottling: false, isSevere: false };
+    }
+    try {
+      return await NativeLLM.getThermalStatus();
+    } catch {
+      return { status: 0, label: 'Cool', headroom: -1, isThrottling: false, isSevere: false };
+    }
+  }
+
+  public onModelUnloaded(cb: (event: ModelUnloadedEvent) => void): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onModelUnloaded', (data: any) => {
+      if (data && typeof data.reason === 'string') {
+        cb(data as ModelUnloadedEvent);
+      }
+    });
+    return () => sub.remove();
+  }
+
+  public onThermalStateChanged(cb: (event: ThermalStateChangedEvent) => void): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onThermalStateChanged', (data: any) => {
+      if (data && typeof data.status === 'number') {
+        cb(data as ThermalStateChangedEvent);
+      }
+    });
+    return () => sub.remove();
   }
 }
 
