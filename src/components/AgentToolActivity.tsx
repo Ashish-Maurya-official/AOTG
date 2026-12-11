@@ -182,6 +182,7 @@ const ACTIVITY_LABELS: Record<ToolActivity['state'], string> = {
 };
 
 const STAGE_DEFAULT_LABELS: Record<TaskStageKind, string> = {
+  loading_model: 'Preparing AI model',
   thinking: 'Thinking it through',
   web_search: 'Exploring the web',
   visit_website: 'Exploring multiple sources',

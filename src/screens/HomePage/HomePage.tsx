@@ -55,8 +55,11 @@ import {
     hydratePreferredBackend,
     loadPersistedInferencePrefs,
     loadPersistedPreferredBackend,
+    setIdleUnloadMinutes,
     setIsGenerating,
+    setThermalGuard,
     setThinkingEnabled,
+    setUnloadOnBackground,
     unloadModel,
 } from '../../store/slices/llmSlice';
 import {
@@ -84,7 +87,7 @@ import AgentToolActivity from '../../components/AgentToolActivity';
 import GroupedSourcesBar from '../../components/GroupedSourcesBar';
 import SourcesSheetModal from '../../components/SourcesSheetModal';
 import ChatAttachmentCard from '../../components/ChatAttachmentCard';
-import { CheckCircleIcon, TaskStageIcon } from '../../components/TaskIcons';
+import { AlertCircleIcon, CheckCircleIcon, TaskStageIcon } from '../../components/TaskIcons';
 import {
     areToolsAvailable,
     clearToolActivity,
@@ -184,6 +187,7 @@ function resolvePersistedToolActivity(
 }
 
 const STREAMING_STAGE_LABELS: Record<TaskStageKind, string> = {
+    loading_model: 'Preparing AI model',
     thinking: 'Thinking it through',
     web_search: 'Exploring the web',
     visit_website: 'Exploring multiple sources',
@@ -242,6 +246,52 @@ function formatMediaDuration(durationMs?: number): string {
     const mins = Math.floor(totalSeconds / 60);
     const secs = totalSeconds % 60;
     return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+interface AutoUnloadNotice {
+    title: string;
+    message: string;
+    reason: string;
+}
+
+function buildAutoUnloadNotice(
+    reason: string,
+    modelName: string,
+    idleMinutes: number,
+): AutoUnloadNotice {
+    switch (reason) {
+        case 'thermal':
+            return {
+                reason,
+                title: 'Model unloaded · Thermal protection',
+                message: `${modelName} automatically unloaded because the device temperature rose.`,
+            };
+        case 'screen_off':
+            return {
+                reason,
+                title: 'Model unloaded · Screen-off cooldown',
+                message: `${modelName} automatically unloaded after the screen turned off to keep your device cool.`,
+            };
+        case 'background':
+            return {
+                reason,
+                title: 'Model unloaded · Background cooldown',
+                message: `${modelName} automatically unloaded while in background to prevent heat and drain.`,
+            };
+        case 'memory':
+            return {
+                reason,
+                title: 'Model unloaded · Low memory',
+                message: `${modelName} automatically unloaded because Android needed RAM.`,
+            };
+        case 'idle':
+        default:
+            return {
+                reason,
+                title: 'Model unloaded · Idle management',
+                message: `${modelName} automatically unloaded after ${idleMinutes > 0 ? `${idleMinutes} min` : 'inactivity'} to prevent heat and save battery.`,
+            };
+    }
 }
 
 // --- Memoized Chat Message Item ---
@@ -618,6 +668,11 @@ const HomePage = ({
     const isAppActiveRef = useRef(isAppActive);
     isAppActiveRef.current = isAppActive;
     const thermalStatusRef = useRef(0);
+    const [autoUnloadNotice, setAutoUnloadNotice] = useState<AutoUnloadNotice | null>(null);
+    const inferencePrefsRef = useRef(inferencePrefs);
+    inferencePrefsRef.current = inferencePrefs;
+    const selectedModelNameRef = useRef(AVAILABLE_MODELS[0].name);
+    const modelCatalogRef = useRef(AVAILABLE_MODELS);
     const useThinking = inferencePrefs.thinkingEnabled;
     const setUseThinking = useCallback(
         (next: boolean) => {
@@ -758,6 +813,7 @@ const HomePage = ({
         () => [...AVAILABLE_MODELS, ...customModels],
         [customModels]
     );
+    modelCatalogRef.current = allModels;
 
     const selectedModel = useMemo(
         () =>
@@ -765,6 +821,7 @@ const HomePage = ({
             AVAILABLE_MODELS[0],
         [selectedModelId, allModels]
     );
+    selectedModelNameRef.current = selectedModel.name;
 
     const currentBackendName = useMemo(() => {
         if (activeBackend) return activeBackend;
@@ -1040,6 +1097,17 @@ const HomePage = ({
 
         const unsubUnloaded = LLMService.onModelUnloaded((ev) => {
             dispatch(unloadModel());
+            const fileName = ev.modelPath?.split('/').pop()?.replace(/\.litertlm$/i, '');
+            const matchedModel = fileName
+                ? modelCatalogRef.current.find(
+                    (m) => m.fileName === ev.modelPath?.split('/').pop() || m.name === fileName
+                )
+                : undefined;
+            const modelLabel = matchedModel?.name || selectedModelNameRef.current || fileName || 'Model';
+            const prefsSnap = inferencePrefsRef.current;
+            setAutoUnloadNotice(
+                buildAutoUnloadNotice(ev.reason, modelLabel, prefsSnap.idleUnloadMinutes ?? 2),
+            );
             if (ev.reason === 'thermal') {
                 showAppToast({
                     title: 'Thermal Protection',
@@ -1721,7 +1789,19 @@ const HomePage = ({
                         preferredBackend,
                         selectedModel.supportedBackends,
                     )[0] || 'CPU';
+                setAutoUnloadNotice(null);
                 dispatch(startLoadingModel({ modelId: selectedModel.id, backend: targetBackend }));
+                setChatToolActivity({
+                    requestId: assistantMsgId,
+                    generationId: assistantMsgId,
+                    toolName: 'model_load',
+                    stage: 'loading_model',
+                    statusLabel: `Loading ${selectedModel.name}`,
+                    detail: `Backend: ${targetBackend}`,
+                    mode: 'chat',
+                    state: 'running',
+                    sources: [],
+                });
                 const result = await loadModel(
                     modelPath,
                     preferredBackend,
@@ -1743,6 +1823,7 @@ const HomePage = ({
             } catch (loadErr: any) {
                 if (isSuperseded()) return;
                 console.error('[HomePage] Model load error:', loadErr);
+                setChatToolActivity(undefined);
                 dispatch(
                     setModelLoadFailed({
                         modelId: selectedModel.id,
@@ -1793,13 +1874,17 @@ const HomePage = ({
         };
 
         try {
-            if (canUseTools && !isImageAttachment && !isAudioAttachment && !isDocumentAttachment) {
+            if (!isImageAttachment && !isAudioAttachment && !isDocumentAttachment) {
                 setChatToolActivity({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
-                    toolName: 'router',
+                    toolName: canUseTools ? 'router' : 'thinking',
                     stage: 'thinking',
-                    statusLabel: 'Figuring out what you need',
+                    statusLabel: canUseTools
+                        ? 'Figuring out what you need'
+                        : useThinking
+                            ? 'Thinking'
+                            : 'Preparing your answer',
                     startedAt: turnStartedAt,
                     mode: 'chat',
                     state: 'running',
@@ -2480,6 +2565,7 @@ const HomePage = ({
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
         setStreamingAssistantId(null);
+        setAutoUnloadNotice(null);
         clearToolActivity('chat');
 
         // Apply explicit cross-session remember/forget/name cues immediately
@@ -2735,6 +2821,7 @@ const HomePage = ({
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
         setStreamingAssistantId(null);
+        setAutoUnloadNotice(null);
         clearToolActivity('chat');
 
         try {
@@ -2948,6 +3035,59 @@ const HomePage = ({
     const getPlusMenuItemStyle = useCallback(
         ({ pressed }: { pressed: boolean }) => (pressed ? plusMenuItemPressedStyle : plusMenuItemIdleStyle),
         [plusMenuItemIdleStyle, plusMenuItemPressedStyle]
+    );
+
+    const handleDismissAutoUnloadNotice = useCallback(() => {
+        setAutoUnloadNotice(null);
+    }, []);
+
+    const handleDisableAutoUnloadFromChat = useCallback(() => {
+        dispatch(setIdleUnloadMinutes(0));
+        dispatch(setUnloadOnBackground(false));
+        setAutoUnloadNotice((prev) => (prev && prev.reason !== 'thermal' ? null : prev));
+        showAppToast({
+            title: 'Auto-Unload Disabled',
+            message: 'Models will stay loaded across idle timeouts and background switches.',
+            tone: 'success',
+            durationMs: 2600,
+        });
+    }, [dispatch]);
+
+    const handleDisableThermalGuardFromChat = useCallback(() => {
+        dispatch(setThermalGuard(false));
+        setAutoUnloadNotice((prev) => (prev && prev.reason === 'thermal' ? null : prev));
+        showAppToast({
+            title: 'Thermal Guard Disabled',
+            message: 'Automatic thermal cooldown and slowdown protection turned off.',
+            tone: 'info',
+            durationMs: 2600,
+        });
+    }, [dispatch]);
+
+    const autoUnloadEnabled =
+        (inferencePrefs.idleUnloadMinutes ?? 2) > 0 || (inferencePrefs.unloadOnBackground ?? true);
+    const thermalGuardEnabled = inferencePrefs.thermalGuard ?? true;
+    const autoUnloadCardStyle = useMemo(
+        () => [
+            styles.autoUnloadCard,
+            isWideLayout ? styles.autoUnloadCardTablet : null,
+            {
+                bottom: insets.bottom + INPUT_HEIGHT_NORMAL + 22,
+                backgroundColor: isDark ? 'rgba(20, 21, 26, 0.95)' : 'rgba(255, 255, 255, 0.96)',
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(9, 10, 13, 0.12)',
+            },
+        ],
+        [insets.bottom, isDark, isWideLayout],
+    );
+    const autoUnloadActionPillStyle = useMemo(
+        () => [
+            styles.autoUnloadActionBtn,
+            {
+                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(9, 10, 13, 0.06)',
+                borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(9, 10, 13, 0.12)',
+            },
+        ],
+        [isDark],
     );
 
     const liveStreamingSplit = useMemo(
@@ -3178,6 +3318,77 @@ const HomePage = ({
                             />
                         </View>
                     )}
+
+                    {autoUnloadNotice ? (
+                        <View
+                            testID="chat-auto-unload-notice"
+                            style={autoUnloadCardStyle}
+                            accessibilityLiveRegion="polite">
+                            <LinearGradient
+                                pointerEvents="none"
+                                colors={liveBannerSheenColors}
+                                start={BANNER_SHEEN_START}
+                                end={BANNER_SHEEN_END}
+                                style={StyleSheet.absoluteFill}
+                            />
+                            <View style={styles.autoUnloadHeaderRow}>
+                                <AlertCircleIcon color={colors.text} size={16} />
+                                <Text
+                                    numberOfLines={1}
+                                    style={[styles.autoUnloadTitle, { color: colors.text }]}>
+                                    {autoUnloadNotice.title}
+                                </Text>
+                                <Pressable
+                                    testID="chat-auto-unload-dismiss"
+                                    onPress={handleDismissAutoUnloadNotice}
+                                    hitSlop={8}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Dismiss model unload notice"
+                                    style={styles.autoUnloadCloseBtn}>
+                                    <CloseIcon color={secondaryTextColor} size={13} />
+                                </Pressable>
+                            </View>
+                            <Text style={[styles.autoUnloadBody, { color: secondaryTextColor }]}>
+                                {autoUnloadNotice.message}
+                            </Text>
+                            {autoUnloadEnabled || thermalGuardEnabled ? (
+                                <View style={styles.autoUnloadActionsRow}>
+                                    {autoUnloadEnabled ? (
+                                        <Pressable
+                                            testID="chat-disable-auto-unload"
+                                            onPress={handleDisableAutoUnloadFromChat}
+                                            accessibilityRole="button"
+                                            accessibilityLabel="Disable Automatic Unload"
+                                            style={autoUnloadActionPillStyle}>
+                                            <Text
+                                                style={[
+                                                    styles.autoUnloadActionText,
+                                                    { color: colors.text },
+                                                ]}>
+                                                Disable Auto-Unload
+                                            </Text>
+                                        </Pressable>
+                                    ) : null}
+                                    {thermalGuardEnabled ? (
+                                        <Pressable
+                                            testID="chat-disable-thermal-guard"
+                                            onPress={handleDisableThermalGuardFromChat}
+                                            accessibilityRole="button"
+                                            accessibilityLabel="Disable Thermal Management"
+                                            style={autoUnloadActionPillStyle}>
+                                            <Text
+                                                style={[
+                                                    styles.autoUnloadActionText,
+                                                    { color: colors.text },
+                                                ]}>
+                                                Disable Thermal Guard
+                                            </Text>
+                                        </Pressable>
+                                    ) : null}
+                                </View>
+                            ) : null}
+                        </View>
+                    ) : null}
 
                     <Animated.View
                         style={[
@@ -4242,6 +4453,63 @@ const styles = StyleSheet.create({
     liveActiveBannerEndText: {
         fontSize: 11.5,
         fontWeight: '700',
+    },
+    autoUnloadCard: {
+        position: 'absolute',
+        left: 16,
+        right: 16,
+        zIndex: 990,
+        borderRadius: 18,
+        borderWidth: 1,
+        overflow: 'hidden',
+        paddingHorizontal: 14,
+        paddingVertical: 12,
+        gap: 8,
+        elevation: 8,
+        shadowColor: '#000000',
+        shadowOpacity: 0.18,
+        shadowOffset: { width: 0, height: 6 },
+        shadowRadius: 12,
+    },
+    autoUnloadCardTablet: {
+        alignSelf: 'center',
+        left: undefined,
+        right: undefined,
+        width: '100%',
+        maxWidth: 560,
+    },
+    autoUnloadHeaderRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    autoUnloadTitle: {
+        flex: 1,
+        fontSize: 13,
+        fontWeight: '700',
+    },
+    autoUnloadCloseBtn: {
+        padding: 4,
+    },
+    autoUnloadBody: {
+        fontSize: 12.5,
+        lineHeight: 17.5,
+    },
+    autoUnloadActionsRow: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        gap: 8,
+        marginTop: 2,
+    },
+    autoUnloadActionBtn: {
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+    },
+    autoUnloadActionText: {
+        fontSize: 12,
+        fontWeight: '600',
     },
 });
 

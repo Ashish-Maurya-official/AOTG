@@ -7,6 +7,26 @@ export interface StageIconProps {
   size?: number;
 }
 
+export const LoadingModelStageIcon = memo(({ color, size = 16 }: StageIconProps) => (
+  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+    <Rect
+      x="6"
+      y="6"
+      width="12"
+      height="12"
+      rx="2.5"
+      stroke={color}
+      strokeWidth={2}
+    />
+    <Path
+      d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"
+      stroke={color}
+      strokeWidth={2}
+      strokeLinecap="round"
+    />
+  </Svg>
+));
+
 export const ThinkingStageIcon = memo(({ color, size = 16 }: StageIconProps) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <Path
@@ -166,6 +186,7 @@ export const ExternalLinkIcon = memo(({ color, size = 14 }: StageIconProps) => (
 ));
 
 const STAGE_ICON_COMPONENTS: Record<TaskStageKind, React.ComponentType<StageIconProps>> = {
+  loading_model: LoadingModelStageIcon,
   thinking: ThinkingStageIcon,
   web_search: WebSearchStageIcon,
   visit_website: VisitWebsiteStageIcon,

@@ -51,11 +51,14 @@ import reducer, {
   savePersistedPreferredBackend,
   setContextCap,
   setDocumentChunkSize,
+  setIdleUnloadMinutes,
   setPreferredBackend,
   setResponseTone,
   setStreamingMode,
   setTemperature,
+  setThermalGuard,
   setThinkingEnabled,
+  setUnloadOnBackground,
 } from '../llmSlice';
 import LLMService, { mapNativeErrorMessage } from '../../../services/llmService';
 import type { ChatMessage } from '../../../services/chatStorageService';
@@ -99,6 +102,15 @@ describe('llmSlice inferencePrefs persistence & reducers', () => {
     state = reducer(state, setThinkingEnabled(true));
     expect(state.inferencePrefs.thinkingEnabled).toBe(true);
     expect(mockSetItem).toHaveBeenCalled();
+
+    state = reducer(state, setIdleUnloadMinutes(0));
+    expect(state.inferencePrefs.idleUnloadMinutes).toBe(0);
+
+    state = reducer(state, setUnloadOnBackground(false));
+    expect(state.inferencePrefs.unloadOnBackground).toBe(false);
+
+    state = reducer(state, setThermalGuard(false));
+    expect(state.inferencePrefs.thermalGuard).toBe(false);
 
     state = reducer(state, setPreferredBackend('GPU'));
     expect(state.preferredBackend).toBe('GPU');

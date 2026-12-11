@@ -184,6 +184,53 @@ describe('Thinking for {time} timer', () => {
     });
   });
 
+  it('shows loading_model task stage cleanly before transitioning to thinking stage', () => {
+    let tree!: TestRenderer.ReactTestRenderer;
+
+    act(() => {
+      tree = TestRenderer.create(
+        <AgentToolActivity
+          mode="chat"
+          activityOverride={{
+            requestId: 'gen_load',
+            generationId: 'gen_load',
+            toolName: 'model_load',
+            stage: 'loading_model',
+            statusLabel: 'Loading gemma-4-E2B-it',
+            mode: 'chat',
+            state: 'running',
+            sources: [],
+          }}
+        />
+      );
+    });
+    expect(collectText(tree.root)).toContain('Loading gemma-4-E2B-it');
+
+    act(() => {
+      tree.update(
+        <AgentToolActivity
+          mode="chat"
+          activityOverride={{
+            requestId: 'gen_load',
+            generationId: 'gen_load',
+            toolName: 'thinking',
+            stage: 'thinking',
+            statusLabel: 'Thinking',
+            startedAt: Date.now(),
+            mode: 'chat',
+            state: 'running',
+            sources: [],
+          }}
+        />
+      );
+    });
+    expect(collectText(tree.root)).toContain('Thinking for 0s');
+
+    act(() => {
+      tree.unmount();
+    });
+  });
+
   it('displays live Thinking for {time} in ThinkBlock while streaming and freezes elapsed duration when done', () => {
     const startMs = Date.now() - 2000;
     let tree!: TestRenderer.ReactTestRenderer;
