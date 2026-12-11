@@ -96,18 +96,23 @@ function fetchedTime(raw: string): string {
   }
 }
 
-export function formatSourceFooter(json?: string, chatText?: string): string {
-  if (!json) return '';
+export function parseEvidenceSourcesJson(json?: string): EvidenceSource[] {
+  if (!json) return [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
   } catch {
-    return '';
+    return [];
   }
-  if (!Array.isArray(parsed)) return '';
-  const sources = parsed.filter((item): item is EvidenceSource =>
-    typeof item?.url === 'string' && item.url.startsWith('https://'),
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (item): item is EvidenceSource =>
+      typeof item?.url === 'string' && item.url.startsWith('https://'),
   );
+}
+
+export function formatSourceFooter(json?: string, chatText?: string): string {
+  const sources = parseEvidenceSourcesJson(json);
   if (!sources.length) return '';
   const lines = sources.map(source => {
     const title = String(source.title ?? '').replace(/[\[\]\r\n]/g, ' ').slice(0, 160);

@@ -506,4 +506,40 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
       tree.unmount();
     });
   });
+
+  it('strips raw source footer links from assistant captions and renders GroupedSourcesBar card', () => {
+    const props = createProps({
+      turns: [
+        { id: 't0_u', role: 'user', text: 'Latest AI news?', isFinal: true },
+        {
+          id: 't0_a',
+          role: 'assistant',
+          text:
+            'Here are the highlights [1][2].\n\nSources checked:\n' +
+            '- [Reuters Report](https://www.reuters.com/tech/ai) — fetched Dec 11, 10:00\n' +
+            '- [Wiki Entry](https://en.wikipedia.org/wiki/Artificial_intelligence)',
+          isFinal: true,
+        },
+      ],
+    });
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    act(() => {
+      tree = ReactTestRenderer.create(<LiveTalkModal {...props} />);
+    });
+
+    const text = collectText(tree.root);
+    expect(text).toContain('Here are the highlights [1][2].');
+    expect(text).not.toContain('Sources checked:');
+    expect(text).toContain('2 sources · 2 sites');
+    expect(text).toContain('reuters.com, en.wikipedia.org');
+
+    const sourcesBtn = tree.root.findByProps({
+      accessibilityLabel: 'View 2 grouped website sources',
+    });
+    expect(sourcesBtn).toBeDefined();
+
+    act(() => {
+      tree.unmount();
+    });
+  });
 });

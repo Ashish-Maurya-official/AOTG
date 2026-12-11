@@ -257,6 +257,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
             turnId: ev.turnId,
             userText: ev.userText,
             assistantText: ev.assistantText,
+            sourcesJson: ev.sourcesJson,
             wasInterrupted: ev.wasInterrupted,
           }),
         );

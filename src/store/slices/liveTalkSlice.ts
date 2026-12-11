@@ -1,4 +1,6 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { parseEvidenceSourcesJson } from '../../agentCore/sourceFooter';
+import type { EvidenceSource } from '../../agentCore/types';
 import {
   isValidTtsEnginePref,
   LiveTtsEnginePref,
@@ -299,6 +301,7 @@ export interface LiveCaptionTurn {
   text: string;
   isFinal: boolean;
   wasInterrupted?: boolean;
+  sources?: EvidenceSource[];
 }
 
 export interface LiveTalkSliceState {
@@ -551,10 +554,11 @@ const liveTalkSlice = createSlice({
         turnId: string;
         userText: string;
         assistantText: string;
+        sourcesJson?: string;
         wasInterrupted: boolean;
       }>
     ) {
-      const { turnId, userText, assistantText, wasInterrupted } = action.payload;
+      const { turnId, userText, assistantText, sourcesJson, wasInterrupted } = action.payload;
       const alreadyCommitted = state.turns.some(
         t => t.id === `${turnId}_u` || t.id === `${turnId}_a`,
       );
@@ -568,12 +572,14 @@ const liveTalkSlice = createSlice({
           });
         }
         if (assistantText.trim()) {
+          const parsedSources = parseEvidenceSourcesJson(sourcesJson);
           state.turns.push({
             id: `${turnId}_a`,
             role: 'assistant',
             text: assistantText.trim(),
             isFinal: true,
             wasInterrupted,
+            ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
           });
         }
         if (state.turns.length > MAX_DISPLAY_TURNS) {
@@ -829,6 +835,7 @@ const liveTalkSlice = createSlice({
           turnId: string;
           userText: string;
           assistantText: string;
+          sourcesJson?: string;
           wasInterrupted: boolean;
         }>;
       }>,
@@ -878,12 +885,14 @@ const liveTalkSlice = createSlice({
               });
             }
             if (turn.assistantText.trim()) {
+              const parsedSources = parseEvidenceSourcesJson(turn.sourcesJson);
               rebuilt.push({
                 id: `${turn.turnId}_a`,
                 role: 'assistant',
                 text: turn.assistantText.trim(),
                 isFinal: true,
                 wasInterrupted: turn.wasInterrupted,
+                ...(parsedSources.length > 0 ? { sources: parsedSources } : {}),
               });
             }
           }

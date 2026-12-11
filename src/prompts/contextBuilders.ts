@@ -82,7 +82,7 @@ export function buildToolsSummary(
   if (mode === 'router') {
     return [
       'Tools:',
-      '- search(q,s): web search for current facts, news, prices, weather, or recent events',
+      '- search(q,s): web search for current facts, or recent events',
       '- read(url): read a specific https URL',
       '- recall(q): search saved offline pages',
       '- direct: general knowledge, coding, math, writing, chat, or context follow-ups',

@@ -48,6 +48,8 @@ import DeleteIcon from '../static/images/SVG/DeleteIcon';
 import ReloadIcon from '../static/images/SVG/ReloadIcon';
 import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
+import GroupedSourcesBar from './GroupedSourcesBar';
+import { mergeUniqueSources, splitSourceFooter } from '../agentCore/sourceFooter';
 import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
 import { InlineText } from './MessageBlocks/InlineText';
@@ -580,6 +582,7 @@ interface CaptionItemProps {
   assistantSurfaceStyle: object;
   textStyle: object;
   metaTextStyle: object;
+  onBeforeOpenUrl?: () => void;
 }
 
 const CaptionItem = memo(
@@ -591,8 +594,33 @@ const CaptionItem = memo(
     assistantSurfaceStyle,
     textStyle,
     metaTextStyle,
+    onBeforeOpenUrl,
   }: CaptionItemProps) => {
     const sheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
+    const isAssistant = turn.role === 'assistant';
+    const [sourcesSheetState, setSourcesSheetState] = useState<{
+      visible: boolean;
+      citation: number | null;
+    }>({ visible: false, citation: null });
+
+    const { bodyText, footerSources } = useMemo(
+      () => (isAssistant ? splitSourceFooter(turn.text) : { bodyText: turn.text, footerSources: [] }),
+      [isAssistant, turn.text]
+    );
+    const groupedSources = useMemo(
+      () => (isAssistant ? mergeUniqueSources(turn.sources, footerSources) : []),
+      [footerSources, isAssistant, turn.sources]
+    );
+
+    const handlePressCitation = useCallback((citationNumber: number) => {
+      setSourcesSheetState({ visible: true, citation: citationNumber });
+    }, []);
+    const handleOpenSourcesSheet = useCallback(() => {
+      setSourcesSheetState({ visible: true, citation: null });
+    }, []);
+    const handleCloseSourcesSheet = useCallback(() => {
+      setSourcesSheetState((prev) => (prev.visible ? { visible: false, citation: null } : prev));
+    }, []);
 
     if (turn.role === 'user') {
       return (
@@ -618,8 +646,22 @@ const CaptionItem = memo(
           {turn.wasInterrupted ? 'AOTG · STOPPED' : 'AOTG'}
         </Text>
         <Text style={[styles.transcriptBody, isTablet ? styles.transcriptBodyTablet : null, textStyle]}>
-          <InlineText text={turn.text} />
+          <InlineText
+            text={bodyText}
+            sources={groupedSources}
+            onPressCitation={handlePressCitation}
+          />
         </Text>
+        {groupedSources.length > 0 ? (
+          <GroupedSourcesBar
+            sources={groupedSources}
+            highlightedCitationIndex={sourcesSheetState.citation}
+            sheetVisible={sourcesSheetState.visible}
+            onOpenSheet={handleOpenSourcesSheet}
+            onCloseSheet={handleCloseSourcesSheet}
+            onBeforeOpenUrl={onBeforeOpenUrl}
+          />
+        ) : null}
       </Reanimated.View>
     );
   }
@@ -2260,6 +2302,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                         assistantSurfaceStyle={dynamicStyles.assistantEditorial}
                         textStyle={dynamicStyles.primaryText}
                         metaTextStyle={dynamicStyles.secondaryText}
+                        onBeforeOpenUrl={handleInterruptBeforeLink}
                       />
                     ))}
 
@@ -2358,7 +2401,9 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                             isTablet ? styles.transcriptBodyTablet : null,
                             dynamicStyles.primaryText,
                           ]}>
-                          <InlineText text={liveTalk.assistantTranscript} />
+                          <InlineText
+                            text={splitSourceFooter(liveTalk.assistantTranscript).bodyText}
+                          />
                         </Text>
                       </View>
                     ) : null}
