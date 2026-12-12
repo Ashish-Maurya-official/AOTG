@@ -66,6 +66,7 @@ const AgentToolSettings = memo(({ embedded = false }: AgentToolSettingsProps) =>
     return () => { active = false; };
   }, []);
   const toggle = useCallback(async (value: boolean) => {
+    if (value && !(await confirmOnlineTools())) return;
     setSaving(true);
     try {
       await setToolsEnabled(value);
@@ -103,3 +104,4 @@ const styles = StyleSheet.create({
   title: { flex: 1, fontSize: 15, fontWeight: '600' }, description: { fontSize: 12, lineHeight: 18 },
 });
 export default AgentToolSettings;
+import { confirmOnlineTools } from '../services/onlineConsent';

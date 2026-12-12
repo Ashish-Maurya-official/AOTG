@@ -2,6 +2,7 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 
 const mockRequestPermissions = jest.fn();
+jest.mock('../FrostedNotificationHost', () => ({ FrostedToastOverlay: () => null }));
 const mockCheckPermissions = jest.fn();
 const mockOpenAppSettings = jest.fn();
 
@@ -68,6 +69,7 @@ describe('CameraPickerModal', () => {
             tree = ReactTestRenderer.create(
                 <CameraPickerModal
                     visible
+                    options={{ camera: true, video: true, videoNote: true }}
                     onClose={onClose}
                     onSelectMedia={onSelectMedia}
                     onOpenGallery={onOpenGallery}
@@ -76,7 +78,7 @@ describe('CameraPickerModal', () => {
             await flushMicrotasks();
         });
 
-        expect(mockRequestPermissions).toHaveBeenCalledWith(true, true);
+        expect(mockRequestPermissions).toHaveBeenCalledWith(false, false);
         const nativeView = tree.root.findByType('CameraPickerView' as any);
         expect(nativeView.props.enablePhoto).toBe(true);
         expect(nativeView.props.enableVideo).toBe(true);
@@ -134,7 +136,7 @@ describe('CameraPickerModal', () => {
             await flushMicrotasks();
         });
 
-        expect(mockRequestPermissions).toHaveBeenCalledWith(false, true);
+        expect(mockRequestPermissions).toHaveBeenCalledWith(false, false);
         expect(tree.root.findAllByType('CameraPickerView' as any)).toHaveLength(0);
 
         const texts = tree.root.findAllByType('Text' as any).map((t) => t.props.children);

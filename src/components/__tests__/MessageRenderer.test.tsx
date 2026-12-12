@@ -293,7 +293,10 @@ describe('MessageRenderer & ChatAttachmentCard', () => {
         expect(flatStyles.filter((s) => s.backgroundColor === 'rgba(17, 24, 39, 0.04)').length).toBeGreaterThanOrEqual(4);
 
         const codeTextNode = renderer.root.find(
-            (n) => n.type === Text && n.props.children === 'const modeName = "light";',
+            (n) => n.type === Text && n.props.selectable &&
+                React.Children.toArray(n.props.children).map(child =>
+                    React.isValidElement<{ children: string }>(child) ? child.props.children : child,
+                ).join('').trim() === 'const modeName = "light";',
         );
         expect(StyleSheet.flatten(codeTextNode.props.style).color).toBe('#111827');
 
@@ -317,3 +320,4 @@ describe('MessageRenderer & ChatAttachmentCard', () => {
         });
     });
 });
+jest.mock('../../agentCore/toolRuntime', () => ({ subscribeToolsEnabled: () => () => {} }));

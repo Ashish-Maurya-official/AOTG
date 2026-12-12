@@ -2,6 +2,9 @@ import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { Image, Text } from 'react-native';
 import AgentToolActivity from '../AgentToolActivity';
+jest.mock('../../agentCore/toolRuntime', () => ({
+  subscribeToolsEnabled: (listener: (value: boolean) => void) => { listener(true); return () => {}; },
+}));
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

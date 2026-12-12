@@ -13,6 +13,7 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.MainActivity
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 import com.ashish.technologies.aotg.R
 import com.facebook.react.HeadlessJsTaskService
 import com.facebook.react.bridge.Arguments
@@ -30,6 +31,7 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
         private const val NOTIFICATION_ID = 9013
         private const val TASK_NAME = "AOTGLiveToolsTask"
         private const val TASK_TIMEOUT_MS = 125_000L
+        private const val ACTION_CANCEL = "com.ashish.technologies.aotg.CANCEL_LIVE_SEARCH"
 
         const val EXTRA_REQUEST_ID = "requestId"
         const val EXTRA_GENERATION_ID = "generationId"
@@ -84,6 +86,10 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CANCEL) {
+            LiveTalkCoordinator.interrupt()
+            return START_NOT_STICKY
+        }
         promoteForeground()
         val taskConfig = getTaskConfig(intent)
         if (taskConfig == null) {
@@ -211,7 +217,12 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val subtitle = "Searching online tools..."
+        val cancel = PendingIntent.getService(
+            this, 31, Intent(this, AOTGLiveToolsHeadlessService::class.java).setAction(ACTION_CANCEL),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val builder = Notification.Builder(this, CHANNEL_ID)
+            .addAction(Notification.Action.Builder(null, "Cancel search", cancel).build())
             .setContentTitle("AOTG Assistant")
             .setContentText(subtitle)
             .setSmallIcon(R.drawable.ic_assistant_notif)
@@ -234,7 +245,10 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
             setTextViewText(R.id.notif_status_badge, "WEB TOOLS")
             setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
             setViewVisibility(R.id.notif_status_progress, View.VISIBLE)
-            setViewVisibility(R.id.notif_status_actions_row, View.GONE)
+            setViewVisibility(R.id.notif_status_actions_row, View.VISIBLE)
+            setViewVisibility(R.id.notif_status_btn_stop, View.VISIBLE)
+            setTextViewText(R.id.notif_status_btn_stop, "Cancel search")
+            setOnClickPendingIntent(R.id.notif_status_btn_stop, cancel)
         }
 
         return try {

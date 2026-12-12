@@ -175,6 +175,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
     @Volatile private var launchTrigger: String = "ui"
     @Volatile private var startedFromUiChat: Boolean = false
+    @Volatile private var externalSpeechConsent = false
     @Volatile private var activeRoutePref: String = "auto"
     @Volatile private var activeOutputRoute: String = "speaker"
     @Volatile private var activeLanguagePref: String = "auto"
@@ -373,7 +374,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
 
-    fun canStreamPipeStt(): Boolean = deviceSttEngine.isPipeStreamingSupported()
+    fun canStreamPipeStt(): Boolean = deviceSttEngine.hasLocalStreaming()
 
     // -------------------------------------------------------------------------
     // Public Coordinator Control Entry Points
@@ -388,7 +389,8 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             promise.reject("ERR_PERMISSION_DENIED", "Microphone permission is required for Live Talk.")
             return
         }
-        if (!deviceSttEngine.isPipeStreamingSupported()) {
+        val allowExternal = config.hasKey("allowExternalSpeech") && config.getBoolean("allowExternalSpeech")
+        if (!deviceSttEngine.hasLocalStreaming() && !(allowExternal && deviceSttEngine.isPipeStreamingSupported())) {
             promise.reject(
                 "ERR_DEVICE_STT_UNAVAILABLE",
                 "On-device streaming speech recognition requires Android 13 or newer."
@@ -434,6 +436,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                     pendingRecoveryGate = null
                     launchTrigger = "ui"
                     startedFromUiChat = true
+                    externalSpeechConsent = allowExternal
                     uiModalVisible.set(true)
                     activeToolsEnabled = true
                     activeUseAssistantCatalog = false
@@ -596,10 +599,10 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             promise?.reject("ERR_PERMISSION_DENIED", "Microphone permission is required for Assistant Mode.")
             return
         }
-        if (!deviceSttEngine.isPipeStreamingSupported()) {
+        if (!deviceSttEngine.hasLocalStreaming()) {
             promise?.reject(
                 "ERR_DEVICE_STT_UNAVAILABLE",
-                "Hands-free Wake Word listening requires Android 13 or newer."
+                "Hands-free listening requires Android 13+ and on-device speech recognition."
             )
             return
         }
@@ -663,7 +666,8 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
      */
     fun activateFromExternalTrigger(trigger: String, showUiIfOpen: Boolean = false): Boolean {
         if (!LiveAudioNativeBridge.isNativeLibraryLoaded()) return false
-        if (!hasRecordAudioPermission() || !deviceSttEngine.isPipeStreamingSupported()) {
+        if (appContext.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false) return false
+        if (!hasRecordAudioPermission() || !deviceSttEngine.hasLocalStreaming()) {
             eventSink?.onError("ERR_PERMISSION_DENIED", "Microphone permission and Android 13+ are required.", false)
             return false
         }
@@ -679,9 +683,8 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             sessionControlMutex.withLock {
                 val currentMode = coordinatorMode.get()
                 if (currentMode == MODE_ACTIVE_CONVERSATION) {
+                    if (isMuted.get()) return@withLock
                     launchTrigger = trigger
-                    isMuted.set(false)
-                    LiveAudioNativeBridge.nativeSetMuted(false)
                     if (currentStateRef.get() != "LISTENING") {
                         performInterruptLocked("external_trigger")
                         LiveAudioNativeBridge.nativeSetState(STATE_LISTENING)
@@ -1142,6 +1145,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             putBoolean("hasSileroModel", vadEngine.hasBundledOrLocalModel())
             putBoolean("hasDeviceAsr", deviceSttEngine.isAnySttSupported())
             putBoolean("canStreamPipeStt", deviceSttEngine.isPipeStreamingSupported())
+            putBoolean("localSpeechAvailable", deviceSttEngine.hasLocalStreaming())
             putBoolean("hasTtsEngine", true)
             putBoolean("hasAcousticEchoCanceler", AcousticEchoCanceler.isAvailable())
             putBoolean("hasNoiseSuppressor", NoiseSuppressor.isAvailable())
@@ -1248,7 +1252,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                 currentTurnFullSanitized = ""
                 currentTurnSources = ""
             }
-            deviceSttEngine.beginUtterance(epoch)
+            deviceSttEngine.beginUtterance(epoch, m == MODE_ACTIVE_CONVERSATION && startedFromUiChat && externalSpeechConsent)
         } else if (currentStateRef.get() == "LISTENING") {
             deviceSttEngine.cancelCurrent()
             if (m == MODE_ACTIVE_CONVERSATION) {
@@ -1314,7 +1318,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         activeTurnId = nextUtt.turnId
         stopAllTtsEngines()
         deviceSttEngine.cancelCurrent()
-        deviceSttEngine.beginUtterance(newTurnEpoch)
+        deviceSttEngine.beginUtterance(newTurnEpoch, coordinatorMode.get() == MODE_ACTIVE_CONVERSATION && startedFromUiChat && externalSpeechConsent)
         LLMEngineRuntime.cancelLiveGenerationNow()
         activeLlmJob = null
         flushTranscriptDeltaImmediate(oldTurnId, "assistant", fullSanitizedSnapshot)
@@ -1489,7 +1493,9 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             updateServiceNotification()
             return true
         }
-        if (!hasRecordAudioPermission() || !deviceSttEngine.isPipeStreamingSupported()) {
+        if (!hasRecordAudioPermission() || !deviceSttEngine.hasLocalStreaming() ||
+            appContext.getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() != true
+        ) {
             return false
         }
 
@@ -1565,7 +1571,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             wakeHelloAssistant = cfg.wakeHelloAssistant
         )
 
-        if (!match.matched) {
+        if (!match.matched || appContext.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false) {
             if (coordinatorMode.get() == MODE_WAKE_LISTENING && turnEpoch == activeTurnEpoch.get()) {
                 LiveAudioNativeBridge.nativeSetState(STATE_LISTENING)
                 activeTurnEpoch.set(LiveAudioNativeBridge.nativeGetTurnEpoch())
@@ -2315,7 +2321,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         }
 
         if (returnToStandbyIfEnabled && cfg.enabled &&
-            hasRecordAudioPermission() && deviceSttEngine.isPipeStreamingSupported()
+            hasRecordAudioPermission() && deviceSttEngine.hasLocalStreaming()
         ) {
             startSessionCancelRequested = false
             coordinatorMode.set(MODE_STOPPED) // Allow enterStandbyLocked to start cleanly

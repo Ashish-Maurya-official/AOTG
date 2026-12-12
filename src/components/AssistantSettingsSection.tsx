@@ -26,6 +26,7 @@ import MonochromeSegmentedPills from './MonochromeSegmentedPills';
 import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
 import { notifyAlert } from '../services/appNotificationService';
+import { onlineDisclosure } from '../services/onlineConsent';
 import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import { useDispatch, useSelector } from 'react-redux';
 import { useTheme } from '../theme/ThemeProvider';
@@ -480,9 +481,13 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     }
 
     if (Number(Platform.Version) >= 33 && PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS) {
-      await PermissionsAndroid.request(
+      const result = await PermissionsAndroid.request(
         PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
       ).catch(() => {});
+      if (result !== PermissionsAndroid.RESULTS.GRANTED) {
+        notifyAlert('Notifications required', 'Enable notifications to see when AOTG is listening and stop it at any time.');
+        return false;
+      }
     }
     if (Number(Platform.Version) >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
       await PermissionsAndroid.request(
@@ -528,6 +533,15 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           };
         }
 
+        const accepted = await new Promise<boolean>(resolve => {
+          Alert.alert('Enable background microphone access?',
+            'AOTG listens for wake phrases on this device even when minimized or the screen is locked. Unlock to start a conversation. After activation, transcripts are saved on the device. Use Stop in the notification to end all listening.',
+            [
+              { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+              { text: 'Enable', onPress: () => resolve(true) },
+            ], { cancelable: false });
+        });
+        if (!accepted) return;
         const hasPerms = await ensurePermissions();
         if (!hasPerms) return;
 
@@ -615,10 +629,10 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
   const handleToggleToolsBg = useCallback(
     async (val: boolean) => {
-      if (val && !globalToolsEnabled) {
+      if (val) {
         Alert.alert(
           'Enable Online Tools?',
-          'Background web search requires enabling Online Tools (search queries and requested pages leave your device). Enable both now?',
+          `${onlineDisclosure}\n\nAllow searches during background voice conversations too?`,
           [
             { text: 'Cancel', style: 'cancel' },
             {
@@ -1197,7 +1211,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         <Switch
           value={cfg.enabled}
           onValueChange={handleToggleEnabled}
-          disabled={isTogglingStandby || (systemStatus != null && !systemStatus.canStreamPipeStt)}
+          disabled={isTogglingStandby || (!cfg.enabled && systemStatus != null && !systemStatus.canStreamPipeStt)}
           thumbColor={cfg.enabled ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
@@ -1433,17 +1447,17 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <Pressable onPress={handleRequestBatteryOpt} style={shortcutBtnStyle}>
         <View style={styles.pickerRowMain}>
           <Text style={selectorTitleStyle}>
-            Battery Optimization Exemption
+            Android battery settings
           </Text>
           <Text style={selectorSubStyle}>
             {systemStatus?.isIgnoringBatteryOptimizations
               ? 'Unrestricted — hands-free wake stays active reliably'
-              : 'Keep hands-free wake listening active reliably in the background'}
+              : 'Review how Android manages background battery use'}
           </Text>
         </View>
         <View style={actionPillStyle}>
           <Text style={selectorChangeStyle}>
-            {systemStatus?.isIgnoringBatteryOptimizations ? 'Done' : 'Allow'}
+            {systemStatus?.isIgnoringBatteryOptimizations ? 'Done' : 'Open'}
           </Text>
         </View>
       </Pressable>

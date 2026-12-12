@@ -414,26 +414,6 @@ class LLMServiceImpl {
   }
 
   /**
-   * Check whether direct external storage read access is granted on Android.
-   */
-  public async hasStoragePermission(): Promise<boolean> {
-    if (Platform.OS !== 'android') return true;
-    try {
-      return await NativeLLM.hasStoragePermission();
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * Open the Android All Files Access permission screen on API 30+.
-   */
-  public async requestStoragePermission(): Promise<boolean> {
-    if (Platform.OS !== 'android') return true;
-    return await NativeLLM.requestStoragePermission();
-  }
-
-  /**
    * Resolve a picked media/document content:// URI to a directly readable local file:// path without copying.
    */
   public async resolveReadableUriPath(contentUri: string): Promise<string> {
@@ -496,9 +476,10 @@ class LLMServiceImpl {
     return await NativeLLM.clearAppCache();
   }
 
-  /**
-   * Resolve a picked content:// URI to its direct local filesystem path without copying.
-   */
+  public cancelModelImport(): Promise<boolean> {
+    return NativeLLM.cancelModelImport();
+  }
+
   public async importModelFile(contentUri: string, fileName: string): Promise<string> {
     return await NativeLLM.importModelFile(contentUri, fileName);
   }

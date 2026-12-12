@@ -25,10 +25,6 @@ class AssistantLaunchActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        }
         LiveTalkCoordinator.init(applicationContext)
     }
 
@@ -43,11 +39,15 @@ class AssistantLaunchActivity : Activity() {
         if (launched) return
         launched = true
 
-        val trigger = intent?.getStringExtra(EXTRA_TRIGGER).orEmpty().ifBlank {
-            if (intent?.action == Intent.ACTION_ASSIST) "default_assistant" else "quick_tile"
+        val trigger = intent?.getStringExtra(EXTRA_TRIGGER).orEmpty()
+        if (intent?.action != ACTION_ACTIVATE || trigger !in setOf("quick_tile", "default_assistant") ||
+            getSystemService(android.app.KeyguardManager::class.java)?.isDeviceLocked != false
+        ) {
+            finishNoAnim()
+            return
         }
 
-        if (!LiveTalkCoordinator.hasRecordAudioPermission()) {
+        if (!LiveTalkCoordinator.hasRecordAudioPermission() || !LiveTalkCoordinator.canStreamPipeStt()) {
             startActivity(Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(MainActivity.EXTRA_OPEN_LIVE_TALK, true)

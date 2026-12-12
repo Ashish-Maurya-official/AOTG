@@ -3,7 +3,6 @@ import {
     Animated,
     AppState,
     FlatList,
-    Linking,
     Modal,
     PanResponder,
     PermissionsAndroid,
@@ -66,7 +65,6 @@ import {
     updateCustomModel,
     removeCustomModel,
 } from '../store/slices/llmSlice';
-import PermissionModal from './PermissionModal';
 import CustomModelConfigModal from './CustomModelConfigModal';
 import LLMService, {
     DownloadErrorEvent,
@@ -1057,98 +1055,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const customModels = useSelector((state: RootState) => state.llm.customModels);
     const contextCap = useSelector((state: RootState) => state.llm.inferencePrefs.contextCap);
 
-    // Permission Handling State
-    const [showPermissionModal, setShowPermissionModal] = useState(false);
-    const [isPermanentlyDenied, setIsPermanentlyDenied] = useState(false);
-    const pendingAction = useRef<(() => void) | null>(null);
-    const awaitingStorageSettingsRef = useRef(false);
-
-    const executeWithPermission = useCallback(async (action: () => void) => {
-        if (Platform.OS !== 'android') {
-            action();
-            return;
-        }
-
-        const hasPermission = await LLMService.hasStoragePermission();
-        if (hasPermission) {
-            action();
-        } else {
-            pendingAction.current = action;
-            setIsPermanentlyDenied(false);
-            setShowPermissionModal(true);
-        }
-    }, []);
-
-    const handleGrantPermission = useCallback(async () => {
-        if (isPermanentlyDenied) {
-            Linking.openSettings();
-            setShowPermissionModal(false);
-            return;
-        }
-
-        if (Platform.OS === 'android' && Number(Platform.Version) >= 30) {
-            try {
-                const alreadyGranted = await LLMService.requestStoragePermission();
-                if (alreadyGranted) {
-                    setShowPermissionModal(false);
-                    const action = pendingAction.current;
-                    pendingAction.current = null;
-                    action?.();
-                } else {
-                    awaitingStorageSettingsRef.current = true;
-                }
-            } catch (err) {
-                console.warn(err);
-                setShowPermissionModal(false);
-            }
-            return;
-        }
-
-        try {
-            const result = await PermissionsAndroid.request(
-                PermissionsAndroid.PERMISSIONS.READ_EXTERNAL_STORAGE,
-            );
-            if (result === PermissionsAndroid.RESULTS.GRANTED) {
-                setShowPermissionModal(false);
-                const action = pendingAction.current;
-                pendingAction.current = null;
-                action?.();
-            } else if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-                setIsPermanentlyDenied(true);
-            } else {
-                setShowPermissionModal(false);
-            }
-        } catch (err) {
-            console.warn(err);
-            setShowPermissionModal(false);
-        }
-    }, [isPermanentlyDenied]);
-
-    const handleCancelPermission = useCallback(() => {
-        awaitingStorageSettingsRef.current = false;
-        setShowPermissionModal(false);
-        pendingAction.current = null;
-    }, []);
-
-    useEffect(() => {
-        if (!showPermissionModal || Platform.OS !== 'android') return;
-        const sub = AppState.addEventListener('change', (nextState) => {
-            if (nextState !== 'active' || !awaitingStorageSettingsRef.current) return;
-            awaitingStorageSettingsRef.current = false;
-            LLMService.hasStoragePermission()
-                .then((granted) => {
-                    if (!granted) return;
-                    setShowPermissionModal(false);
-                    const action = pendingAction.current;
-                    pendingAction.current = null;
-                    action?.();
-                })
-                .catch(() => {});
-        });
-        return () => {
-            sub.remove();
-        };
-    }, [showPermissionModal]);
+    const importInProgress = useRef(false);
+    const [copyingModel, setCopyingModel] = useState(false);
 
     const modelStatusesRef = useRef(modelStatuses);
     modelStatusesRef.current = modelStatuses;
@@ -1500,6 +1408,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     );
 
     const handleGlobalImport = useCallback(async () => {
+        if (importInProgress.current) return;
+        importInProgress.current = true;
         try {
             const result = await pick({
                 type: [DocumentPickerTypes.allFiles],
@@ -1516,10 +1426,11 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             }
 
             const matchedModel = findMatchingCatalogModel(fileName, AVAILABLE_MODELS);
+            setCopyingModel(Platform.OS === 'android');
 
             if (matchedModel) {
                 const status = modelStatuses[matchedModel.id]?.status;
-                if (['downloaded', 'loaded'].includes(status)) {
+                if (['downloaded', 'loaded', 'loading', 'downloading', 'paused'].includes(status)) {
                     notifyAlert(
                         'Already Available',
                         `"${matchedModel.name}" is already available on your device.`,
@@ -1606,15 +1517,29 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             ) {
                 return;
             }
-            console.error('[ModelSelector] Import error:', err);
+            if (err?.code === 'ERR_IMPORT_CANCELLED') return;
             const message = err?.message || 'Could not import the model file.';
             notifyAlert('Import Failed', message);
+        } finally {
+            importInProgress.current = false;
+            setCopyingModel(false);
         }
     }, [dispatch, customModels, modelStatuses]);
 
     const handleImportButtonPress = useCallback(() => {
-        executeWithPermission(handleGlobalImport);
-    }, [executeWithPermission, handleGlobalImport]);
+        if (copyingModel) {
+            LLMService.cancelModelImport().catch(() => notifyAlert('Unable to cancel import'));
+            return;
+        }
+        if (Platform.OS !== 'android') {
+            void handleGlobalImport();
+            return;
+        }
+        notifyAlert('Import model', 'AOTG will copy the selected file into private app storage. Keep enough free space for one copy. Your original file stays unchanged.', [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Choose file', onPress: handleGlobalImport },
+        ]);
+    }, [copyingModel, handleGlobalImport]);
 
     const handleExportModel = useCallback(
         async (model: ModelInfo) => {
@@ -2257,7 +2182,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         onPress={handleImportButtonPress}
                         style={[styles.emptyBtn, themeStyles.outlineButton]}>
                         <Text style={[styles.outlineActionText, themeStyles.primaryText]}>
-                            Import .litertlm
+                            {copyingModel ? 'Cancel import' : 'Import .litertlm'}
                         </Text>
                     </Pressable>
                 </View>
@@ -2265,6 +2190,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         ),
         [
             activeCategory,
+            copyingModel,
             handleImportButtonPress,
             handleShowAllModels,
             themeStyles.cardIdle,
@@ -2345,11 +2271,11 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                     hitSlop={8}
                                     onPress={handleImportButtonPress}
                                     accessibilityRole="button"
-                                    accessibilityLabel="Import Model"
+                                    accessibilityLabel={copyingModel ? 'Cancel import' : 'Import Model'}
                                     style={getImportBtnStyle}>
                                     <ImportGlyph color={primaryInk} size={14} />
                                     <Text style={[styles.importPillText, themeStyles.primaryText]}>
-                                        + Import
+                                        {copyingModel ? 'Cancel import' : '+ Import'}
                                     </Text>
                                 </Pressable>
 
@@ -2425,15 +2351,6 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     </Reanimated.View>
                 </Animated.View>
             </View>
-
-            <PermissionModal
-                visible={showPermissionModal}
-                title="Storage Access Required"
-                description="Allow storage access so imported .litertlm models load directly from their existing folder without copying extra files into the app."
-                isPermanentlyDenied={isPermanentlyDenied}
-                onGrant={handleGrantPermission}
-                onCancel={handleCancelPermission}
-            />
 
             <CustomModelConfigModal
                 visible={!!configuringModel}

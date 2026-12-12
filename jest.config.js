@@ -1,7 +1,7 @@
 module.exports = {
   preset: '@react-native/jest-preset',
-  // Redux dependencies expose ESM builds under React Native's export conditions.
+  setupFilesAfterEnv: ['<rootDir>/jest.setup.js'],
   transformIgnorePatterns: [
-    'node_modules/(?!((jest-)?react-native|@react-native(-community)?|@reduxjs|react-redux|redux|redux-thunk|immer|reselect)/)',
+    'node_modules/(?!((jest-)?react-native|react-native-linear-gradient|@react-native(-community)?|@reduxjs|react-redux|redux|redux-thunk|immer|reselect)/)',
   ],
 };

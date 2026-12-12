@@ -18,6 +18,8 @@ target_include_directories(aotg_live_audio PRIVATE
 )
 
 target_compile_features(aotg_live_audio PUBLIC cxx_std_17)
+target_link_options(aotg_live_audio PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
 
 target_link_libraries(aotg_live_audio
     oboe::oboe

@@ -72,6 +72,9 @@ internal class DeviceSttEngine(context: Context) {
     @Volatile var preferredLanguage: String = "auto"
     @Volatile var onPartialResult: ((turnEpoch: Int, partialText: String) -> Unit)? = null
 
+    fun hasLocalStreaming(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
+
     fun isPipeStreamingSupported(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         return SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) ||
@@ -128,8 +131,8 @@ internal class DeviceSttEngine(context: Context) {
         return ComponentName(preferred.packageName, preferred.name)
     }
 
-    fun beginUtterance(turnEpoch: Int) {
-        if (!isPipeStreamingSupported()) return
+    fun beginUtterance(turnEpoch: Int, allowExternal: Boolean = false) {
+        if (!hasLocalStreaming() && !(allowExternal && isPipeStreamingSupported())) return
         val existing = activeSession
         if (existing != null && existing.turnEpoch == turnEpoch && !existing.closed) {
             return
@@ -159,7 +162,7 @@ internal class DeviceSttEngine(context: Context) {
                 return@post
             }
             try {
-                val externalComp = findExternalRecognitionComponent()
+                val externalComp = if (allowExternal) findExternalRecognitionComponent() else null
                 val sr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                     SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext)
                 ) {

@@ -1,6 +1,7 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
 import { Alert, Platform } from 'react-native';
+import * as notifications from '../../services/appNotificationService';
 import { saveDocuments, errorCodes } from '@react-native-documents/picker';
 import ModelSelectorModal from '../ModelSelectorModal';
 import ShareIcon from '../../static/images/SVG/ShareIcon';
@@ -175,7 +176,7 @@ describe('ModelSelectorModal export flow & addCustomModel preservation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockState.llm = llmReducer(undefined, { type: '@@INIT' });
-    alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    alertSpy = jest.spyOn(notifications, 'notifyAlert').mockImplementation(() => {});
     errorLogSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 

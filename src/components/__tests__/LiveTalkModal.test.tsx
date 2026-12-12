@@ -543,3 +543,4 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     });
   });
 });
+jest.mock('../../agentCore/toolRuntime', () => ({ subscribeToolsEnabled: () => () => {} }));

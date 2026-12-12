@@ -1,3 +1,4 @@
+jest.mock('../src/native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage', () => null);
 jest.mock('react-native', () => ({
   Platform: { OS: 'android', Version: 34 },
   NativeEventEmitter: jest.fn().mockImplementation(() => ({

@@ -1,4 +1,5 @@
-import React, { memo, useCallback, useMemo, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { subscribeToolsEnabled } from '../agentCore/toolRuntime';
 import { Image, StyleSheet, Text, View, type ViewStyle } from 'react-native';
 import { extractSourceHost } from '../agentCore/sourceFooter';
 
@@ -72,7 +73,9 @@ const WebsiteFavicon = memo(({
   }, [faviconUri]);
 
   const isImageReady = !!faviconUri && loadedUri === faviconUri && failedUri !== faviconUri;
-  const shouldAttemptImage = !!faviconUri && failedUri !== faviconUri;
+  const [online, setOnline] = useState(false);
+  useEffect(() => subscribeToolsEnabled(setOnline), []);
+  const shouldAttemptImage = online && !!faviconUri && failedUri !== faviconUri;
 
   const boxStyle = useMemo(
     () => [

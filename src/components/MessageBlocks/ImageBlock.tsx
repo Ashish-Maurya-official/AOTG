@@ -26,8 +26,14 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
     const [aspectRatio, setAspectRatio] = useState(16 / 10);
     const [loading, setLoading] = useState(true);
     const [hasError, setHasError] = useState(false);
+    const [allowedUri, setAllowedUri] = useState<string | null>(null);
+    const allowImage = useCallback(() => setAllowedUri(uri), [uri]);
+    const localImage = /^data:image\//i.test(uri);
+    const remoteHost = /^https:\/\/([^/?#@\s]+)(?:[/?#]|$)/i.exec(uri)?.[1];
+    const canLoad = localImage || (!!remoteHost && allowedUri === uri);
 
     useEffect(() => {
+        if (!canLoad) return;
         let active = true;
         setLoading(true);
         setHasError(false);
@@ -48,7 +54,7 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
         return () => {
             active = false;
         };
-    }, [uri]);
+    }, [uri, canLoad]);
 
     const handleLoadEnd = useCallback(() => {
         setLoading(false);
@@ -75,7 +81,14 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
         [isDark],
     );
 
-    if (!uri.trim()) {
+    if (!canLoad && remoteHost) {
+        return (
+            <Pressable accessibilityRole="button" onPress={allowImage} style={styles.errorState}>
+                <Text style={styles.remotePrompt}>Load image from {remoteHost}?</Text>
+            </Pressable>
+        );
+    }
+    if (!canLoad) {
         return null;
     }
 
@@ -159,6 +172,7 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
 });
 
 const styles = StyleSheet.create({
+    remotePrompt: { color: '#4787CB', fontWeight: '600', flexShrink: 1 },
     container: {
         marginVertical: 8,
         borderRadius: 20,

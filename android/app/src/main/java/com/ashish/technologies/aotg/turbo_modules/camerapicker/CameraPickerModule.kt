@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.NativeCameraPickerSpec
@@ -43,7 +42,7 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
         includeGallery: Boolean,
         promise: Promise
     ) {
-        val missing = collectMissingPermissions(includeAudio, includeGallery)
+        val missing = collectMissingPermissions(includeAudio)
         if (missing.isEmpty()) {
             promise.resolve(buildPermissionStatusMap())
             return
@@ -110,8 +109,7 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
     }
 
     private fun collectMissingPermissions(
-        includeAudio: Boolean,
-        includeGallery: Boolean
+        includeAudio: Boolean
     ): List<String> {
         val permissions = mutableListOf<String>()
         if (!isGranted(Manifest.permission.CAMERA)) {
@@ -120,22 +118,6 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
         if (includeAudio && !isGranted(Manifest.permission.RECORD_AUDIO)) {
             permissions.add(Manifest.permission.RECORD_AUDIO)
         }
-        if (includeGallery) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val hasLimited = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-                    isGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                if (!hasLimited) {
-                    if (!isGranted(Manifest.permission.READ_MEDIA_IMAGES)) {
-                        permissions.add(Manifest.permission.READ_MEDIA_IMAGES)
-                    }
-                    if (!isGranted(Manifest.permission.READ_MEDIA_VIDEO)) {
-                        permissions.add(Manifest.permission.READ_MEDIA_VIDEO)
-                    }
-                }
-            } else if (!isGranted(Manifest.permission.READ_EXTERNAL_STORAGE)) {
-                permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE)
-            }
-        }
         return permissions
     }
 
@@ -143,25 +125,10 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
         val hasCamera = isGranted(Manifest.permission.CAMERA)
         val hasAudio = isGranted(Manifest.permission.RECORD_AUDIO)
 
-        val hasFullGallery = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            isGranted(Manifest.permission.READ_MEDIA_IMAGES) ||
-                isGranted(Manifest.permission.READ_MEDIA_VIDEO)
-        } else {
-            isGranted(Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-        val hasLimitedGallery = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            isGranted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-
-        val photoStatus = when {
-            hasFullGallery -> "granted"
-            hasLimitedGallery -> "limited"
-            else -> "denied"
-        }
-
         return Arguments.createMap().apply {
             putBoolean("camera", hasCamera)
             putBoolean("microphone", hasAudio)
-            putString("photoLibrary", photoStatus)
+            putString("photoLibrary", "denied") // No library grant. Android grants individual items.
         }
     }
 

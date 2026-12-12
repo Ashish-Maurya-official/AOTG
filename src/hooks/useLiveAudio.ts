@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
+import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
@@ -683,6 +683,24 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         setAvailableRoutes(caps.availableRoutes);
       }
 
+      let allowExternalSpeech = false;
+      if (caps.localSpeechAvailable === false && caps.canStreamPipeStt) {
+        allowExternalSpeech = await new Promise<boolean>(resolve => {
+          Alert.alert('Use your Android speech service?',
+            'On-device recognition is unavailable. For this conversation your Android speech provider may send microphone audio to its servers for transcription, including while Live Talk is minimized. Wake listening never uses this fallback.',
+            [
+              { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+              { text: 'Allow this session', onPress: () => resolve(true) },
+            ], { cancelable: false });
+        });
+        if (sessionAttemptIdRef.current !== attemptId) return;
+        if (!allowExternalSpeech) {
+          dispatch(setSessionStarting(false));
+          dispatch(closeLiveTalkModal());
+          return;
+        }
+      }
+
       cleanupListeners();
       speechActiveRef.current = false;
       attachSessionListeners();
@@ -696,6 +714,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
 
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
       const startRes = await liveAudioService.startSession({
+        allowExternalSpeech,
         modelPath,
         modelName: model.name,
         backend: preferredBackend,

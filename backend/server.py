@@ -12,6 +12,8 @@ endpoints without touching the mobile app's on-device logic.
 
 import os
 import logging
+from html import escape
+from typing import Literal
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,8 +21,9 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, APIRouter
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from motor.motor_asyncio import AsyncIOMotorClient
 
 # ── Environment ──────────────────────────────────────────────────────────────
@@ -74,6 +77,36 @@ class StatusCheck(BaseModel):
 
 class StatusCheckCreate(BaseModel):
     client_name: str
+
+
+class ResponseReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: Literal["Unsafe", "Misleading", "Offensive", "Other"]
+    excerpt: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("excerpt")
+    @classmethod
+    def validate_excerpt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Empty excerpt")
+        return value.strip()
+
+
+@api.post("/reports", status_code=201)
+async def report_response(report: ResponseReport):
+    # This collection is private. Never expose reports on the public status routes.
+    await db.response_reports.create_index("created_at", expireAfterSeconds=90 * 86400)
+    reference = str(uuid4())
+    await db.response_reports.insert_one({
+        "_id": reference, "created_at": datetime.now(timezone.utc), **report.model_dump()
+    })
+    return {"id": reference}
+
+
+@api.get("/privacy", response_class=HTMLResponse)
+async def privacy():
+    contact = escape(os.getenv("AOTG_PRIVACY_EMAIL", "privacy@example.invalid"))
+    return (ROOT_DIR / "privacy.html").read_text(encoding="utf-8").replace("{{CONTACT}}", contact)
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────

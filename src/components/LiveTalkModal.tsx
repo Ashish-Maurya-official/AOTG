@@ -1,4 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import ReportResponse from './ReportResponse';
 import {
   AppState,
   Dimensions,
@@ -652,6 +653,7 @@ const CaptionItem = memo(
             onPressCitation={handlePressCitation}
           />
         </Text>
+        {turn.isFinal && <ReportResponse text={bodyText} />}
         {groupedSources.length > 0 ? (
           <GroupedSourcesBar
             sources={groupedSources}

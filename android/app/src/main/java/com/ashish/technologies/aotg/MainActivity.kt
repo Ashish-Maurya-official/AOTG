@@ -47,6 +47,21 @@ class MainActivity : ReactActivity() {
   }
 
   private fun handleAssistantIntent(intent: Intent?) {
+    // Public ASSIST intents have no trusted caller. Only the user's confirmation may start audio.
+    if (intent?.action == Intent.ACTION_ASSIST) {
+      intent.action = null
+      android.app.AlertDialog.Builder(this)
+        .setTitle("Start AOTG voice assistant?")
+        .setMessage("AOTG will use your microphone for voice commands. Use Stop in the notification to end all listening.")
+        .setNegativeButton(android.R.string.cancel, null)
+        .setPositiveButton("Start") { _, _ ->
+          startActivity(Intent(this, AssistantLaunchActivity::class.java).apply {
+            action = AssistantLaunchActivity.ACTION_ACTIVATE
+            putExtra(AssistantLaunchActivity.EXTRA_TRIGGER, "default_assistant")
+          })
+        }.show()
+      return
+    }
     if (intent?.getBooleanExtra(EXTRA_OPEN_LIVE_TALK, false) == true) {
       pendingOpenLiveTalkRequested = true
       LiveAudioModule.notifyOpenLiveTalkRequested()

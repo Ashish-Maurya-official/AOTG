@@ -1,17 +1,11 @@
 package com.ashish.technologies.aotg.turbo_modules.llm
 
-import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
 import android.provider.DocumentsContract
-import android.provider.Settings
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.NativeLLMSpec
 import com.ashish.technologies.aotg.services.DownloadStateRecord
 import com.ashish.technologies.aotg.services.ModelDownloadHelpers
@@ -415,54 +409,6 @@ class LLMModule(
         }
     }
 
-    private fun isStorageAccessGranted(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            ContextCompat.checkSelfPermission(
-                reactContext,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-    }
-
-    override fun hasStoragePermission(promise: Promise) {
-        promise.resolve(isStorageAccessGranted())
-    }
-
-    override fun requestStoragePermission(promise: Promise) {
-        if (isStorageAccessGranted()) {
-            promise.resolve(true)
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val activity = reactContext.currentActivity
-            if (activity == null || activity.isFinishing || activity.isDestroyed) {
-                promise.reject("ERR_NO_ACTIVITY", "Cannot open storage settings because no active screen was found.")
-                return
-            }
-            try {
-                val intent = Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:${reactContext.packageName}")
-                )
-                activity.startActivity(intent)
-                promise.resolve(false)
-            } catch (_: ActivityNotFoundException) {
-                try {
-                    activity.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                    promise.resolve(false)
-                } catch (e: Exception) {
-                    promise.reject("ERR_STORAGE_PERMISSION", e.message ?: "Unable to open storage permission settings.", e)
-                }
-            } catch (e: Exception) {
-                promise.reject("ERR_STORAGE_PERMISSION", e.message ?: "Unable to open storage permission settings.", e)
-            }
-            return
-        }
-        promise.resolve(false)
-    }
-
     override fun deleteDownloadedModel(pathOrName: String, promise: Promise) {
         LLMEngineRuntime.unloadIfPathMatches(
             pathOrName = pathOrName,
@@ -498,41 +444,40 @@ class LLMModule(
         )
     }
 
+    private val importing = AtomicBoolean()
+    private val cancelImport = AtomicBoolean()
+
+    override fun cancelModelImport(promise: Promise) {
+        cancelImport.set(true)
+        promise.resolve(true)
+    }
+
     override fun importModelFile(contentUri: String, fileName: String, promise: Promise) {
+        if (!importing.compareAndSet(false, true)) {
+            promise.reject("ERR_IMPORT_BUSY", "Another model import is in progress.")
+            return
+        }
+        cancelImport.set(false)
         coroutineScope.launch {
             try {
                 val uri = Uri.parse(contentUri)
-                val realPath = UriUtils.getPath(reactContext, uri)
-                if (realPath == null) {
-                    promise.reject(
-                        "ERR_IMPORT_MODEL",
-                        "Could not resolve a direct file path for \"$fileName\". Please pick the .litertlm file from Device Storage or Downloads."
-                    )
-                    return@launch
+                require(uri.scheme == "content" && fileName.endsWith(".litertlm", true)) {
+                    "Choose a .litertlm model with the system file picker."
                 }
-
-                val file = File(realPath)
-                if (!file.exists() || !file.isFile) {
-                    promise.reject("ERR_IMPORT_MODEL", "Model file not found at $realPath.")
-                    return@launch
-                }
-                if (!file.canRead()) {
-                    promise.reject(
-                        "ERR_STORAGE_PERMISSION",
-                        "Storage permission is required to read $realPath directly."
-                    )
-                    return@launch
-                }
-                if (file.length() <= 0L) {
-                    promise.reject("ERR_IMPORT_MODEL", "The selected model file is empty.")
-                    return@launch
-                }
-
-                Log.i(TAG, "Resolved direct model file path: ${file.absolutePath}")
+                val file = reactContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
+                    fd.createInputStream().use { input ->
+                        ModelImporter.copy(input, fd.length, getModelsDir()) {
+                            !isActive || cancelImport.get()
+                        }
+                    }
+                } ?: throw IOException("The selected file is no longer accessible.")
                 promise.resolve(file.absolutePath)
+            } catch (_: CancellationException) {
+                promise.reject("ERR_IMPORT_CANCELLED", "Import cancelled.")
             } catch (e: Exception) {
-                Log.e(TAG, "importModelFile failed: ${e.message}", e)
                 promise.reject("ERR_IMPORT_MODEL", e.message ?: "Import failed", e)
+            } finally {
+                importing.set(false)
             }
         }
     }

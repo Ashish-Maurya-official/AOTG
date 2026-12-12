@@ -67,8 +67,6 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
     const enablePhoto = mode === 'photo' ? true : mode === 'video' ? false : options.camera !== false;
     const enableVideo = mode === 'photo' ? false : options.video !== false;
     const enableVideoNote = mode === 'photo' ? false : options.videoNote !== false;
-    const includeAudio = mode !== 'photo' && (enableVideo || enableVideoNote);
-    const includeGallery = enablePhoto || enableVideo;
 
     const applyPermissionResult = useCallback((status: CameraPermissionsState) => {
         setPermissionState(status.camera ? 'granted' : 'denied');
@@ -84,7 +82,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
         setPermissionState('checking');
 
         cameraPickerService
-            .requestPermissions(includeAudio, includeGallery)
+            .requestPermissions(false, false)
             .then((status) => {
                 if (requestSeqRef.current === seq) {
                     applyPermissionResult(status);
@@ -113,7 +111,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
             requestSeqRef.current += 1;
             appStateSub.remove();
         };
-    }, [visible, includeAudio, includeGallery, applyPermissionResult]);
+    }, [visible, applyPermissionResult]);
 
     const handleMediaCaptured = useCallback(
         (event: { nativeEvent: MediaCapturedEvent }) => {

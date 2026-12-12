@@ -1,12 +1,13 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { AppState, Modal, Platform, Text } from 'react-native';
+import { AppState, Platform, Text } from 'react-native';
 import { pick, types as DocumentPickerTypes } from '@react-native-documents/picker';
 import ModelSelectorModal from '../ModelSelectorModal';
 import LLMService from '../../services/llmService';
 import { notifyAlert } from '../../services/appNotificationService';
 import {
   removeCustomModelStorage,
+  loadExternalModelPaths,
   removeExternalModelPath,
   saveExternalModelPath,
 } from '../../services/modelStorageService';
@@ -228,9 +229,9 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
     Object.defineProperty(Platform, 'Version', { configurable: true, value: originalVersion });
   });
 
-  it('asks for storage permission, opens picker in open mode on grant, saves direct path to Redux, and loads from it', async () => {
-    const externalPath = `/storage/emulated/0/Download/${catalogModel.fileName}`;
-    mockLlmService.hasStoragePermission.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  it('imports one document without broad storage permission and loads the app-owned copy', async () => {
+    const externalPath = '/data/user/0/com.ashish.technologies.aotg/files/models/imports/model-123.litertlm';
+    jest.mocked(loadExternalModelPaths).mockResolvedValue({});
     mockPick.mockResolvedValueOnce([
       {
         uri: `content://com.android.externalstorage.documents/document/primary%3ADownload%2F${catalogModel.fileName}`,
@@ -259,26 +260,12 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       await flushPromises();
     });
 
-    const modalsAfterImportPress = renderer.root.findAllByType(Modal);
-    const permModalBeforeGrant = modalsAfterImportPress[modalsAfterImportPress.length - 1];
-    expect(permModalBeforeGrant.props.visible).toBe(true);
+    const confirm = mockNotifyAlert.mock.calls.find(([title]) => title === 'Import model');
     expect(mockPick).not.toHaveBeenCalled();
-
-    const grantBtn = renderer.root.findByProps({ testID: 'permission-grant-btn' });
     await act(async () => {
-      await grantBtn.props.onPress();
+      await confirm?.[2]?.[1].onPress?.();
       await flushPromises();
     });
-    expect(mockLlmService.requestStoragePermission).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      appStateListeners.forEach((cb) => cb('active'));
-      await flushPromises();
-      await flushPromises();
-    });
-
-    const modalsAfterGrant = renderer.root.findAllByType(Modal);
-    expect(modalsAfterGrant[modalsAfterGrant.length - 1].props.visible).toBe(false);
     expect(mockPick).toHaveBeenCalledWith({
       type: [DocumentPickerTypes.allFiles],
       mode: 'open',
@@ -288,11 +275,13 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       catalogModel.fileName,
     );
     expect(saveExternalModelPath).toHaveBeenCalledWith(catalogModel.id, externalPath);
+    jest.mocked(loadExternalModelPaths).mockResolvedValueOnce({ [catalogModel.id]: externalPath });
     expect(mockState.llm.modelStatuses[catalogModel.id]?.localPath).toBe(externalPath);
     expect(mockState.llm.modelStatuses[catalogModel.id]?.externalPath).toBe(externalPath);
 
     await act(async () => {
-      renderer.update(
+      renderer.unmount();
+      renderer = TestRenderer.create(
         <ModelSelectorModal
           visible={true}
           selectedModelId={catalogModel.id}

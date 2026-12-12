@@ -59,6 +59,14 @@ react {
  */
 def enableProguardInReleaseBuilds = false
 
+// CI environment or ~/.gradle/gradle.properties. Studio can also inject a signing key.
+def uploadSetting = { name -> providers.environmentVariable(name).orElse(providers.gradleProperty(name)).orNull }
+def uploadFile = uploadSetting("AOTG_UPLOAD_STORE_FILE")
+def uploadAlias = uploadSetting("AOTG_UPLOAD_KEY_ALIAS")
+def uploadStorePassword = uploadSetting("AOTG_UPLOAD_STORE_PASSWORD")
+def uploadKeyPassword = uploadSetting("AOTG_UPLOAD_KEY_PASSWORD")
+def hasUploadKey = uploadFile && uploadAlias && uploadStorePassword && uploadKeyPassword
+
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
  *
@@ -91,6 +99,14 @@ android {
         versionName "1.0"
     }
     signingConfigs {
+        if (hasUploadKey) {
+            release {
+                storeFile file(uploadFile)
+                storePassword uploadStorePassword
+                keyAlias uploadAlias
+                keyPassword uploadKeyPassword
+            }
+        }
         debug {
             storeFile file('debug.keystore')
             storePassword 'android'
@@ -103,9 +119,7 @@ android {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            if (hasUploadKey) signingConfig signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
             shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"

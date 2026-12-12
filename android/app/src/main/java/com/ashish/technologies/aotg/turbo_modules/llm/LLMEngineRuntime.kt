@@ -1054,6 +1054,7 @@ internal object LLMEngineRuntime {
 
     private fun startGenerationInternal(
         requestId: String,
+        prompt: String,
         needsVisionRestore: Boolean = false,
         needsAudioRestore: Boolean = false,
         leasedMediaPath: String? = null,
@@ -1152,7 +1153,7 @@ internal object LLMEngineRuntime {
 
                 Log.d(TAG, "Executing LiteRT-LM inference on backend: $activeBackend")
 
-                val sources = streamWithTools(activeConv, buildContents(), session) { chunkText ->
+                val sources = streamWithTools(activeConv, prompt, buildContents(), session) { chunkText ->
                     if (session.stop.get() || chunkText.isEmpty()) {
                         return@streamWithTools
                     }
@@ -1200,6 +1201,7 @@ internal object LLMEngineRuntime {
 
     fun startGeneration(prompt: String, requestId: String, promise: Promise) {
         startGenerationInternal(
+            prompt = prompt,
             requestId = requestId,
             buildContents = { Contents.of(Content.Text(prompt)) },
             promise = promise
@@ -1211,6 +1213,7 @@ internal object LLMEngineRuntime {
         val resolvedImagePath = resolvedImageFile.absolutePath
         startGenerationInternal(
             requestId = requestId,
+            prompt = prompt,
             needsVisionRestore = true,
             leasedMediaPath = resolvedImagePath,
             buildContents = {
@@ -1234,6 +1237,7 @@ internal object LLMEngineRuntime {
         val resolvedAudioPath = resolvedAudioFile.absolutePath
         startGenerationInternal(
             requestId = requestId,
+            prompt = prompt,
             needsAudioRestore = true,
             leasedMediaPath = resolvedAudioPath,
             buildContents = {
@@ -1946,10 +1950,11 @@ internal object LLMEngineRuntime {
         prompt: String,
         listener: LiveGenerationListener
     ): Job {
-        return startLiveTurnInternal(Contents.of(Content.Text(prompt)), listener)
+        return startLiveTurnInternal(prompt, Contents.of(Content.Text(prompt)), listener)
     }
 
     private fun startLiveTurnInternal(
+        prompt: String,
         contents: Contents,
         listener: LiveGenerationListener
     ): Job {
@@ -1987,7 +1992,7 @@ internal object LLMEngineRuntime {
                     return@launch
                 }
 
-                val sources = streamWithTools(activeConv, contents, session, onEvidence = listener::onSources) { chunkText ->
+                val sources = streamWithTools(activeConv, prompt, contents, session, onEvidence = listener::onSources) { chunkText ->
                     if (session.stop.get() || chunkText.isEmpty()) return@streamWithTools
                     session.text.append(chunkText)
                     listener.onChunk(chunkText)
@@ -2021,13 +2026,28 @@ internal object LLMEngineRuntime {
 
     private suspend fun streamWithTools(
         conv: Conversation,
+        prompt: String,
         contents: Contents,
         session: GenerationSession,
         onEvidence: (String) -> Unit = {},
         onChunk: (String) -> Unit
     ): String {
+        if (ResponseSafety.declineRequest(prompt)) {
+            onChunk(ResponseSafety.REFUSAL)
+            return "[]"
+        }
+        val guard = ResponseSafety.Stream()
         try {
-            return streamToolLoop(conv, contents, session, onEvidence, onChunk)
+            return streamToolLoop(conv, contents, session, onEvidence) { chunk ->
+                guard.check(chunk)
+                onChunk(chunk)
+            }
+        } catch (_: ResponseSafety.Blocked) {
+            conversationNeedsReset = true
+            AgentToolBridge.cancel(session.requestId)
+            cancelProcessSafely(conv)
+            onChunk("\n\n" + ResponseSafety.REFUSAL)
+            return "[]"
         } catch (error: Throwable) {
             conversationNeedsReset = true
             AgentToolBridge.cancel(session.requestId)

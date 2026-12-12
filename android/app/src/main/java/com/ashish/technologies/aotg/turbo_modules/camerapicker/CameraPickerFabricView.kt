@@ -8,7 +8,11 @@ import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ContentUris
+import androidx.activity.ComponentActivity
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+import com.facebook.react.modules.core.PermissionAwareActivity
+import com.facebook.react.modules.core.PermissionListener
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -21,7 +25,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Looper
-import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
 import android.util.Size
@@ -102,6 +105,8 @@ class CameraPickerFabricView(
         private const val TAG = "CameraPickerFabricView"
 
         private const val GALLERY_CONTAINER_HEIGHT_DP = 80
+        // Keep only temporary grants explicitly selected during this app session.
+        private val recentSelections = LinkedHashSet<Uri>()
         private const val ANIMATION_DURATION_MS = 200L
         private const val MODE_ANIMATION_DURATION_MS = 150L
         private const val MODE_TRANSITION_DURATION_MS = 300L
@@ -172,6 +177,7 @@ class CameraPickerFabricView(
     private var isRecording = false
     private var isCaptureProcessing = false
     private var isGalleryPickInProgress = false
+    private var picker: androidx.activity.result.ActivityResultLauncher<PickVisualMediaRequest>? = null
     private var isClosing = false
     private var discardPendingRecording = false
     private var isGalleryVisible = true
@@ -519,6 +525,8 @@ class CameraPickerFabricView(
     fun cleanup() {
         if (isDisposed) return
         isDisposed = true
+        picker?.unregister()
+        picker = null
         isAttached = false
         isClosing = true
 
@@ -595,7 +603,7 @@ class CameraPickerFabricView(
 
         btnGalleryContainer.setOnClickListener {
             if (!isRecording) {
-                emitGalleryPickerRequested()
+                openSystemGallery()
             }
         }
 
@@ -1190,12 +1198,20 @@ class CameraPickerFabricView(
                         Manifest.permission.RECORD_AUDIO
                     ) != PackageManager.PERMISSION_GRANTED
                 ) {
-                    Toast.makeText(
-                        themedContext,
-                        "Microphone permission required for video",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                    emitCameraError("MICROPHONE_DENIED", "Microphone permission required for video")
+                    val host = themedContext.currentActivity as? PermissionAwareActivity ?: return
+                    val mode = currentMode
+                    host.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 467083,
+                        PermissionListener { code, _, results ->
+                            if (code != 467083) return@PermissionListener false
+                            if (!isDisposed && isAttached && isActiveProp && !isClosing && currentMode == mode) {
+                                if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+                                    if (!isRecording) startRecording()
+                                } else {
+                                    emitCameraError("MICROPHONE_DENIED", "Allow microphone access for video with sound. Photos still work.")
+                                }
+                            }
+                            true
+                        })
                     return
                 }
 
@@ -1693,85 +1709,48 @@ class CameraPickerFabricView(
         }
     }
 
+    private fun openSystemGallery() {
+        if (isGalleryPickInProgress || isClosing || isDisposed) return
+        val host = themedContext.currentActivity as? ComponentActivity ?: return emitGalleryPickerRequested()
+        val launcher = picker ?: host.activityResultRegistry.register(
+            "aotg-media-${java.util.UUID.randomUUID()}", PickVisualMedia()
+        ) { uri ->
+            isGalleryPickInProgress = false
+            if (uri == null || isDisposed || isClosing) return@register
+            recentSelections.remove(uri)
+            recentSelections.add(uri)
+            if (recentSelections.size > 24) recentSelections.remove(recentSelections.first())
+            onGalleryItemClicked(selectedItem(uri))
+        }.also { picker = it }
+        isGalleryPickInProgress = true
+        val mediaType = when {
+            !enabledModes.showPhoto -> PickVisualMedia.VideoOnly
+            enabledModes.showVideo || enabledModes.showVideoNote -> PickVisualMedia.ImageAndVideo
+            else -> PickVisualMedia.ImageOnly
+        }
+        try {
+            launcher.launch(PickVisualMediaRequest(mediaType))
+        } catch (_: android.content.ActivityNotFoundException) {
+            isGalleryPickInProgress = false
+            emitGalleryPickerRequested()
+        }
+    }
+
+    private fun selectedItem(uri: Uri): MediaItem {
+        val mime = runCatching { themedContext.contentResolver.getType(uri) }.getOrNull()
+        return MediaItem(uri.hashCode().toLong(), uri, System.currentTimeMillis(), mime?.startsWith("video/") == true)
+    }
+
     private fun loadRecentImages() {
         galleryLoadJob?.cancel()
+        val selected = recentSelections.toList().asReversed()
         galleryLoadJob = viewScope.launch(Dispatchers.IO) {
             try {
-                val loaded = mutableListOf<MediaItem>()
                 val includeImages = enabledModes.showPhoto
                 val includeVideos = enabledModes.showVideo || enabledModes.showVideoNote
-                val contentResolver = themedContext.contentResolver
-
-                if (includeImages && hasGalleryImageAccess()) {
-                    val projection = arrayOf(
-                        MediaStore.Images.Media._ID,
-                        MediaStore.Images.Media.DATE_ADDED
-                    )
-                    try {
-                        contentResolver.query(
-                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                            projection,
-                            null,
-                            null,
-                            null
-                        )?.use { cursor ->
-                            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
-                            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
-                            while (cursor.moveToNext()) {
-                                val id = cursor.getLong(idCol)
-                                val dateAdded = cursor.getLong(dateCol)
-                                val uri = ContentUris.withAppendedId(
-                                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                                    id
-                                )
-                                loaded.add(MediaItem(id, uri, dateAdded, isVideo = false))
-                            }
-                        }
-                    } catch (e: SecurityException) {
-                        Log.w(TAG, "Permission denied accessing images", e)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Error accessing images", e)
-                    }
+                val loaded = selected.map(::selectedItem).filter {
+                    if (it.isVideo) includeVideos else includeImages
                 }
-
-                if (includeVideos && hasGalleryVideoAccess()) {
-                    val projection = arrayOf(
-                        MediaStore.Video.Media._ID,
-                        MediaStore.Video.Media.DATE_ADDED,
-                        MediaStore.Video.Media.DURATION
-                    )
-                    try {
-                        contentResolver.query(
-                            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                            projection,
-                            null,
-                            null,
-                            null
-                        )?.use { cursor ->
-                            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-                            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
-                            val durCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-                            while (cursor.moveToNext()) {
-                                val id = cursor.getLong(idCol)
-                                val dateAdded = cursor.getLong(dateCol)
-                                val duration = cursor.getLong(durCol)
-                                val uri = ContentUris.withAppendedId(
-                                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-                                    id
-                                )
-                                loaded.add(
-                                    MediaItem(id, uri, dateAdded, isVideo = true, duration = duration)
-                                )
-                            }
-                        }
-                    } catch (e: SecurityException) {
-                        Log.w(TAG, "Permission denied accessing videos", e)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Error accessing videos", e)
-                    }
-                }
-
-                loaded.sortByDescending { it.dateAdded }
 
                 withContext(Dispatchers.Main) {
                     if (isDisposed || !isAttached) return@withContext
@@ -1796,46 +1775,6 @@ class CameraPickerFabricView(
                 Log.w(TAG, "Error loading recent media", e)
             }
         }
-    }
-
-    private fun hasGalleryImageAccess(): Boolean {
-        val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                themedContext,
-                Manifest.permission.READ_MEDIA_IMAGES
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                themedContext,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        val partial = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            ContextCompat.checkSelfPermission(
-                themedContext,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-            ) == PackageManager.PERMISSION_GRANTED
-        return full || partial
-    }
-
-    private fun hasGalleryVideoAccess(): Boolean {
-        val full = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                themedContext,
-                Manifest.permission.READ_MEDIA_VIDEO
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            ContextCompat.checkSelfPermission(
-                themedContext,
-                Manifest.permission.READ_EXTERNAL_STORAGE
-            ) == PackageManager.PERMISSION_GRANTED
-        }
-        val partial = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            ContextCompat.checkSelfPermission(
-                themedContext,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-            ) == PackageManager.PERMISSION_GRANTED
-        return full || partial
     }
 
     private fun loadMoreItems() {
@@ -1878,22 +1817,11 @@ class CameraPickerFabricView(
                 null
             }
         } else {
-            @Suppress("DEPRECATION")
-            if (item.isVideo) {
-                MediaStore.Video.Thumbnails.getThumbnail(
-                    resolver,
-                    item.id,
-                    MediaStore.Video.Thumbnails.MINI_KIND,
-                    null
+            runCatching {
+                android.provider.DocumentsContract.getDocumentThumbnail(
+                    resolver, item.uri, android.graphics.Point(256, 256), null
                 )
-            } else {
-                MediaStore.Images.Thumbnails.getThumbnail(
-                    resolver,
-                    item.id,
-                    MediaStore.Images.Thumbnails.MINI_KIND,
-                    null
-                )
-            }
+            }.getOrNull()
         }
     }
 
@@ -1902,46 +1830,43 @@ class CameraPickerFabricView(
         isGalleryPickInProgress = true
 
         viewScope.launch(Dispatchers.IO) {
-            val resolvedPath = resolveReadableMediaPath(item)
+            val resolver = themedContext.contentResolver
+            val mime = runCatching { resolver.getType(item.uri) }.getOrNull()
+            val ext = mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+                ?: if (item.isVideo) "mp4" else "jpg"
+            val name = "gallery_${java.util.UUID.randomUUID()}.$ext"
+            val resolvedPath = resolveReadableMediaPath(item, name)
+            val duration = if (item.isVideo) runCatching {
+                val reader = MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(themedContext, item.uri)
+                    reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                } finally {
+                    reader.release()
+                }
+            }.getOrNull() else null
             withContext(Dispatchers.Main) {
                 isGalleryPickInProgress = false
                 if (isDisposed || isClosing) return@withContext
-                val ext = if (item.isVideo) "mp4" else "jpg"
+                if (resolvedPath == null) {
+                    emitCameraError("MEDIA_UNAVAILABLE", "Select the file again using the system picker.")
+                    return@withContext
+                }
                 emitMediaCaptured(
-                    path = resolvedPath ?: item.uri.toString(),
-                    name = "gallery_media_${item.id}.$ext",
-                    type = if (item.isVideo) "video/mp4" else "image/jpeg",
+                    path = resolvedPath,
+                    name = name,
+                    type = mime ?: if (item.isVideo) "video/mp4" else "image/jpeg",
                     mediaType = if (item.isVideo) "video" else "image",
-                    duration = if (item.isVideo) item.duration.toDouble() else 0.0
+                    duration = (duration ?: 0L).toDouble()
                 )
             }
         }
     }
 
-    @Suppress("DEPRECATION")
-    private fun resolveReadableMediaPath(item: MediaItem): String? {
+    private fun resolveReadableMediaPath(item: MediaItem, name: String): String? {
         val resolver = themedContext.contentResolver
-        val projection = arrayOf(MediaStore.MediaColumns.DATA)
-        try {
-            resolver.query(item.uri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val col = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
-                    if (col >= 0) {
-                        val path = cursor.getString(col)
-                        if (!path.isNullOrBlank() && File(path).canRead()) {
-                            return Uri.fromFile(File(path)).toString()
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Direct path query failed for gallery item", e)
-        }
-
-        // Scoped storage fallback: copy stream into isolated media_tmp/ cache dir
         val mediaTempDir = AppCacheManager.getMediaTempDir(themedContext).apply { mkdirs() }
-        val ext = if (item.isVideo) "mp4" else "jpg"
-        val destFile = File(mediaTempDir, "gallery_${item.id}.$ext")
+        val destFile = File(mediaTempDir, name)
         AppCacheManager.acquirePathLease(destFile.absolutePath)
         return try {
             resolver.openInputStream(item.uri)?.use { input ->

@@ -13,6 +13,7 @@ export interface LiveSpokenInstructions {
 }
 
 export interface LiveAudioSessionConfig {
+  allowExternalSpeech?: boolean;
   modelPath: string;
   modelName?: string;
   backend: string;
@@ -48,6 +49,7 @@ export interface SpeechModelStatus {
 }
 
 export interface NativeLiveAudioCapabilities {
+  localSpeechAvailable?: boolean;
   hasSileroModel: boolean;
   hasDeviceAsr: boolean;
   canStreamPipeStt: boolean;

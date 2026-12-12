@@ -10,6 +10,7 @@ import type { EvidenceSource, ToolActivity } from '../../agentCore/types';
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
 jest.mock('../../agentCore/toolRuntime', () => ({
+  subscribeToolsEnabled: (listener: (value: boolean) => void) => { listener(true); return () => {}; },
   subscribeToolActivity: jest.fn(() => () => {}),
 }));
 
@@ -220,7 +221,7 @@ describe('Perplexity-style Sources & Live Task UI', () => {
     });
 
     const visitText = collectText(renderer);
-    expect(visitText).toContain('Searching en.wikipedia.org');
+    expect(visitText).toContain('Searching on en.wikipedia.org');
     expect(visitText).not.toContain('Summarize');
     expect(visitText).not.toContain('Answer');
     expect(visitText).not.toContain('3 verified sites');

@@ -1,7 +1,6 @@
 package com.ashish.technologies.aotg.turbo_modules.liveaudio
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.app.StatusBarManager
 import android.app.role.RoleManager
@@ -9,7 +8,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
-import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
@@ -468,7 +466,6 @@ class LiveAudioModule(
         }
     }
 
-    @SuppressLint("BatteryLife")
     override fun requestIgnoreBatteryOptimizations(promise: Promise) {
         try {
             val pm = reactContext.getSystemService(PowerManager::class.java)
@@ -476,10 +473,7 @@ class LiveAudioModule(
                 promise.resolve(true)
                 return
             }
-            val intent = Intent(
-                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                Uri.parse("package:${reactContext.packageName}")
-            ).apply {
+            val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             val activity = reactContext.currentActivity
@@ -489,16 +483,8 @@ class LiveAudioModule(
                 reactContext.startActivity(intent)
             }
             promise.resolve(true)
-        } catch (_: Throwable) {
-            try {
-                val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                reactContext.startActivity(fallback)
-                promise.resolve(true)
-            } catch (err: Throwable) {
-                promise.reject("ERR_BATTERY_OPT", err.message, err)
-            }
+        } catch (err: Exception) {
+            promise.reject("ERR_BATTERY_OPT", err.message, err)
         }
     }
 

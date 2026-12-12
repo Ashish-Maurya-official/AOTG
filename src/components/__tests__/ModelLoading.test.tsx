@@ -66,6 +66,8 @@ jest.mock('react-native-reanimated', () => {
       View,
     },
     Easing: {
+      inOut: () => jest.fn(),
+      ease: jest.fn(),
       linear: jest.fn(),
       out: () => jest.fn(),
       cubic: jest.fn(),
@@ -123,6 +125,7 @@ jest.mock('../../services/modelStorageService', () => ({
 }));
 
 jest.mock('../../services/llmService', () => ({
+  resolveBackendChain: jest.fn(() => ['GPU', 'CPU']),
   __esModule: true,
   default: {
     checkModelStatus: jest.fn(),
@@ -295,7 +298,7 @@ describe('Redux model loading state & ModelSelectorModal close/reopen lifecycle'
 
     expect(store.getState().llm.loadingModelId).toBe(modelA.id);
     expect(store.getState().llm.modelStatuses[modelA.id].status).toBe('loading');
-    expect(collectAllText(renderer.root)).toContain('Trying GPU → CPU...');
+    expect(collectAllText(renderer.root)).toContain('Loading\nGPU');
     // Only modelB still renders "Load Model", and it is disabled while modelA loads
     const remainingLoadButtons = findButtonsByLabel(renderer.root, 'Load Model');
     expect(remainingLoadButtons).toHaveLength(1);
@@ -315,7 +318,7 @@ describe('Redux model loading state & ModelSelectorModal close/reopen lifecycle'
 
     expect(store.getState().llm.loadingModelId).toBe(modelA.id);
     expect(store.getState().llm.modelStatuses[modelA.id].status).toBe('loading');
-    expect(collectAllText(renderer.root)).toContain('Trying GPU → CPU...');
+    expect(collectAllText(renderer.root)).toContain('Loading\nGPU');
 
     // Simulate closing again before background load finishes, then finishing in background
     await act(async () => {
@@ -342,7 +345,7 @@ describe('Redux model loading state & ModelSelectorModal close/reopen lifecycle'
     });
     await flushMicrotasks();
     expect(collectAllText(renderer.root)).toContain('Unload');
-    expect(collectAllText(renderer.root)).not.toContain('Trying GPU → CPU...');
+    expect(collectAllText(renderer.root)).not.toContain('Loading\nGPU');
 
     act(() => {
       renderer.unmount();

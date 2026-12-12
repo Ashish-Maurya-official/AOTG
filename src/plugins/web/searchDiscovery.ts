@@ -504,7 +504,6 @@ export async function discoverSearchLinks(params: {
 
   const ddgNextForms: Array<{ engine: 'ddg_html' | 'ddg_lite'; url: string; formParams: Record<string, string> }> = [];
   let bingCount = 0;
-  let mojeekCount = 0;
 
   const processResponses = (
     requests: DiscoveryRequestItem[],
@@ -533,7 +532,6 @@ export async function discoverSearchLinks(params: {
         rawCollected.push(...extracted);
       }
       if (req.engine === 'bing') bingCount += extracted.length;
-      if (req.engine === 'mojeek') mojeekCount += extracted.length;
       if ((req.engine === 'ddg_html' || req.engine === 'ddg_lite') && Array.isArray(page.nextForms)) {
         for (const formParams of page.nextForms) {
           ddgNextForms.push({
@@ -567,9 +565,6 @@ export async function discoverSearchLinks(params: {
   if (!isEngineCoolingDown('ddg_lite')) {
     round1.push({ id: 'd1-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}`, engine: 'ddg_lite' });
   }
-  if (!isEngineCoolingDown('mojeek')) {
-    round1.push({ id: 'd1-mojeek1', url: `https://www.mojeek.com/search?q=${encoded}&s=1`, engine: 'mojeek' });
-  }
   extraQueries.forEach((extraQuery, idx) => {
     const encodedExtra = encodeURIComponent(extraQuery);
     if (!isEngineCoolingDown('ddg_html')) {
@@ -579,8 +574,6 @@ export async function discoverSearchLinks(params: {
     }
     if (!isEngineCoolingDown('bing')) {
       round1.push({ id: `rq${idx}-bing`, url: `https://www.bing.com/search?q=${encodedExtra}&first=1`, engine: 'bing' });
-    } else if (!isEngineCoolingDown('mojeek')) {
-      round1.push({ id: `rq${idx}-mojeek`, url: `https://www.mojeek.com/search?q=${encodedExtra}&s=1`, engine: 'mojeek' });
     }
   });
 
@@ -609,12 +602,6 @@ export async function discoverSearchLinks(params: {
         { id: 'd2-bing3', url: `https://www.bing.com/search?q=${encoded}&first=21`, engine: 'bing' },
         { id: 'd2-bing4', url: `https://www.bing.com/search?q=${encoded}&first=31`, engine: 'bing' },
         { id: 'd2-bing5', url: `https://www.bing.com/search?q=${encoded}&first=41`, engine: 'bing' }
-      );
-    }
-    if (mojeekCount >= 5 && !isEngineCoolingDown('mojeek')) {
-      round2.push(
-        { id: 'd2-mojeek2', url: `https://www.mojeek.com/search?q=${encoded}&s=11`, engine: 'mojeek' },
-        { id: 'd2-mojeek3', url: `https://www.mojeek.com/search?q=${encoded}&s=21`, engine: 'mojeek' }
       );
     }
     if (round2.length > 0) {

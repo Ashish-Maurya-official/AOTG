@@ -1,8 +1,10 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     AppState,
+    Alert,
     Dimensions,
     LayoutChangeEvent,
+    Linking,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -11,6 +13,8 @@ import {
     View,
 } from 'react-native';
 import { notifyAlert } from '../../services/appNotificationService';
+import { PRIVACY_URL, serviceConfigured } from '../../services/responseReports';
+
 import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Clipboard from '@react-native-clipboard/clipboard';
@@ -1456,10 +1460,12 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                         </Pressable>
                     </GlassCategorySection>
 
-                    {/* Minimal Privacy & Runtime Footer */}
+                    <Pressable accessibilityRole="link" onPress={openPrivacyPolicy} style={styles.footerWrap}>
+                        <Text style={monochromeTheme.primaryText}>Privacy policy</Text>
+                    </Pressable>
                     <View style={styles.footerWrap}>
                         <Text style={[styles.footerText, monochromeTheme.secondaryText]}>
-                            On-Device Local Runtime · Zero Cloud Telemetry · v0.0.1
+                            Local AI inference · Optional online tools
                         </Text>
                     </View>
                 </ScrollView>
@@ -1467,6 +1473,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         </View>
     );
 };
+
+function openPrivacyPolicy() {
+    const summary = 'Chats, attachments and personal memories are stored locally. Purging chats keeps memories. Downloads, web tools and requested remote images contact external services. OCR runs locally and ML Kit sends usage metrics. Optional external speech recognition can send audio to your speech provider. Android speech synthesis may process replies remotely. Reports include your chosen reason and edited excerpt.';
+    if (!serviceConfigured) {
+        Alert.alert('AOTG privacy policy', summary + ' The public policy and reporting service are not connected in this build.');
+        return;
+    }
+    Linking.openURL(PRIVACY_URL).catch(() => Alert.alert('AOTG privacy policy', summary));
+}
 
 export default memo(SettingsPage);
 

@@ -99,6 +99,8 @@ import {
 import { extractSourceHost, mergeUniqueSources, splitSourceFooter } from '../../agentCore/sourceFooter';
 import type { TaskStageKind, ToolActivity } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
+import ReportResponse from '../../components/ReportResponse';
+import { confirmOnlineTools } from '../../services/onlineConsent';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
 import liveAudioService from '../../services/liveAudioService';
@@ -585,6 +587,7 @@ const ChatMessageItem = memo(({
                             ]}>
                             <ReloadIcon size={14} color={isGenerating ? colors.border : colors.secondaryText} />
                         </Pressable>
+                        <ReportResponse text={bodyText} />
                     </View>
 
                     {groupedSources.length > 0 ? (
@@ -1524,9 +1527,10 @@ const HomePage = ({
         setIsPlusMenuVisible(false);
     }, []);
 
-    const handleToggleOnlineTools = useCallback(() => {
+    const handleToggleOnlineTools = useCallback(async () => {
         const next = !toolsEnabled;
         handleClosePlusMenu();
+        if (next && !(await confirmOnlineTools())) return;
         setToolsEnabled(next).catch(() => {
             notifyAlert('Could not update setting', 'Please try again.');
         });
@@ -3247,8 +3251,8 @@ const HomePage = ({
                                     styles.subtitle,
                                     { color: secondaryTextColor },
                                 ]}>
-                                100% Zero-Cloud On-Device Intelligence{'\n'}
-                                Air-gapped neural inference with zero latency egress.
+                                Chat locally with a downloaded model.{'\n'}
+                                Downloads and online tools use the internet.
                             </Text>
                         </View>
                     ) : (
@@ -3701,7 +3705,7 @@ const HomePage = ({
                 <PermissionModal
                     visible={micPermissionModal.visible}
                     title="Microphone Access"
-                    description="Allow microphone access to talk directly with AOTG. All speech is processed privately on your device."
+                    description="AOTG uses your microphone for Live Talk, including when minimized. Transcripts are saved on this device. External speech recognition requires separate consent."
                     isPermanentlyDenied={micPermissionModal.isPermanentlyDenied}
                     icon={micPermissionIcon}
                     onGrant={micPermissionModal.onGrant}

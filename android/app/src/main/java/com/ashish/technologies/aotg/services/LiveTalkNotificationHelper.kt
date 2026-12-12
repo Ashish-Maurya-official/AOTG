@@ -115,7 +115,7 @@ internal object LiveTalkNotificationHelper {
             .setColor(context.getColor(R.color.aotg_notif_brand))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(tapPending)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -170,7 +170,7 @@ internal object LiveTalkNotificationHelper {
                     context,
                     13,
                     Intent(context, LiveTalkForegroundService::class.java).apply {
-                        action = LiveTalkForegroundService.ACTION_END_ACTIVE
+                        action = LiveTalkForegroundService.ACTION_STOP_COMPLETELY
                     },
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
@@ -214,7 +214,7 @@ internal object LiveTalkNotificationHelper {
                     context,
                     23,
                     Intent(context, LiveTalkForegroundService::class.java).apply {
-                        action = LiveTalkForegroundService.ACTION_END_ACTIVE
+                        action = LiveTalkForegroundService.ACTION_STOP_COMPLETELY
                     },
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
