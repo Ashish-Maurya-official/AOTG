@@ -66,6 +66,7 @@ def uploadAlias = uploadSetting("AOTG_UPLOAD_KEY_ALIAS")
 def uploadStorePassword = uploadSetting("AOTG_UPLOAD_STORE_PASSWORD")
 def uploadKeyPassword = uploadSetting("AOTG_UPLOAD_KEY_PASSWORD")
 def hasUploadKey = uploadFile && uploadAlias && uploadStorePassword && uploadKeyPassword
+def useLocalInstall = !hasUploadKey && !providers.gradleProperty("android.injected.signing.store.file").isPresent()
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
@@ -124,6 +125,14 @@ android {
             shrinkResources enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
+        if (useLocalInstall) {
+            // Keep the development certificate out of release APKs and Play bundles.
+            localRelease {
+                initWith release
+                matchingFallbacks = ["release"]
+                signingConfig signingConfigs.debug
+            }
+        }
     }
 
     bundle {
@@ -154,6 +163,15 @@ android {
                 ? file("C:/tmp/aotg-cxx")
                 : file(".cxx")
         }
+    }
+}
+
+if (useLocalInstall) {
+    // AGP omits installRelease when the release variant is unsigned.
+    tasks.register("installRelease") {
+        group = "install"
+        description = "Install the local release build with the development key."
+        dependsOn("installLocalRelease")
     }
 }
 
