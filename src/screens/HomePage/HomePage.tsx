@@ -105,13 +105,12 @@ import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
 import liveAudioService from '../../services/liveAudioService';
 import LLMService, {
-    estimateTokens,
     resolveBackendChain,
-    RESPONSE_RESERVE_TOKENS,
     uriToLocalFilePath,
 } from '../../services/llmService';
+import { planChatTurn, prepareChatHistory, withContextRetry, type ChatTurn } from '../../prompts/chatContext';
 import {
-    buildSessionSeedHistory,
+    estimateChatTokens,
     formatCurrentTimestamp,
     formatPersonalizationContext,
     getLocalCalendarDateKey,
@@ -701,6 +700,7 @@ const HomePage = ({
     const turnAbortControllerRef = useRef<AbortController | null>(null);
     const activeTurnSeqRef = useRef(0);
     const isTurnInFlightRef = useRef(false);
+    const observedLimitRef = useRef<{ modelId: string; tokens: number } | null>(null);
     const conversationMetaRef = useRef<{
         route: string;
         timestampMs: number;
@@ -767,7 +767,7 @@ const HomePage = ({
                                 },
                                 sessionSummary: session.rollingSummary,
                             });
-                            await LLMService.rehydrateConversation(session.messages, sys, {
+                            await LLMService.rehydrateConversation(prepareChatHistory(session.messages).history, sys, {
                                 enableThinking: prefs.thinkingEnabled,
                                 temperature: prefs.temperature,
                                 enableTools: false,
@@ -1319,7 +1319,7 @@ const HomePage = ({
                     },
                     sessionSummary: found.rollingSummary,
                 });
-                const ok = await LLMService.rehydrateConversation(found.messages || [], sys, {
+                const ok = await LLMService.rehydrateConversation(prepareChatHistory(found.messages || []).history, sys, {
                     enableThinking: useThinking,
                     temperature: inferencePrefs.temperature,
                     enableTools: false,
@@ -1665,7 +1665,7 @@ const HomePage = ({
         priorMessages,
         sessionId,
         assistantMsgId,
-        appendAssistantMessage,
+        appendAssistantMessage: saveReply,
         personalizationOverride,
         skipAutoMemory = false,
     }: {
@@ -1683,6 +1683,9 @@ const HomePage = ({
     }) => {
         const turnSeq = ++activeTurnSeqRef.current;
         const isSuperseded = () => activeTurnSeqRef.current !== turnSeq;
+        // Keep app notices visible without counting them as answers in future prompts.
+        const appendAssistantMessage = (text: string, id = `${assistantMsgId}-failed-warn`, activity?: ToolActivity) =>
+            saveReply(text, id, activity);
         isTurnInFlightRef.current = true;
         setStreamingAssistantId(assistantMsgId);
         resetStreamedText();
@@ -1863,15 +1866,8 @@ const HomePage = ({
             responseTone: inferencePrefs.responseTone,
             ...(personalizationSummary ? { personalizationSummary } : {}),
         };
-        const maxHistoryTokens = Math.min(Math.floor((inferencePrefs.contextCap || 4096) * 0.35), 1600);
-        const sessionSeed = buildSessionSeedHistory(priorMessages, {
-            excludeMessageId: userMessage.id,
-            maxHistoryTokens,
-            maxPairs: 8,
-        });
-        const sessionSummary =
-            activeRollingSummaryRef.current ||
-            (sessionSeed.droppedCount > 0 ? sessionSeed.buildFallbackDigest() : '');
+        const recent = prepareChatHistory(priorMessages);
+        let droppedMessages: ChatMessage[] = [];
         const trackToken = (chunk: string) => {
             if (isSuperseded()) return;
             streamedTextRef.current += chunk;
@@ -1899,7 +1895,7 @@ const HomePage = ({
             const timestamp = formatCurrentTimestamp(now);
             const decision = await routeUserTurn({
                 query,
-                messages: priorMessages,
+                messages: recent.history,
                 excludeMessageId: userMessage.id,
                 toolsEnabled: canUseTools,
                 hasImage: isImageAttachment,
@@ -1918,7 +1914,7 @@ const HomePage = ({
             let runDirect = decision.route === 'direct';
             if (decision.route === 'clarify') {
                 if (decision.clarifyPrompt && needsLiveWebSearch(query)) {
-                    await appendAssistantMessage(decision.clarifyPrompt);
+                    await saveReply(decision.clarifyPrompt);
                     return;
                 }
                 runDirect = true;
@@ -1926,6 +1922,59 @@ const HomePage = ({
 
             let response = '';
             let localToolActivity: ToolActivity | null = null;
+            const cancelled = () => turnController.signal.aborted || isSuperseded();
+            const generateTurn = async (
+                mode: ChatTurn['mode'],
+                question: string,
+                evidence?: string,
+                reuse = false,
+            ) => {
+                const usage = await LLMService.getContextUsage();
+                const observed = observedLimitRef.current;
+                const limit = Math.min(
+                    inferencePrefs.contextCap,
+                    usage.maxTokens || selectedModel.maxContextLength || inferencePrefs.contextCap,
+                    observed?.modelId === selectedModel.id ? observed.tokens : Infinity,
+                );
+                const turn: ChatTurn = {
+                    ...recent, mode, question, evidence,
+                    context: {
+                        timestamp: mode === 'chat_grounded' ? formatCurrentTimestamp() : timestamp,
+                        toolsEnabled: mode !== 'chat_direct' && canUseTools,
+                        prefs: promptPrefs,
+                        sessionSummary: activeRollingSummaryRef.current,
+                    },
+                };
+                return withContextRetry(limit, async (maxTokens, compact) => {
+                    if (cancelled()) return '';
+                    if (maxTokens < limit) {
+                        observedLimitRef.current = { modelId: selectedModel.id, tokens: maxTokens };
+                    }
+                    const plan = planChatTurn(turn, maxTokens, compact);
+                    droppedMessages = plan.seed.droppedMessages;
+                    const keepLive = reuse && !compact && !recent.pending.length && usage.tokenCount > 0 &&
+                        usage.tokenCount + estimateChatTokens(plan.prompt) + plan.reserve < maxTokens;
+                    if (!keepLive) {
+                        conversationMetaRef.current = null;
+                        const configured = await LLMService.configureConversation({
+                            systemInstruction: plan.systemInstruction,
+                            seedHistory: plan.seed.turns,
+                            enableThinking: useThinking,
+                            temperature: inferencePrefs.temperature,
+                            enableTools: false,
+                        });
+                        if (cancelled()) return '';
+                        if (!configured) throw new Error('Could not prepare the on-device conversation.');
+                    }
+                    if (mode === 'vision' && attachment) {
+                        return generateWithVision(plan.prompt, uriToLocalFilePath(attachment.uri), trackToken);
+                    }
+                    if (mode === 'audio' && attachment) {
+                        return generateWithAudio(plan.prompt, uriToLocalFilePath(attachment.uri), trackToken);
+                    }
+                    return generate(plan.prompt, trackToken);
+                }, () => !cancelled() && !streamedTextRef.current);
+            };
 
             if (!runDirect && (decision.route === 'search' || decision.route === 'read' || decision.route === 'recall')) {
                 conversationMetaRef.current = null;
@@ -2054,53 +2103,7 @@ const HomePage = ({
                     state: 'running',
                 });
 
-                const groundedNow = formatCurrentTimestamp();
-                const groundedSystem = buildSystemPrompt('chat_grounded', {
-                    timestamp: groundedNow,
-                    toolsEnabled: canUseTools,
-                    prefs: promptPrefs,
-                    sessionSummary,
-                });
-                const seedHistory = sessionSeed.turns;
-                await LLMService.configureConversation({
-                    systemInstruction: groundedSystem,
-                    seedHistory,
-                    enableThinking: useThinking,
-                    temperature: inferencePrefs.temperature,
-                    enableTools: false,
-                });
-                if (turnController.signal.aborted || isSuperseded()) return;
-
-                const usage = await LLMService.getContextUsage();
-                if (turnController.signal.aborted || isSuperseded()) return;
-                const seedTokens =
-                    estimateTokens(groundedSystem) +
-                    seedHistory.reduce((sum, item) => sum + estimateTokens(item.text), 0);
-                const effectiveMax = usage.isLoaded && usage.maxTokens > 0 ? usage.maxTokens : inferencePrefs.contextCap;
-                const remainingTokens = Math.max(
-                    0,
-                    effectiveMax - Math.max(usage.tokenCount, seedTokens) - RESPONSE_RESERVE_TOKENS
-                );
-                const maxEvidenceChars = Math.max(400, Math.floor(remainingTokens * 0.65 * 3.2));
-                const verifiedSources = formatVerifiedSourcesForPrompt(toolResult.content, maxEvidenceChars);
-                const groundedPrompt = `Verified Sources:\n${verifiedSources}\n\nUser Question: ${query || 'Summarize the verified sources.'}`;
-
-                const wasReset = await LLMService.ensureContextBudget(estimateTokens(groundedPrompt));
-                if (turnController.signal.aborted || isSuperseded()) return;
-                if (wasReset) {
-                    await LLMService.configureConversation({
-                        systemInstruction: groundedSystem,
-                        enableThinking: useThinking,
-                        temperature: inferencePrefs.temperature,
-                        enableTools: false,
-                    });
-                    if (turnController.signal.aborted || isSuperseded()) return;
-                    await appendAssistantMessage(
-                        '_Context window was full — earlier messages are no longer visible to the model._',
-                        `${assistantMsgId}-ctx`
-                    );
-                }
-
+                    const verifiedSources = formatVerifiedSourcesForPrompt(toolResult.content, inferencePrefs.contextCap * 3);
                 setChatToolActivity({
                     ...localToolActivity,
                     stage: 'answering',
@@ -2111,7 +2114,8 @@ const HomePage = ({
                     progressRatio: 0.98,
                     state: 'running',
                 });
-                response = await generate(groundedPrompt, trackToken);
+                    response = await generateTurn('chat_grounded', query || 'Summarize the verified sources.',
+                        `Verified Sources:\n${verifiedSources}`);
                 }
             } else if ((decision.route === 'vision' || decision.route === 'audio') && attachment) {
                 conversationMetaRef.current = null;
@@ -2126,45 +2130,8 @@ const HomePage = ({
                     state: 'running',
                     sources: [],
                 });
-                const mmSystem = buildSystemPrompt(decision.route, {
-                    timestamp,
-                    toolsEnabled: canUseTools,
-                    prefs: promptPrefs,
-                    sessionSummary,
-                });
-                const seedHistory = sessionSeed.turns;
-                await LLMService.configureConversation({
-                    systemInstruction: mmSystem,
-                    seedHistory,
-                    enableThinking: useThinking,
-                    temperature: inferencePrefs.temperature,
-                    enableTools: false,
-                });
-                if (turnController.signal.aborted || isSuperseded()) return;
-
-                const mediaPath = uriToLocalFilePath(attachment.uri);
-                const mediaPrompt = query || (decision.route === 'vision' ? 'Describe this image.' : 'Describe this audio.');
-                const mediaReserve = decision.route === 'vision' ? 512 : 256;
-                const wasReset = await LLMService.ensureContextBudget(estimateTokens(mediaPrompt) + mediaReserve);
-                if (turnController.signal.aborted || isSuperseded()) return;
-                if (wasReset) {
-                    await LLMService.configureConversation({
-                        systemInstruction: mmSystem,
-                        enableThinking: useThinking,
-                        temperature: inferencePrefs.temperature,
-                        enableTools: false,
-                    });
-                    if (turnController.signal.aborted || isSuperseded()) return;
-                    await appendAssistantMessage(
-                        '_Context window was full — earlier messages are no longer visible to the model._',
-                        `${assistantMsgId}-ctx`
-                    );
-                }
-
-                response =
-                    decision.route === 'vision'
-                        ? await generateWithVision(mediaPrompt, mediaPath, trackToken)
-                        : await generateWithAudio(mediaPrompt, mediaPath, trackToken);
+                response = await generateTurn(decision.route,
+                    query || (decision.route === 'vision' ? 'Describe this image.' : 'Describe this audio.'));
             } else if (decision.route === 'doc_rag' && attachment) {
                 conversationMetaRef.current = null;
                 setIsProcessingDocument(true);
@@ -2225,62 +2192,11 @@ const HomePage = ({
                         );
                     }
 
-                    const docSystem = buildSystemPrompt('doc_rag', {
-                        timestamp,
-                        toolsEnabled: canUseTools,
-                        prefs: promptPrefs,
-                        sessionSummary,
-                    });
-                    const seedHistory = sessionSeed.turns;
-                    await LLMService.configureConversation({
-                        systemInstruction: docSystem,
-                        seedHistory,
-                        enableThinking: useThinking,
-                        temperature: inferencePrefs.temperature,
-                        enableTools: false,
-                    });
-                    if (turnController.signal.aborted || isSuperseded()) return;
-
-                    const usage = await LLMService.getContextUsage();
-                    if (turnController.signal.aborted || isSuperseded()) return;
-                    const seedTokens =
-                        estimateTokens(docSystem) +
-                        seedHistory.reduce((sum, item) => sum + estimateTokens(item.text), 0);
-                    const effectiveMax = usage.isLoaded && usage.maxTokens > 0 ? usage.maxTokens : inferencePrefs.contextCap;
-                    const effectiveRemaining = Math.max(
-                        0,
-                        effectiveMax - Math.max(usage.tokenCount, seedTokens) - RESPONSE_RESERVE_TOKENS
-                    );
-                    const maxDocTokens = Math.max(
-                        0,
-                        Math.min(inferencePrefs.documentChunkSize, Math.floor(effectiveRemaining * 0.65))
-                    );
-                    const relevantContext = documentService.getRelevantContext(query, docResult.text, maxDocTokens);
-
-                    const finalPrompt = relevantContext
-                        ? `[Document Excerpts from ${attachment.name}]\n${relevantContext}\n\nUser Question: ${query || 'Summarize the document.'}`
-                        : `No relevant evidence was found in the attached document. Explain that the document could not answer the question; do not invent its contents.\nUser question: ${query || 'Summarize the document.'}`;
-
-                    const wasReset = await LLMService.ensureContextBudget(estimateTokens(finalPrompt));
-                    if (turnController.signal.aborted || isSuperseded()) return;
-                    if (wasReset) {
-                        const canKeepHistory =
-                            seedTokens + estimateTokens(finalPrompt) <= effectiveMax - RESPONSE_RESERVE_TOKENS;
-                        await LLMService.configureConversation({
-                            systemInstruction: docSystem,
-                            ...(canKeepHistory ? { seedHistory } : {}),
-                            enableThinking: useThinking,
-                            temperature: inferencePrefs.temperature,
-                            enableTools: false,
-                        });
-                        if (turnController.signal.aborted || isSuperseded()) return;
-                        await appendAssistantMessage(
-                            '_Context window was full — earlier messages are no longer visible to the model._',
-                            `${assistantMsgId}-ctx`
-                        );
-                    }
-
-                    response = await generate(finalPrompt, trackToken);
+                    const relevantContext = documentService.getRelevantContext(query, docResult.text, inferencePrefs.documentChunkSize);
+                    const evidence = relevantContext
+                        ? `[Document Excerpts from ${attachment.name}]\n${relevantContext}`
+                        : 'No relevant evidence was found. State this and do not invent document contents.';
+                    response = await generateTurn('doc_rag', query || 'Summarize the document.', evidence);
                 } catch (docErr: any) {
                     unsubscribe();
                     throw new Error(`Failed to process document: ${docErr.message}`);
@@ -2321,81 +2237,25 @@ const HomePage = ({
                     meta.personalizationKey !== personalizationKey ||
                     decision.stage !== 'stage0';
 
-                const directSystem = buildSystemPrompt('chat_direct', {
-                    timestamp,
-                    toolsEnabled: false,
-                    prefs: promptPrefs,
-                    sessionSummary,
-                });
-
-                if (isStale) {
-                    const configured = await LLMService.rehydrateConversation(priorMessages, directSystem, {
-                        enableThinking: useThinking,
-                        temperature: inferencePrefs.temperature,
-                        enableTools: false,
-                        excludeMessageId: userMessage.id,
-                        maxHistoryTokens,
-                        maxPairs: 8,
-                    });
-                    if (turnController.signal.aborted || isSuperseded()) return;
-                    if (!configured) {
-                        throw new Error('Could not prepare the on-device conversation.');
-                    }
+                response = await generateTurn('chat_direct', query, undefined, !isStale);
+                if (!cancelled() && response.trim() && !conversationMetaRef.current) {
                     conversationMetaRef.current = {
-                        route: 'direct',
-                        timestampMs: now.getTime(),
-                        calendarDate,
-                        toolsEnabled: canUseTools,
-                        useThinking,
-                        temperature: inferencePrefs.temperature,
-                        responseTone: inferencePrefs.responseTone,
-                        personalizationKey,
-                        sessionId,
+                        route: 'direct', timestampMs: now.getTime(), calendarDate,
+                        toolsEnabled: canUseTools, useThinking, temperature: inferencePrefs.temperature,
+                        responseTone: inferencePrefs.responseTone, personalizationKey, sessionId,
                     };
-                }
-
-                const wasReset = await LLMService.ensureContextBudget(estimateTokens(query));
-                if (turnController.signal.aborted || isSuperseded()) return;
-                if (wasReset) {
-                    const rehydrated = await LLMService.rehydrateConversation(priorMessages, directSystem, {
-                        enableThinking: useThinking,
-                        temperature: inferencePrefs.temperature,
-                        enableTools: false,
-                        excludeMessageId: userMessage.id,
-                        maxHistoryTokens: Math.min(maxHistoryTokens, 900),
-                        maxPairs: 4,
-                    });
-                    if (turnController.signal.aborted || isSuperseded()) return;
-                    if (rehydrated) {
-                        conversationMetaRef.current = {
-                            route: 'direct',
-                            timestampMs: now.getTime(),
-                            calendarDate,
-                            toolsEnabled: canUseTools,
-                            useThinking,
-                            temperature: inferencePrefs.temperature,
-                            responseTone: inferencePrefs.responseTone,
-                            personalizationKey,
-                            sessionId,
-                        };
-                    }
-                    await appendAssistantMessage(
-                        '_Context window was full — earlier messages are no longer visible to the model._',
-                        `${assistantMsgId}-ctx`
-                    );
-                }
-
-                response = await generate(query, trackToken);
-                if (!response.trim() && !turnController.signal.aborted && !isSuperseded()) {
-                    throw new Error('Could not generate a response on device. Please try again.');
                 }
             }
 
             if (isSuperseded()) return;
+            if (turnController.signal.aborted) conversationMetaRef.current = null;
+            if (!response.trim() && !turnController.signal.aborted) {
+                throw new Error('Could not generate a response on device. Please try again.');
+            }
             const toolActivity = resolvePersistedToolActivity(
                 localToolActivity ?? turnToolActivityRef.current
             );
-            await appendAssistantMessage(response, undefined, toolActivity);
+            await saveReply(response, undefined, toolActivity);
 
             if (!turnController.signal.aborted && !isSuperseded() && response.trim().length > 0) {
                 const bgController = new AbortController();
@@ -2409,8 +2269,8 @@ const HomePage = ({
                     hasDurablePersonalSignal(query);
                 const shouldSummarize =
                     Boolean(sessionId) &&
-                    sessionSeed.droppedCount >= 2 &&
-                    (!activeRollingSummaryRef.current || sessionSeed.droppedCount % 4 === 0);
+                    droppedMessages.length >= 2 &&
+                    (!activeRollingSummaryRef.current || priorMessages.length % 4 === 0);
 
                 if ((shouldAutoExtract || shouldSummarize) && isAppActiveRef.current && thermalStatusRef.current < 3) {
                     (async () => {
@@ -2433,6 +2293,7 @@ const HomePage = ({
                                     response,
                                     snapshotPers.memories.map((m) => ({ id: m.id, text: m.text }))
                                 );
+                                conversationMetaRef.current = null;
                                 const rawMem = await LLMService.routeTurn(userPrompt, systemInstruction);
                                 if (!bgController.signal.aborted && !isSuperseded()) {
                                     const extracted = parseExtractedMemoriesJson(rawMem);
@@ -2470,7 +2331,7 @@ const HomePage = ({
                             !(await LLMService.isGenerating().catch(() => true))
                         ) {
                             try {
-                                const droppedTurns = sessionSeed.droppedMessages
+                                const droppedTurns = droppedMessages
                                     .slice(-8)
                                     .map((m) => ({
                                         role: m.role,
@@ -2482,6 +2343,7 @@ const HomePage = ({
                                         activeRollingSummaryRef.current,
                                         droppedTurns
                                     );
+                                    conversationMetaRef.current = null;
                                     const rawSummary = await LLMService.routeTurn(userPrompt, systemInstruction);
                                     const cleanSummary = stripThinkingTags(rawSummary).replace(/\s+/g, ' ').trim();
                                     if (cleanSummary && !bgController.signal.aborted && !isSuperseded()) {
@@ -2499,6 +2361,7 @@ const HomePage = ({
             }
         } catch (err: any) {
             if (isSuperseded()) return;
+            conversationMetaRef.current = null;
             if (turnController.signal.aborted && !streamedTextRef.current) {
                 return;
             }
@@ -2626,6 +2489,7 @@ const HomePage = ({
         // If editing a previous message, truncate from that point
         const editId = editingMessageIdRef.current;
         if (editId) {
+            activeRollingSummaryRef.current = '';
             setMessages((prev) => {
                 const idx = prev.findIndex((m) => m.id === editId);
                 if (idx >= 0) return prev.slice(0, idx);
@@ -2678,6 +2542,7 @@ const HomePage = ({
                 if (existing) {
                     let updatedMsgs: ChatMessage[];
                     if (editId) {
+                        existing.rollingSummary = '';
                         const idx = existing.messages.findIndex((m) => m.id === editId);
                         const base = idx >= 0 ? existing.messages.slice(0, idx) : existing.messages;
                         updatedMsgs = [...base, userMessage];
@@ -2721,7 +2586,7 @@ const HomePage = ({
                 };
                 if (activeSessionIdRef.current === currentSession?.id) {
                     setMessages((prev) => [...prev, msg]);
-                    if (!customId) {
+                    if (!customId || customId.endsWith('-failed-warn')) {
                         setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
                     }
                 }
@@ -2819,6 +2684,7 @@ const HomePage = ({
         // Remove this assistant message and everything after it
         const remainingMessages = messages.slice(0, msgIndex);
         const priorMessages = remainingMessages.slice(0, userMsgIndex);
+        activeRollingSummaryRef.current = '';
         setMessages(remainingMessages);
         conversationMetaRef.current = null;
         resetStreamedText();
@@ -2837,7 +2703,7 @@ const HomePage = ({
                 if (persistedSession) {
                     persistedSession.messages = [...remainingMessages];
                     persistedSession.updatedAt = Date.now();
-                    activeRollingSummaryRef.current = persistedSession.rollingSummary || activeRollingSummaryRef.current;
+                    persistedSession.rollingSummary = '';
                     await saveSession(persistedSession);
                 }
             }
@@ -2860,7 +2726,7 @@ const HomePage = ({
                 };
                 if (activeSessionIdRef.current === regenerateSessionId) {
                     setMessages((prev) => [...prev, msg]);
-                    if (!customId) {
+                    if (!customId || customId.endsWith('-failed-warn')) {
                         setStreamingAssistantId((prev) => (prev === newAssistantId ? null : prev));
                     }
                 }

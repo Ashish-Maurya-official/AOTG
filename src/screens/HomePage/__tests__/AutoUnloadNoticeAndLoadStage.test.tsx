@@ -295,6 +295,8 @@ jest.mock('../../../routing/queryRouter', () => ({
 }));
 
 import HomePage from '../HomePage';
+import { createSession, saveSession } from '../../../services/chatStorageService';
+import LLMService from '../../../services/llmService';
 import llmReducer, { AVAILABLE_MODELS, setLoadedModel, syncModelStatus } from '../../../store/slices/llmSlice';
 import personalizationReducer from '../../../store/slices/personalizationSlice';
 import themeReducer from '../../../store/slices/themeSlice';
@@ -398,6 +400,44 @@ describe('HomePage auto-unload notice and auto-load stage indicator', () => {
     await act(async () => {
       tree.unmount();
     });
+  });
+
+  it('retries overflow with recent context and saves the follow-up once without modifying the question', async () => {
+    const store = configureStore({
+      reducer: { llm: llmReducer, personalization: personalizationReducer, theme: themeReducer, liveTalk: liveTalkReducer },
+    });
+    store.dispatch(setLoadedModel({ modelId: store.getState().llm.selectedModelId, backend: 'CPU' }));
+    const overflow = 'Status Code: 3. Message: Input token ids are too long. Exceeding the maximum number of tokens allowed: 1043 >= 1024';
+    jest.mocked(createSession).mockImplementationOnce(message => ({
+      id: 'unanswered', title: 'Cities', createdAt: 1, updatedAt: 1,
+      messages: [
+        { id: '1', role: 'user', text: 'Name two cities' },
+        { id: '2', role: 'assistant', text: 'Delhi and Pune' },
+        { id: '3', role: 'user', text: 'Compare them' },
+        { id: '4', role: 'assistant', text: overflow },
+        ...(message ? [message] : []),
+      ],
+    }));
+    mockGenerate.mockRejectedValueOnce(new Error(overflow)).mockResolvedValueOnce('Comparison');
+    let tree!: TestRenderer.ReactTestRenderer;
+    await act(async () => { tree = TestRenderer.create(<Provider store={store}><HomePage /></Provider>); });
+    act(() => tree.root.findByType(TextInput).props.onChangeText('In Hindi'));
+    await act(async () => {
+      tree.root.findByType(TextInput).props.onKeyPress({ nativeEvent: { key: 'Enter' } });
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+    });
+    expect(mockGenerate).toHaveBeenCalledTimes(2);
+    const retried = mockGenerate.mock.calls[1][0];
+    expect(retried).toContain('Compare them');
+    expect(retried).toContain('In Hindi');
+    expect(retried).not.toContain('Status Code');
+    expect(LLMService.configureConversation).toHaveBeenLastCalledWith(expect.objectContaining({
+      seedHistory: [{ role: 'user', text: 'Name two cities' }, { role: 'assistant', text: 'Delhi and Pune' }],
+    }));
+    const writes = jest.mocked(saveSession).mock.calls;
+    const saved = writes[writes.length - 1][0].messages;
+    expect(saved.map(m => m.text)).toEqual(['Name two cities', 'Delhi and Pune', 'Compare them', overflow, 'In Hindi', 'Comparison']);
+    await act(async () => tree.unmount());
   });
 
   it('shows loading_model task stage in chat while auto-loading an unloaded model before thinking', async () => {

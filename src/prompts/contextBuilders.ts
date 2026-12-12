@@ -184,6 +184,29 @@ export function buildFallbackTranscriptDigest(
   return parts.join(' | ');
 }
 
+// Allow more space for code, digits and non-Latin scripts than for plain prose.
+// LiteRT's tokenizer is model-specific, so the native overflow check is still authoritative.
+function tokenUnits(code: number): number {
+  if (code > 127) return code >= 0xd800 ? 6 : 4;
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 32 ? 1 : 2;
+}
+
+export function estimateChatTokens(text: string): number {
+  let units = 0;
+  for (let i = 0; i < text.length; i++) units += tokenUnits(text.charCodeAt(i));
+  return Math.ceil(units / 3);
+}
+
+export function fitChatText(text: string, tokens: number): string {
+  if (tokens < 2) return '';
+  let remaining = Math.floor(tokens - 2) * 3;
+  for (let i = 0; i < text.length; i++) {
+    remaining -= tokenUnits(text.charCodeAt(i));
+    if (remaining < 0) return truncateClean(text, i + 1);
+  }
+  return text;
+}
+
 export function buildSessionSeedHistory(
   messages: ChatMessage[],
   opts: {
@@ -197,7 +220,7 @@ export function buildSessionSeedHistory(
     : -1;
   const scoped = cutoffIdx >= 0 ? messages.slice(0, cutoffIdx) : messages;
   const maxPairs = Math.max(1, opts.maxPairs ?? 8);
-  const maxChars = Math.max(700, Math.floor((opts.maxHistoryTokens ?? 1200) * 3.2));
+  let remaining = Math.floor(opts.maxHistoryTokens ?? 1200);
 
   const candidatePairs: Array<{ user: string; assistant: string; startIdx: number }> = [];
   let pendingAssistant = '';
@@ -232,21 +255,19 @@ export function buildSessionSeedHistory(
   }
 
   const keptPairs: Array<{ user: string; assistant: string; startIdx: number }> = [];
-  let usedChars = 0;
-
   for (const pair of candidatePairs) {
-    const pairLen = pair.user.length + pair.assistant.length;
-    if (keptPairs.length > 0 && usedChars + pairLen > maxChars) {
-      break;
-    }
-    if (keptPairs.length === 0 && pairLen > maxChars) {
-      const fitted = fitPairToBudget(pair, maxChars);
-      keptPairs.push({ ...fitted, startIdx: pair.startIdx });
-      usedChars = fitted.user.length + fitted.assistant.length;
+    remaining -= 16; // Role markers and separators for both messages.
+    if (remaining < 24) break;
+    const cost = estimateChatTokens(pair.user) + estimateChatTokens(pair.assistant);
+    if (cost > remaining) {
+      if (keptPairs.length) break;
+      const user = fitChatText(pair.user, Math.max(remaining * 0.4, remaining - estimateChatTokens(pair.assistant)));
+      const assistant = fitChatText(pair.assistant, remaining - estimateChatTokens(user));
+      if (user && assistant) keptPairs.push({ user, assistant, startIdx: pair.startIdx });
       break;
     }
     keptPairs.push(pair);
-    usedChars += pairLen;
+    remaining -= cost;
   }
 
   keptPairs.reverse();
