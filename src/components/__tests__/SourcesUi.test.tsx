@@ -3,9 +3,10 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { Image, Linking, StyleSheet, Text } from 'react-native';
 import AgentToolActivity from '../AgentToolActivity';
 import GroupedSourcesBar from '../GroupedSourcesBar';
+import { STAGE_ICON_COMPONENTS, TaskStageIcon } from '../TaskIcons';
 import WebsiteFavicon from '../WebsiteFavicon';
 import { InlineText } from '../MessageBlocks/InlineText';
-import type { EvidenceSource, ToolActivity } from '../../agentCore/types';
+import type { EvidenceSource, TaskStageKind, ToolActivity } from '../../agentCore/types';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -40,25 +41,41 @@ jest.mock('react-native-linear-gradient', () => {
 });
 
 const mockWithTiming = jest.fn((val: number, _config?: unknown) => val);
+const mockCancelAnimation = jest.fn();
 jest.mock('react-native-reanimated', () => {
+  const ReactLib = require('react');
   const { View } = require('react-native');
   return {
     __esModule: true,
     default: {
       View,
+      createAnimatedComponent: (Component: React.ComponentType<Record<string, unknown>>) => {
+        return function MockAnimatedComponent(props: Record<string, unknown>) {
+          const { animatedProps, ...rest } = props;
+          const resolvedAnimated =
+            animatedProps && typeof animatedProps === 'object' ? animatedProps : {};
+          return ReactLib.createElement(Component, { ...rest, ...resolvedAnimated });
+        };
+      },
     },
     Easing: {
+      linear: jest.fn(),
       ease: jest.fn(),
+      cubic: jest.fn(),
+      sin: jest.fn(),
+      out: () => jest.fn(),
       inOut: () => jest.fn(),
     },
     interpolate: (val: number, _input: number[], output: number[]) =>
       val <= 0 ? output[0] : output[1],
     useSharedValue: (initial: number) => ({ value: initial }),
     useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    useAnimatedProps: (fn: () => Record<string, unknown>) => fn(),
     withTiming: (val: number, config?: unknown) => mockWithTiming(val, config),
     withRepeat: (val: number) => val,
     withSequence: (val: number) => val,
-    cancelAnimation: jest.fn(),
+    withDelay: (_delay: number, val: number) => val,
+    cancelAnimation: (sharedValue: unknown) => mockCancelAnimation(sharedValue),
   };
 });
 
@@ -256,6 +273,9 @@ describe('Perplexity-style Sources & Live Task UI', () => {
       renderer.update(<AgentToolActivity mode="chat" activityOverride={thinkingActivity} />);
     });
     expect(collectText(renderer)).toContain('Thinking');
+    act(() => {
+      renderer.unmount();
+    });
   });
 
   it('renders clickable citation pills only when grounded sources are supplied', () => {
@@ -369,5 +389,62 @@ describe('Perplexity-style Sources & Live Task UI', () => {
       );
     });
     expect(failedRenderer.root.findAllByProps({ testID: 'mock-linear-gradient' })).toHaveLength(0);
+  });
+
+  it('maps every TaskStageKind step to a distinct pure self-animated icon component', () => {
+    const stages: TaskStageKind[] = [
+      'loading_model',
+      'routing',
+      'planning_search',
+      'web_search',
+      'visit_website',
+      'extracting',
+      'verifying',
+      'refining_search',
+      'recall_sources',
+      'read_document',
+      'analyze_media',
+      'analyze_audio',
+      'thinking',
+      'summarizing',
+      'answering',
+    ];
+
+    const iconComponents = stages.map(stage => STAGE_ICON_COMPONENTS[stage]);
+    expect(new Set(iconComponents).size).toBe(stages.length);
+
+    let renderer!: TestRenderer.ReactTestRenderer;
+    for (const stage of stages) {
+      mockCancelAnimation.mockClear();
+
+      act(() => {
+        renderer = TestRenderer.create(
+          <TaskStageIcon stage={stage} color="#E4E4E7" size={17} animated />
+        );
+      });
+      const svgs = renderer.root.findAll(n => String(n.type) === 'Svg');
+      expect(svgs.length).toBeGreaterThanOrEqual(1);
+
+      act(() => {
+        renderer.update(
+          <TaskStageIcon stage={stage} color="#E4E4E7" size={17} animated={false} />
+        );
+      });
+      expect(mockCancelAnimation).toHaveBeenCalled();
+
+      const animatedNodes = renderer.root.findAll(
+        n => ['Path', 'Circle', 'Rect'].includes(String(n.type)),
+      );
+      expect(animatedNodes.length).toBeGreaterThanOrEqual(2);
+      animatedNodes.forEach(node => {
+        if (typeof node.props.strokeDashoffset === 'number') {
+          expect(node.props.strokeDashoffset).toBe(0);
+        }
+      });
+
+      act(() => {
+        renderer.unmount();
+      });
+    }
   });
 });

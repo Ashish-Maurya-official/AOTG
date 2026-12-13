@@ -63,6 +63,26 @@ jest.mock('react-native-svg', () => {
     };
 });
 
+jest.mock('react-native-reanimated', () => {
+    const { View: MockView } = require('react-native');
+    return {
+        __esModule: true,
+        default: {
+            View: MockView,
+        },
+        Easing: {
+            linear: jest.fn(),
+            ease: jest.fn(),
+            inOut: () => jest.fn(),
+        },
+        useSharedValue: (initial: number) => ({ value: initial }),
+        useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+        withTiming: (val: number) => val,
+        withRepeat: (val: number) => val,
+        cancelAnimation: jest.fn(),
+    };
+});
+
 const extractText = (node: unknown): string => {
     if (typeof node === 'string' || typeof node === 'number') {
         return String(node);

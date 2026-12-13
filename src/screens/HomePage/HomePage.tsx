@@ -191,11 +191,18 @@ function resolvePersistedToolActivity(
 
 const STREAMING_STAGE_LABELS: Record<TaskStageKind, string> = {
     loading_model: 'Preparing AI model',
-    thinking: 'Thinking it through',
+    routing: 'Figuring out what you need',
+    planning_search: 'Finding relevant sources',
     web_search: 'Exploring the web',
     visit_website: 'Exploring multiple sources',
+    extracting: 'Picking out key details',
+    verifying: 'Cross-checking findings',
+    refining_search: 'Refining search query',
+    recall_sources: 'Searching offline archive',
     read_document: 'Reviewing your document',
     analyze_media: 'Understanding your image',
+    analyze_audio: 'Listening to audio',
+    thinking: 'Thinking it through',
     summarizing: 'Bringing everything together',
     answering: 'Preparing your answer',
 };
@@ -334,6 +341,7 @@ interface ChatMessageItemProps {
     copiedMessageId: string | null;
     isGenerating: boolean;
     isLiveStreaming?: boolean;
+    isAppActive?: boolean;
     liveHeaderStage?: TaskStageKind;
     liveHeaderLabel?: string;
     thinkingStartedAt?: number;
@@ -354,6 +362,7 @@ const ChatMessageItem = memo(({
     copiedMessageId,
     isGenerating,
     isLiveStreaming = false,
+    isAppActive = true,
     liveHeaderStage,
     liveHeaderLabel,
     thinkingStartedAt,
@@ -521,6 +530,7 @@ const ChatMessageItem = memo(({
                                 stage={liveHeaderStage || 'thinking'}
                                 color={colors.text}
                                 size={14}
+                                animated={isAppActive}
                             />
                             <Text style={[styles.assistantModelTag, { color: colors.secondaryText }]}>
                                 {liveHeaderLabel || 'Thinking'} · {displayModelName}
@@ -1907,7 +1917,7 @@ const HomePage = ({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
                     toolName: canUseTools ? 'router' : 'thinking',
-                    stage: 'thinking',
+                    stage: canUseTools ? 'routing' : useThinking ? 'thinking' : 'answering',
                     statusLabel: canUseTools
                         ? 'Figuring out what you need'
                         : useThinking
@@ -2032,7 +2042,7 @@ const HomePage = ({
                             ? 'web_search'
                             : toolName === 'web_read'
                                 ? 'visit_website'
-                                : 'read_document',
+                                : 'recall_sources',
                     statusLabel:
                         toolName === 'web_search'
                             ? 'Exploring the web'
@@ -2190,7 +2200,7 @@ const HomePage = ({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
                     toolName: decision.route,
-                    stage: 'analyze_media',
+                    stage: decision.route === 'audio' ? 'analyze_audio' : 'analyze_media',
                     statusLabel: decision.route === 'vision' ? 'Understanding your image' : 'Listening to audio',
                     detail: attachment.name,
                     mode: 'chat',
@@ -3232,6 +3242,7 @@ const HomePage = ({
                                             copiedMessageId={copiedMessageId}
                                             isGenerating={isGenerating}
                                             isLiveStreaming={isStreamingTurn}
+                                            isAppActive={isStreamingTurn ? isAppActive : undefined}
                                             liveHeaderStage={isStreamingTurn ? liveHeaderStage : undefined}
                                             liveHeaderLabel={isStreamingTurn ? liveHeaderLabel : undefined}
                                             thinkingStartedAt={isStreamingTurn ? turnStartedAtRef.current : undefined}

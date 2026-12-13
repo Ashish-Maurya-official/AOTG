@@ -25,11 +25,18 @@ export interface ToolParameters extends ParameterSchema {
 
 export type TaskStageKind =
   | 'loading_model'
-  | 'thinking'
+  | 'routing'
+  | 'planning_search'
   | 'web_search'
   | 'visit_website'
+  | 'extracting'
+  | 'verifying'
+  | 'refining_search'
+  | 'recall_sources'
   | 'read_document'
   | 'analyze_media'
+  | 'analyze_audio'
+  | 'thinking'
   | 'summarizing'
   | 'answering';
 

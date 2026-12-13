@@ -183,21 +183,32 @@ const ACTIVITY_LABELS: Record<ToolActivity['state'], string> = {
 
 const STAGE_DEFAULT_LABELS: Record<TaskStageKind, string> = {
   loading_model: 'Preparing AI model',
-  thinking: 'Thinking it through',
+  routing: 'Figuring out what you need',
+  planning_search: 'Finding relevant sources',
   web_search: 'Exploring the web',
   visit_website: 'Exploring multiple sources',
+  extracting: 'Picking out key details',
+  verifying: 'Cross-checking findings',
+  refining_search: 'Refining search query',
+  recall_sources: 'Searching offline archive',
   read_document: 'Reviewing your document',
   analyze_media: 'Understanding your image',
-  summarizing: 'Cross-checking findings',
+  analyze_audio: 'Listening to audio',
+  thinking: 'Thinking it through',
+  summarizing: 'Bringing findings together',
   answering: 'Preparing your answer',
 };
 
 function resolveStage(activity: ToolActivity): TaskStageKind {
   if (activity.stage) return activity.stage;
+  if (activity.toolName === 'model_load') return 'loading_model';
+  if (activity.toolName === 'router') return 'routing';
   if (activity.toolName === 'web_search') return 'web_search';
   if (activity.toolName === 'web_read') return 'visit_website';
-  if (activity.toolName === 'web_recall' || activity.toolName === 'doc_rag') return 'read_document';
-  if (activity.toolName === 'vision' || activity.toolName === 'audio') return 'analyze_media';
+  if (activity.toolName === 'web_recall') return 'recall_sources';
+  if (activity.toolName === 'doc_rag') return 'read_document';
+  if (activity.toolName === 'vision') return 'analyze_media';
+  if (activity.toolName === 'audio') return 'analyze_audio';
   return 'thinking';
 }
 
@@ -502,6 +513,12 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
     const textStyle = isLiveMode ? styles.liveStepText : styles.chatSingleText;
     return (
       <View testID="visiting-website-row" style={styles.visitingRow}>
+        <TaskStageIcon
+          stage="visit_website"
+          color={colors.secondaryText}
+          size={isLiveMode ? 16 : 17}
+          animated={isAppActive}
+        />
         <ShimmerStepText
           text="Reading from"
           textStyle={textStyle}
@@ -535,7 +552,6 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
       : isErrorLike
         ? colors.error
         : colors.secondaryText;
-    const iconStage: TaskStageKind = activeStage === 'visit_website' ? 'web_search' : activeStage;
 
     return (
       <View style={styles.chatSingleRow} accessibilityLiveRegion="polite">
@@ -544,9 +560,12 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
         ) : (
           <>
             {isRunning ? (
-              activeStage !== 'thinking' ? (
-                <TaskStageIcon stage={iconStage} color={colors.secondaryText} size={17} />
-              ) : null
+              <TaskStageIcon
+                stage={activeStage}
+                color={colors.secondaryText}
+                size={17}
+                animated={isAppActive}
+              />
             ) : (
               <AlertCircleIcon color={textColor} size={16} />
             )}
@@ -584,7 +603,12 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
         ) : (
           <>
             {isRunning ? (
-              <TaskStageIcon stage={activeStage} color={colors.secondaryText} size={16} />
+              <TaskStageIcon
+                stage={activeStage}
+                color={colors.secondaryText}
+                size={16}
+                animated={isAppActive}
+              />
             ) : (
               <AlertCircleIcon
                 color={isErrorLike ? colors.error : colors.secondaryText}

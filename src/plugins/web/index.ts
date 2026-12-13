@@ -501,7 +501,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     : [query];
   if (!suppliedRelated.length) {
     context.onProgress?.({
-      stage: 'web_search',
+      stage: state.searchesUsed > 1 ? 'refining_search' : 'planning_search',
       statusLabel: state.searchesUsed > 1 ? `Refining web search (${state.searchesUsed}/${MAX_SEARCHES_PER_TURN})` : 'Finding relevant sources',
       detail: 'Generating focused search queries',
       progressRatio: 0.02,
@@ -547,7 +547,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
   const emitSearchProgress = (
     customLabel?: string,
-    stage: 'web_search' | 'visit_website' | 'summarizing' = 'visit_website',
+    stage: 'web_search' | 'visit_website' | 'extracting' | 'verifying' | 'summarizing' = 'visit_website',
     customDetail?: string,
     progressRatio?: number,
     activeUrl?: string,
@@ -793,7 +793,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
       emitSearchProgress(
         'Picking out key details',
-        'visit_website',
+        'extracting',
         `Reading ${scrapedCount} of ${targetCount} websites · ${verifiedCount} verified`,
         targetCount > 0 ? Math.min(0.85, (scrapedCount / targetCount) * 0.85) : undefined
       );
@@ -842,7 +842,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
     emitSearchProgress(
       verifiedCount > 0 ? 'Cross-checking findings' : 'Organizing findings',
-      'summarizing',
+      verifiedCount > 0 ? 'verifying' : 'summarizing',
       verifiedCount > 0
         ? `Comparing findings across ${verifiedCount} verified ${verifiedCount === 1 ? 'site' : 'sites'}`
         : 'Selecting relevant passages',

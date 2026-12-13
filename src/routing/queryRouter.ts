@@ -1522,7 +1522,7 @@ export interface ExecuteWebSearchLoopInput {
     attemptInfo: { attempt: number; maxAttempts: number; previousSources: EvidenceSource[] }
   ) => Promise<ToolResult>;
   onRetryProgress?: (info: {
-    stage: 'web_search';
+    stage: 'web_search' | 'planning_search' | 'verifying' | 'refining_search';
     statusLabel: string;
     detail: string;
     attempt: number;
@@ -1614,7 +1614,7 @@ export async function executeWebSearchWithRetries(
 
     if (attempt > 1) {
       input.onRetryProgress?.({
-        stage: 'web_search',
+        stage: 'refining_search',
         statusLabel: `Retrying web search (${attempt - 1}/${maxRetries})`,
         detail: `Searching: ${currentQuery}`,
         attempt,
@@ -1663,7 +1663,7 @@ export async function executeWebSearchWithRetries(
       (result.status === 'ok' || result.status === 'partial') &&
       summarizeScrapedEvidence(result.content).pagesCount > 0;
     input.onRetryProgress?.({
-      stage: 'web_search',
+      stage: hasUsablePages ? 'verifying' : 'refining_search',
       statusLabel: hasUsablePages ? 'Checking if more details are needed' : 'Refining search query',
       detail: hasUsablePages
         ? `Reviewing ${cumulativeSources.length || 1} verified ${cumulativeSources.length === 1 ? 'source' : 'sources'}`
