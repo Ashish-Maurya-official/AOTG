@@ -71,7 +71,8 @@ export function needsLiveWebSearch(query: string): boolean {
   if (OFFLINE_ONLY.test(query)) return false;
   if (/\b(?:search (?:the )?(?:web|internet|online|for)|look up|check online|google it|site:)|ऑनलाइन खोज|search karo/i.test(query)) return true;
   if (/^(?:please )?(?:write|translate|rewrite|define|implement|debug|summarize this text)\b/i.test(query.trim())) return false;
-  if (/\b(?:latest|currently|right now|today|yesterday|tomorrow|this (?:week|month|year)|current (?:price|version|news|score|ceo|president|prime minister)|release date|live score|headlines|aaj|mausam|abhi|kya bhav|kab aayega|kab aayegi)\b|आज|ताज़?ा|मौसम|समाचार|कीमत|कब आए/iu.test(query)) return true;
+  if (/\bcurrent (?:population|time|temperature|air quality|aqi|mayor|governor|status|standings|rate|price|version|news|score|ceo|president|prime minister)\b/i.test(query)) return true;
+  if (/\b(?:latest|currently|right now|today|yesterday|tomorrow|this (?:week|month|year)|release date|live score|headlines|aaj|mausam|abhi|kya bhav|kab aayega|kab aayegi)\b|आज|ताज़?ा|मौसम|समाचार|कीमत|कब आए/iu.test(query)) return true;
   if (/^(?:please )?(?:explain|how (?:do|does|to))\b/i.test(query)) return false;
   return /\b(?:news|who is (?:the )?(?:ceo|president|prime minister)|stock quote|match score)\b/i.test(query) ||
     (/\b(?:weather|forecast|price|exchange rate)\b/i.test(query) &&

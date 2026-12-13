@@ -373,6 +373,16 @@ describe('queryRouter', () => {
     expect(needsOnlineAccess('And Mumbai?', ['Delhi weather'])).toBe(true);
   });
 
+  it('distinguishes current public facts from stable topics and offline requests', () => {
+    expect(needsOnlineAccess('What is the current population of Delhi?')).toBe(true);
+    expect(needsOnlineAccess('Current time in London')).toBe(true);
+    expect(needsOnlineAccess('Who is the current mayor of Mumbai?')).toBe(true);
+    expect(needsOnlineAccess('What is electric current?')).toBe(false);
+    expect(needsOnlineAccess('Explain the current implementation')).toBe(false);
+    expect(needsOnlineAccess('Translate current population into Hindi')).toBe(false);
+    expect(needsOnlineAccess('Current population of Mumbai, offline only')).toBe(false);
+  });
+
   it('uses pending context locally for a follow-up without adding it to the public query', async () => {
     mockRouteTurn.mockResolvedValueOnce('{"r":"search","q":"Farzi season 2 cast","s":"Farzi"}');
     const decision = await routeUserTurn({
