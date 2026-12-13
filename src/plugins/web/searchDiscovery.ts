@@ -67,6 +67,11 @@ export function resetSearchEngineBreakers(): void {
   engineCooldownUntil.clear();
 }
 
+export function areAllDiscoveryEnginesCoolingDown(now = Date.now()): boolean {
+  const engines: SearchEngineId[] = ['ddg_html', 'ddg_lite', 'bing', 'brave'];
+  return engines.every(engine => isEngineCoolingDown(engine, now));
+}
+
 function isEngineCoolingDown(engine: SearchEngineId, now = Date.now()): boolean {
   const until = engineCooldownUntil.get(engine) ?? 0;
   if (until > now) return true;
@@ -295,7 +300,8 @@ export function rankAndDiversifyCandidates(
   subject: string[],
   maxCount: number,
   hostCap = 3,
-  siteDomain?: string
+  siteDomain?: string,
+  excludedUrls?: Set<string>
 ): SearchCandidate[] {
   const byUrl = new Map<
     string,
@@ -308,6 +314,7 @@ export function rankAndDiversifyCandidates(
   const tailOrganic: Array<{ item: RawDiscoveredLink; bonus: number }> = [];
 
   for (const item of rawLinks) {
+    if (excludedUrls?.has(item.url)) continue;
     try {
       const { host, suffix } = splitHttpsUrl(item.url);
       const path = suffix.split('?')[0];
@@ -470,6 +477,8 @@ export async function discoverSearchLinks(params: {
   subject: string[];
   siteDomain?: string;
   maxCandidates?: number;
+  excludedUrls?: Set<string>;
+  discoveryBudgetMs?: number;
   startedAt: number;
   transport: DiscoveryTransport;
 }): Promise<{
@@ -484,9 +493,14 @@ export async function discoverSearchLinks(params: {
     subject,
     siteDomain,
     maxCandidates = 100,
+    excludedUrls,
+    discoveryBudgetMs = 40000,
     startedAt,
     transport,
   } = params;
+  const round2CutoffMs = Math.round(discoveryBudgetMs * 0.625);
+  const round3CutoffMs = Math.round(discoveryBudgetMs * 0.75);
+  const renderStartCutoffMs = Math.round(discoveryBudgetMs * 0.875);
   const encoded = encodeURIComponent(query);
   const seenQueries = new Set<string>([query.trim().toLowerCase()]);
   const extraQueries = (relatedQueries ?? [])
@@ -581,10 +595,10 @@ export async function discoverSearchLinks(params: {
     await runDiscoveryBatches(round1);
   }
 
-  let candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
+  let candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
 
   // Round 2: Real DDG POST pagination + Bing/Mojeek next pages when primary pages were multi-result.
-  if (candidates.length < maxCandidates && Date.now() - startedAt < 25000) {
+  if (candidates.length < maxCandidates && Date.now() - startedAt < round2CutoffMs) {
     const round2: DiscoveryRequestItem[] = [];
     const formsForRound2 = ddgNextForms.splice(0, 4);
     formsForRound2.forEach((entry, idx) => {
@@ -606,12 +620,12 @@ export async function discoverSearchLinks(params: {
     }
     if (round2.length > 0) {
       await runDiscoveryBatches(round2);
-      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
+      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
     }
   }
 
   // Round 3: DDG page 3 chaining + Brave Search fallback when < 40 candidates.
-  if (candidates.length < 40 && Date.now() - startedAt < 30000) {
+  if (candidates.length < 40 && Date.now() - startedAt < round3CutoffMs) {
     const round3: DiscoveryRequestItem[] = [];
     const formsForRound3 = ddgNextForms.splice(0, 2);
     formsForRound3.forEach((entry, idx) => {
@@ -632,18 +646,18 @@ export async function discoverSearchLinks(params: {
     }
     if (round3.length > 0) {
       await runDiscoveryBatches(round3);
-      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
+      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
     }
   }
 
   // Round 4: Silent WebView fallback ONLY if all static HTML search discovery yielded 0 candidates.
-  if (!candidates.length && !transport.isAborted() && transport.hasRender && Date.now() - startedAt < 35000) {
+  if (!candidates.length && !transport.isAborted() && transport.hasRender && Date.now() - startedAt < renderStartCutoffMs) {
     const fallbackTargets: Array<{ url: string; engine: SearchEngineId; key: string }> = [
       { url: `https://www.bing.com/search?q=${encoded}`, engine: 'bing', key: 'bing-render' },
       { url: `https://html.duckduckgo.com/html/?q=${encoded}`, engine: 'ddg_html', key: 'ddg-render' },
     ];
     for (const target of fallbackTargets) {
-      if (transport.isAborted() || Date.now() - startedAt >= 40000) break;
+      if (transport.isAborted() || Date.now() - startedAt >= discoveryBudgetMs) break;
       try {
         const rendered = await transport.renderFetch(target.url, target.key);
         if (transport.isAborted()) throw new Error('Request cancelled');
@@ -656,7 +670,7 @@ export async function discoverSearchLinks(params: {
         if (extracted.length) {
           sawOrganicLinks = true;
           rawCollected.push(...extracted);
-          candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain);
+          candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
           if (candidates.length > 0) break;
         }
       } catch (err) {

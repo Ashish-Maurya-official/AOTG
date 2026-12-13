@@ -242,3 +242,37 @@ it('searches primary query plus 9 related queries in chunked <=25 batches and bo
   expect(singleQueryIdx).toBeGreaterThan(consensusIdx);
   expect(result.candidates.length).toBeGreaterThanOrEqual(10);
 });
+
+it('excludes previously attempted URLs from retry discovery candidates', async () => {
+  const transport: DiscoveryTransport = {
+    hasRender: false,
+    isAborted: () => false,
+    renderFetch: jest.fn(),
+    batchFetch: async items =>
+      items.map(item => ({
+        url: item.url,
+        title: 'Search Results',
+        text: 'Results',
+        fetchedAt: '2026-12-13T10:00:00Z',
+        mimeType: 'text/html',
+        truncated: false,
+        links: [
+          { url: 'https://seen.example.org/old', title: 'Quantum chips update old' },
+          { url: 'https://fresh.example.org/new', title: 'Quantum chips update fresh' },
+        ],
+      })),
+  };
+
+  const result = await discoverSearchLinks({
+    query: 'quantum chips update',
+    terms: ['quantum', 'chips', 'update'],
+    subject: ['quantum'],
+    excludedUrls: new Set(['https://seen.example.org/old']),
+    startedAt: Date.now(),
+    transport,
+  });
+
+  const urls = result.candidates.map(c => c.url);
+  expect(urls).not.toContain('https://seen.example.org/old');
+  expect(urls).toContain('https://fresh.example.org/new');
+});

@@ -54,8 +54,8 @@ export function buildSystemPrompt(id: RoutePromptId, ctx: PromptContext = {}): s
         buildToolsSummary(true, 'router'),
         'Recent:',
         ctx.recentInline?.trim() || 'none',
-        'Route the user message. Output ONE JSON object only, no prose:',
-        '{"r":"direct|search|read|recall|clarify","q":"<search/recall terms>","s":"<core entity or empty>","url":"<https url or empty>"}',
+        'Fix typos, resolve pronouns; q=plain keywords, s=core entity, optional related=[alt queries]. Output ONE JSON only:',
+        '{"r":"direct|search|read|recall|clarify","q":"<keywords>","s":"<entity>","url":"<https url or empty>","related":[]}',
       ].join('\n');
 
     case 'chat_direct':
@@ -120,19 +120,55 @@ export function buildRouterPrompts(
 
 export function buildRelatedSearchQueriesPrompts(
   query: string,
-  ctx: { timestamp?: string; subject?: string; maxQueries?: number } = {}
+  ctx: { timestamp?: string; subject?: string; maxQueries?: number; excludeQueries?: string[] } = {}
 ): { systemInstruction: string; userPrompt: string } {
   const timestamp = ctx.timestamp || formatCurrentTimestamp();
-  const maxQueries = ctx.maxQueries ?? 10;
+  const maxQueries = ctx.maxQueries ?? 4;
   const subjectLine = ctx.subject?.trim() ? `Subject: ${ctx.subject.trim()}\n` : '';
+  const triedLine =
+    ctx.excludeQueries?.length
+      ? `Do NOT repeat tried queries: ${ctx.excludeQueries.slice(-8).join(' | ')}\n`
+      : '';
   return {
     systemInstruction: [
       `Now: ${timestamp}`,
-      `${subjectLine}Generate ${maxQueries} diverse web search queries to find comprehensive URLs for answering the user query.`,
-      'Keep the core subject and timeframe accurate. Output ONE JSON object only, no prose:',
+      `${subjectLine}${triedLine}Generate up to ${maxQueries} distinct keyword web search queries (2-7 words each) to gather complete evidence.`,
+      'Vary phrasing, synonyms, or subtopics; avoid full sentences, filler words, or duplicates. Keep dates and core entity accurate.',
+      'Output ONE JSON object only, no prose:',
       '{"queries":["query 1","query 2",...]}',
     ].join('\n'),
     userPrompt: query.trim(),
+  };
+}
+
+export function buildSearchSufficiencyPrompts(input: {
+  userQuestion: string;
+  triedQueries: string[];
+  evidenceDigest: string;
+  scrapeStatus?: string;
+  subject?: string;
+  timestamp?: string;
+}): { systemInstruction: string; userPrompt: string } {
+  const timestamp = input.timestamp || formatCurrentTimestamp();
+  const tried = input.triedQueries.length ? input.triedQueries.join(' | ') : 'none';
+  const subjectLine = input.subject?.trim() ? `Entity: ${input.subject.trim()}\n` : '';
+  const statusLine = input.scrapeStatus?.trim() ? `Scraper status: ${input.scrapeStatus.trim()}\n` : '';
+  const digest = input.evidenceDigest.trim() || '(no verified evidence returned)';
+  return {
+    systemInstruction: [
+      `Now: ${timestamp}`,
+      'Decide whether the retrieved web passages already contain enough accurate, up-to-date facts to fully answer User question.',
+      'If sufficient, set "sufficient":true and leave q/s/related empty.',
+      'If insufficient, off-topic, outdated, or missing key details, set "sufficient":false, state the brief gap in "missing", and write NEW search keywords NOT in Tried.',
+      `${subjectLine}Tried: ${tried}`,
+      `${statusLine}Keep q concise (2-8 keywords), s 1-3 entity words (never generic words like weather/price/news), and related 1-3 distinct keyword angles.`,
+      'Output ONE JSON object only, no prose:',
+      '{"sufficient":true|false,"missing":"<brief gap or empty>","q":"<new search keywords>","s":"<1-3 word entity>","related":["<alt query 1>","<alt query 2>"]}',
+    ].join('\n'),
+    userPrompt: [
+      `User question: ${input.userQuestion.trim().slice(0, 320)}`,
+      `Retrieved passages:\n${digest.slice(0, 2200)}`,
+    ].join('\n\n'),
   };
 }
 

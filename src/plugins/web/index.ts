@@ -31,19 +31,38 @@ interface TurnState {
   allowedUrls: Set<string>;
   restrictedToAllowed: boolean;
   searchesUsed: number;
+  attemptedUrls: Set<string>;
+  triedQueries: Set<string>;
+  scrapedPagesByUrl: Map<string, ScrapedWebPage>;
+  accumulatedTerms: Set<string>;
 }
 
 const turnStates = new WeakMap<object, TurnState>();
 const SEARCH_TIMEOUT_MS = 15000;
+const MAX_SEARCHES_PER_TURN = 6;
+const DEFAULT_RELATED_QUERIES = 4;
+const FULL_RELATED_QUERIES = 10;
 const MAX_TARGET_SITES = 100;
+const PER_ATTEMPT_TARGET_SITES = 30;
+const FULL_SCRAPE_BUDGET_MS = 80000;
+const PER_ATTEMPT_SCRAPE_BUDGET_MS = 26000;
+const FULL_RENDER_CUTOFF_MS = 98000;
+const PER_ATTEMPT_RENDER_CUTOFF_MS = 34000;
 const WAVE_SIZE = 25;
-const MAX_TIER2_RENDERS = 6;
 
 function getTurnState(context: ToolContext): TurnState {
   const key = context.turn ?? context;
   let state = turnStates.get(key);
   if (!state) {
-    state = { allowedUrls: new Set<string>(), restrictedToAllowed: false, searchesUsed: 0 };
+    state = {
+      allowedUrls: new Set<string>(),
+      restrictedToAllowed: false,
+      searchesUsed: 0,
+      attemptedUrls: new Set<string>(),
+      triedQueries: new Set<string>(),
+      scrapedPagesByUrl: new Map<string, ScrapedWebPage>(),
+      accumulatedTerms: new Set<string>(),
+    };
     turnStates.set(key, state);
   }
   return state;
@@ -413,8 +432,8 @@ function isChallengeError(error: unknown): boolean {
 
 async function search(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult> {
   const state = getTurnState(context);
-  if (state.searchesUsed >= 3) return {
-    status: 'unavailable', content: 'Search limit for turn reached; read returned URLs.',
+  if (state.searchesUsed >= MAX_SEARCHES_PER_TURN) return {
+    status: 'unavailable', content: 'Search retry limit for turn reached; answer from gathered sources or read returned URLs.',
   };
   const suppliedQuery = (input.query as string).trim();
   const subjectText = typeof input.subject === 'string' ? input.subject.trim() : '';
@@ -429,10 +448,21 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
   }
   state.searchesUsed += 1;
   const startedAt = Date.now();
+  const explicitMaxSites =
+    typeof input.max_sites === 'number' && Number.isInteger(input.max_sites) && input.max_sites >= 5
+      ? Math.min(MAX_TARGET_SITES, input.max_sites)
+      : undefined;
+  const useFastRetryBudget = explicitMaxSites !== undefined || state.searchesUsed > 1;
+  const attemptMaxSites = explicitMaxSites ?? (state.searchesUsed > 1 ? PER_ATTEMPT_TARGET_SITES : MAX_TARGET_SITES);
+  const attemptScrapeBudgetMs = useFastRetryBudget ? PER_ATTEMPT_SCRAPE_BUDGET_MS : FULL_SCRAPE_BUDGET_MS;
+  const attemptRenderCutoffMs = useFastRetryBudget ? PER_ATTEMPT_RENDER_CUTOFF_MS : FULL_RENDER_CUTOFF_MS;
+  const attemptTier2Cap = useFastRetryBudget ? 3 : 6;
+  const attemptVerifiedTarget = useFastRetryBudget ? 6 : 12;
+  const attemptRelatedCount = useFastRetryBudget ? DEFAULT_RELATED_QUERIES : FULL_RELATED_QUERIES;
 
   let discoveredCount = 0;
   let scrapedCount = 0;
-  let targetCount = MAX_TARGET_SITES;
+  let targetCount = attemptMaxSites;
   let verifiedCount = 0;
   let waveBaseScraped = 0;
   let inWaveFetch = false;
@@ -446,12 +476,14 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
         .slice(0, 10)
     : [];
 
-  let searchQueries: string[] = suppliedRelated.length ? suppliedRelated : [query];
+  let searchQueries: string[] = suppliedRelated.length
+    ? [query, ...suppliedRelated.filter(q => q.toLowerCase() !== query.toLowerCase())].slice(0, 10)
+    : [query];
   if (!suppliedRelated.length) {
     context.onProgress?.({
       stage: 'web_search',
-      statusLabel: 'Finding relevant sources',
-      detail: 'Asking model for 10 related search queries',
+      statusLabel: state.searchesUsed > 1 ? `Refining web search (${state.searchesUsed}/${MAX_SEARCHES_PER_TURN})` : 'Finding relevant sources',
+      detail: 'Generating focused search queries',
       progressRatio: 0.02,
     });
     try {
@@ -459,7 +491,8 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       const expanded = await generateRelatedSearchQueries({
         query,
         subject: subjectText,
-        maxQueries: 10,
+        maxQueries: attemptRelatedCount,
+        excludeQueries: [...state.triedQueries],
         signal: context.signal,
       });
       if (expanded.length) {
@@ -472,6 +505,9 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       }
     }
   }
+  for (const sq of searchQueries) {
+    state.triedQueries.add(sq.replace(/\s+/g, ' ').trim().toLowerCase());
+  }
   if (context.signal.aborted) throw new Error('Request cancelled');
 
   const terms = searchQueries.length > 1
@@ -480,10 +516,14 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
           ...baseTerms,
           ...searchQueries
             .slice(1)
-            .flatMap(q => topicTerms(siteDomain ? q.replace(/(?:^|\s)site:[\w.-]+(?=\s|$)/gi, ' ') : q)),
+            .flatMap(q => topicTerms(siteDomain ? q.replace(/(?:^|\s)site:[\w.-]+(?=\s|$)/gi, ' ') : q))
+            .filter(term => !BROAD_TERMS.has(term)),
         ]),
-      ].slice(0, 48)
+      ].slice(0, 32)
     : baseTerms;
+  for (const t of terms) {
+    if (state.accumulatedTerms.size < 48) state.accumulatedTerms.add(t);
+  }
 
   const emitSearchProgress = (
     customLabel?: string,
@@ -554,11 +594,13 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       terms,
       subject,
       siteDomain,
-      maxCandidates: MAX_TARGET_SITES,
+      maxCandidates: attemptMaxSites,
+      excludedUrls: state.attemptedUrls,
+      discoveryBudgetMs: useFastRetryBudget ? 18000 : 40000,
       startedAt,
       transport: {
         batchFetch: (items: DiscoveryRequestItem[]) =>
-          fetchWaveBatch(items, `discover-${discoverRound++}`, context),
+          fetchWaveBatch(items, `discover-${state.searchesUsed}-${discoverRound++}`, context),
         renderFetch: (url: string, _key: string) =>
           fetchPage(url, context, true, context.requestId, SEARCH_TIMEOUT_MS),
         hasRender: !!NativeAgentTools?.renderPage,
@@ -568,7 +610,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
     if (context.signal.aborted) throw new Error('Request cancelled');
     const candidates = discovery.candidates;
-    if (!candidates.length) {
+    if (!candidates.length && state.scrapedPagesByUrl.size === 0) {
       return {
         status: discovery.sawOrganicLinks ? 'no_evidence' : 'unavailable',
         userMessage: discovery.sawChallenge
@@ -581,15 +623,17 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     }
 
     discoveredCount = candidates.length;
-    targetCount = Math.min(MAX_TARGET_SITES, discoveredCount);
-    emitSearchProgress('Exploring multiple sources', 'visit_website', `Found ${discoveredCount} candidate links`, 0.05);
+    targetCount = Math.min(attemptMaxSites, discoveredCount);
+    if (discoveredCount > 0) {
+      emitSearchProgress('Exploring multiple sources', 'visit_website', `Found ${discoveredCount} candidate links`, 0.05);
+    }
 
     const queue: SearchCandidate[] = [...candidates];
-    const queuedOrVisited = new Set<string>(candidates.map(c => c.url));
+    const queuedOrVisited = new Set<string>([...state.attemptedUrls, ...candidates.map(c => c.url)]);
     const visitedUrls = new Set<string>();
     const hostCounts = new Map<string, number>();
     const scrapedPages: ScrapedWebPage[] = [];
-    const seenScrapedUrls = new Set<string>();
+    const seenScrapedUrls = new Set<string>(state.scrapedPagesByUrl.keys());
     const seenScrapedHosts = new Set<string>();
     const renderQueue: SearchCandidate[] = [];
     const fallbackRenderQueue: SearchCandidate[] = [];
@@ -608,6 +652,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       if (seenScrapedUrls.has(canonPageUrl)) return false;
       seenScrapedUrls.add(canonPageUrl);
       scrapedPages.push(page);
+      state.scrapedPagesByUrl.set(canonPageUrl, page);
 
       const fullCtx = `${page.title} ${body}`;
       const relevant = coversSubject(fullCtx, terms, subject) && matchingTerms(terms, fullCtx) > 0;
@@ -632,13 +677,14 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     };
 
     let waveIndex = 0;
-    while (queue.length > 0 && visitedUrls.size < MAX_TARGET_SITES && Date.now() - startedAt < 80000) {
-      const remainingCap = MAX_TARGET_SITES - visitedUrls.size;
+    while (queue.length > 0 && visitedUrls.size < attemptMaxSites && Date.now() - startedAt < attemptScrapeBudgetMs) {
+      const remainingCap = attemptMaxSites - visitedUrls.size;
       const waveBatch: SearchCandidate[] = [];
       while (queue.length > 0 && waveBatch.length < Math.min(WAVE_SIZE, remainingCap)) {
         const next = queue.shift()!;
-        if (visitedUrls.has(next.url)) continue;
+        if (visitedUrls.has(next.url) || state.attemptedUrls.has(next.url)) continue;
         visitedUrls.add(next.url);
+        state.attemptedUrls.add(next.url);
         try {
           const h = splitHttpsUrl(next.url).host;
           hostCounts.set(h, (hostCounts.get(h) ?? 0) + 1);
@@ -663,8 +709,8 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       let fetchedWave: ScrapedWebPage[];
       try {
         fetchedWave = await fetchWaveBatch(
-          waveBatch.map((cand, idx) => ({ id: `w${waveIndex}-${idx}`, url: cand.url })),
-          `w${waveIndex}`,
+          waveBatch.map((cand, idx) => ({ id: `w${state.searchesUsed}-${waveIndex}-${idx}`, url: cand.url })),
+          `w${state.searchesUsed}-${waveIndex}`,
           context
         );
       } finally {
@@ -703,9 +749,9 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
         }
       }
 
-      // Dynamic depth-1 outbound link expansion if fewer than 100 unique websites are queued/visited.
-      if (visitedUrls.size + queue.length < MAX_TARGET_SITES && waveScrapedPages.length > 0 && Date.now() - startedAt < 70000) {
-        const needed = MAX_TARGET_SITES - visitedUrls.size - queue.length;
+      // Dynamic depth-1 outbound link expansion if fewer than target websites are queued/visited.
+      if (visitedUrls.size + queue.length < attemptMaxSites && waveScrapedPages.length > 0 && Date.now() - startedAt < attemptScrapeBudgetMs - 5000) {
+        const needed = attemptMaxSites - visitedUrls.size - queue.length;
         const expanded = expandOutboundCandidates(
           waveScrapedPages,
           queuedOrVisited,
@@ -716,12 +762,13 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
           siteDomain
         );
         for (const extra of expanded) {
-          if (queuedOrVisited.add(extra.url)) {
+          if (!queuedOrVisited.has(extra.url)) {
+            queuedOrVisited.add(extra.url);
             queue.push(extra);
           }
         }
-        discoveredCount = Math.min(MAX_TARGET_SITES, discoveredCount + expanded.length);
-        targetCount = Math.min(MAX_TARGET_SITES, Math.max(discoveredCount, visitedUrls.size));
+        discoveredCount = Math.min(attemptMaxSites, discoveredCount + expanded.length);
+        targetCount = Math.min(attemptMaxSites, Math.max(discoveredCount, visitedUrls.size));
       }
 
       emitSearchProgress(
@@ -735,16 +782,16 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
 
     // Selective Tier-2 silent WebView escalation (zero modal) for top-ranked JS shells / 403s.
     const toRender = renderQueue.length ? renderQueue : fallbackRenderQueue;
-    if (verifiedCount < 12 && toRender.length > 0 && NativeAgentTools?.renderPage && Date.now() - startedAt < 90000) {
+    if (verifiedCount < attemptVerifiedTarget && toRender.length > 0 && NativeAgentTools?.renderPage && Date.now() - startedAt < attemptRenderCutoffMs - 6000) {
       const prioritizedRender = [
         ...toRender.filter(item => !seenScrapedHosts.has(splitHttpsUrl(item.url).host)),
         ...toRender.filter(item => seenScrapedHosts.has(splitHttpsUrl(item.url).host)),
       ];
-      const renderCandidates = prioritizedRender.slice(0, MAX_TIER2_RENDERS);
+      const renderCandidates = prioritizedRender.slice(0, attemptTier2Cap);
       let renderedAttempted = 0;
       for (const candidate of renderCandidates) {
-        if (context.signal.aborted || Date.now() - startedAt >= 98000) break;
-        if (verifiedCount >= 12 || (!renderQueue.length && verifiedCount >= 2)) break;
+        if (context.signal.aborted || Date.now() - startedAt >= attemptRenderCutoffMs) break;
+        if (verifiedCount >= attemptVerifiedTarget || (!renderQueue.length && verifiedCount >= 2)) break;
         renderedAttempted += 1;
         emitSearchProgress(
           'Gathering information',
@@ -769,7 +816,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
         } catch (error) {
           if (context.signal.aborted) throw error;
         }
-        if (renderedAttempted >= MAX_TIER2_RENDERS) break;
+        if (renderedAttempted >= attemptTier2Cap) break;
       }
     }
 
@@ -782,9 +829,11 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
       0.95
     );
 
-    // Cross-site SimHash dedup + global BM25 + recency + domain diversity fusion.
+    // Cross-site SimHash dedup + global BM25 + recency + domain diversity fusion across all turn pages.
     const evidenceCharBudget = Math.max(400, Math.floor(context.maxResultBytes * 0.72));
-    const fused = fuseCrossSiteEvidence(scrapedPages, terms, subject, evidenceCharBudget, {
+    const pooledPages = [...state.scrapedPagesByUrl.values()];
+    const fusionTerms = state.accumulatedTerms.size > 0 ? [...state.accumulatedTerms].slice(0, 48) : terms;
+    const fused = fuseCrossSiteEvidence(pooledPages, fusionTerms, subject, evidenceCharBudget, {
       requestId: context.requestId,
       maxSources: 25,
     });
@@ -806,7 +855,12 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     const buildPayloadJson = () =>
       JSON.stringify({
         question: suppliedQuery,
-        visitedCount: visitedUrls.size,
+        attempt: state.searchesUsed,
+        maxAttempts: MAX_SEARCHES_PER_TURN,
+        searchesRemaining: Math.max(0, MAX_SEARCHES_PER_TURN - state.searchesUsed),
+        visitedCount: state.attemptedUrls.size,
+        newPagesCount: scrapedPages.length,
+        totalPagesCount: state.scrapedPagesByUrl.size,
         pages: pagesOut,
         note: 'Answer directly from scraped website passages above and cite sources inline with [1], [2].',
       });
@@ -910,7 +964,7 @@ const webPlugin: AgentPlugin = {
     },
     {
       name: 'web_search',
-      description: 'Discover links across search engines, visit and scrape up to 100 websites, and return verified passages.',
+      description: 'Discover links across search engines, visit and scrape websites, and return verified passages. May be retried with refined keywords up to 5 times per turn if results lack needed details.',
       statusLabel: 'Exploring the web',
       parameters: {
         type: 'object',
@@ -922,6 +976,12 @@ const webPlugin: AgentPlugin = {
             description: 'Optional list of up to 10 related search queries for discovering URLs.',
             maxItems: 10,
             items: { type: 'string', maxLength: 300 },
+          },
+          max_sites: {
+            type: 'integer',
+            minimum: 5,
+            maximum: 100,
+            description: 'Optional cap on new unique websites to scrape during this search attempt.',
           },
         },
         required: ['query'],

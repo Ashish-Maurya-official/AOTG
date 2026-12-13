@@ -26,16 +26,23 @@ jest.mock('../../plugins/web', () => ({
 }));
 
 import {
+  buildBroadenedFallbackQuery,
+  evaluateSearchSufficiency,
+  executeWebSearchWithRetries,
   extractHttpsUrl,
   generateRelatedSearchQueries,
   lexicalRouteFallback,
   needsLiveWebSearch,
   parseRelatedSearchQueries,
   parseRouterJsonResponse,
+  parseSufficiencyJsonResponse,
   routeUserTurn,
   routeWithSameLLM,
+  sanitizeSearchQuery,
+  sanitizeSearchSubject,
   tryFastRoute,
 } from '../queryRouter';
+import { resetSearchEngineBreakers } from '../../plugins/web/searchDiscovery';
 import type { ChatMessage } from '../../services/chatStorageService';
 
 describe('queryRouter', () => {
@@ -218,5 +225,171 @@ describe('queryRouter', () => {
     const busy = await generateRelatedSearchQueries({ query: 'SpaceX Starship flight 7' });
     expect(busy).toEqual(['SpaceX Starship flight 7']);
     expect(mockRouteTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('sanitizes noisy queries/subjects and parses optional router related queries', () => {
+    expect(sanitizeSearchQuery('Can you please tell me what is the weather in New Delhi today?')).toBe(
+      'weather in New Delhi today'
+    );
+    expect(sanitizeSearchQuery('Search the web for site:nextjs.org app router caching!')).toBe(
+      'app router caching site:nextjs.org'
+    );
+    expect(sanitizeSearchSubject('the current New Delhi weather forecast news')).toBe('New Delhi');
+    expect(sanitizeSearchSubject('gold price')).toBe('gold price');
+
+    const withRelated = parseRouterJsonResponse(
+      '{"r":"search","q":"Please tell me the latest SpaceX Starship flight 7 launch date?","s":"the SpaceX Starship launch news updates","url":"","related":["Starship IFT-7 launch window","SpaceX flight 7 FAA license"]}',
+      'When is Starship flight 7 launching?'
+    );
+    expect(withRelated).toEqual({
+      route: 'search',
+      query: 'latest SpaceX Starship flight 7 launch date',
+      subject: 'SpaceX Starship launch',
+      url: '',
+      relatedQueries: ['Starship IFT-7 launch window', 'SpaceX flight 7 FAA license'],
+      stage: 'stage1_llm',
+    });
+
+    const fallbackDecision = lexicalRouteFallback('Could you please tell me the latest IPL score today?');
+    expect(fallbackDecision.route).toBe('search');
+    expect(fallbackDecision.query).toBe('latest IPL score today');
+  });
+
+  it('evaluates sufficiency strictly and avoids repeating previously tried retry queries', async () => {
+    const sufficientPayload = JSON.stringify({
+      pages: [
+        { url: 'https://a.example.org', title: 'Source A', text: 'A'.repeat(220) },
+        { url: 'https://b.example.org', title: 'Source B', text: 'B'.repeat(220) },
+      ],
+    });
+    mockRouteTurn.mockResolvedValueOnce('{"sufficient":true,"missing":"","q":"","s":"","related":[]}');
+    const okRes = await evaluateSearchSufficiency({
+      userQuestion: 'Explain sodium-ion battery cost in 2026',
+      currentQuery: 'sodium-ion battery cost 2026',
+      subject: 'sodium-ion battery',
+      triedQueries: [],
+      toolResultStatus: 'ok',
+      toolResultContent: sufficientPayload,
+      sourcesCount: 2,
+    });
+    expect(okRes.sufficient).toBe(true);
+
+    // Forces insufficient when scraper returned empty/sparse content even if LLM says sufficient, and skips already-tried queries
+    mockRouteTurn.mockResolvedValueOnce(
+      '{"sufficient":true,"missing":"Missing official price breakdown","q":"sodium-ion battery cost 2026","s":"current sodium ion battery pricing news","related":["sodium ion pack kwh price 2026"]}'
+    );
+    const retryRes = await evaluateSearchSufficiency({
+      userQuestion: 'Sodium-ion battery price per kWh in 2026',
+      currentQuery: 'sodium-ion battery cost 2026',
+      subject: 'sodium-ion',
+      triedQueries: ['sodium-ion battery cost 2026'],
+      toolResultStatus: 'no_evidence',
+      toolResultContent: 'No matching evidence.',
+      sourcesCount: 0,
+    });
+    expect(retryRes.sufficient).toBe(false);
+    expect(retryRes.nextQuery).toBe('sodium ion pack kwh price 2026');
+    expect(retryRes.nextSubject).toBe('sodium ion battery');
+
+    const fallback = buildBroadenedFallbackQuery(
+      'Compare Samsung S25 Ultra vs iPhone 16 Pro battery',
+      'Samsung S25 Ultra site:gsmarena.com',
+      'Samsung S25 Ultra',
+      new Set(['samsung s25 ultra site:gsmarena.com', 'samsung s25 ultra'])
+    );
+    expect(fallback.toLowerCase()).not.toContain('site:');
+    expect(fallback.length).toBeGreaterThan(0);
+
+    expect(parseSufficiencyJsonResponse('{"sufficient":false,"missing":"need date","q":"x","s":"y","related":["z"]}'))
+      .toEqual({
+        sufficient: false,
+        reason: 'need date',
+        nextQuery: 'x',
+        nextSubject: 'y',
+        nextRelatedQueries: ['z'],
+      });
+  });
+
+  it('executes web search loop up to 5 retries, accumulates sources, and stops on sufficiency', async () => {
+    resetSearchEngineBreakers();
+    const richText = 'Confirmed verified detailed passage covering all aspects of the answer in depth. '.repeat(6);
+    const executeSearch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'no_evidence',
+        content: 'No results.',
+        sources: [],
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        content: JSON.stringify({ pages: [{ url: 'https://one.example.org', title: 'Part 1', text: richText }] }),
+        sources: [{ id: '1', title: 'Part 1', url: 'https://one.example.org', fetchedAt: '2026-12-13T00:00:00Z' }],
+      })
+      .mockResolvedValueOnce({
+        status: 'ok',
+        content: JSON.stringify({
+          pages: [
+            { url: 'https://one.example.org', title: 'Part 1', text: richText },
+            { url: 'https://two.example.org', title: 'Part 2', text: richText },
+          ],
+        }),
+        sources: [{ id: '2', title: 'Part 2', url: 'https://two.example.org', fetchedAt: '2026-12-13T00:00:00Z' }],
+      });
+
+    mockRouteTurn
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"empty","q":"query attempt two","s":"Topic","related":[]}')
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"need second source","q":"query attempt three","s":"Topic","related":[]}')
+      .mockResolvedValueOnce('{"sufficient":true,"missing":"","q":"","s":"","related":[]}');
+
+    const progressLabels: string[] = [];
+    const controller = new AbortController();
+    const res = await executeWebSearchWithRetries({
+      userQuestion: 'Full topic comparison',
+      initialQuery: 'query attempt one',
+      initialSubject: 'Topic',
+      signal: controller.signal,
+      executeSearch,
+      onRetryProgress: info => progressLabels.push(info.statusLabel),
+    });
+
+    expect(res.attemptsUsed).toBe(3);
+    expect(executeSearch).toHaveBeenCalledTimes(3);
+    expect(res.sources).toHaveLength(2);
+    expect(progressLabels).toContain('Retrying web search (1/5)');
+    expect(progressLabels).toContain('Retrying web search (2/5)');
+  });
+
+  it('caps search retries at 5 (6 attempts total) and preserves best accumulated sources', async () => {
+    resetSearchEngineBreakers();
+    const richText = 'Partial verified data segment returned from an earlier search attempt. '.repeat(6);
+    const executeSearch = jest.fn(async (_args, _turnState, info) => {
+      if (info.attempt === 2) {
+        return {
+          status: 'ok' as const,
+          content: JSON.stringify({ pages: [{ url: 'https://keep.example.org', title: 'Kept', text: richText }] }),
+          sources: [{ id: 'k', title: 'Kept', url: 'https://keep.example.org', fetchedAt: '2026-12-13T00:00:00Z' }],
+        };
+      }
+      return { status: 'no_evidence' as const, content: 'No results.', sources: [] };
+    });
+
+    mockRouteTurn
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"g1","q":"retry query 2","s":"","related":[]}')
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"g2","q":"retry query 3","s":"","related":[]}')
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"g3","q":"retry query 4","s":"","related":[]}')
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"g4","q":"retry query 5","s":"","related":[]}')
+      .mockResolvedValueOnce('{"sufficient":false,"missing":"g5","q":"retry query 6","s":"","related":[]}');
+
+    const res = await executeWebSearchWithRetries({
+      userQuestion: 'Obscure detail query',
+      initialQuery: 'initial query 1',
+      signal: new AbortController().signal,
+      executeSearch,
+    });
+
+    expect(res.attemptsUsed).toBe(6);
+    expect(executeSearch).toHaveBeenCalledTimes(6);
+    expect(res.toolResult.status).toBe('ok');
+    expect(res.sources.map(s => s.url)).toEqual(['https://keep.example.org']);
   });
 });

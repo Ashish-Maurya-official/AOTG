@@ -97,7 +97,7 @@ import {
     subscribeToolsEnabled,
 } from '../../agentCore/toolRuntime';
 import { extractSourceHost, mergeUniqueSources, splitSourceFooter } from '../../agentCore/sourceFooter';
-import type { TaskStageKind, ToolActivity } from '../../agentCore/types';
+import type { EvidenceSource, TaskStageKind, ToolActivity, ToolProgressUpdate } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
 import ReportResponse from '../../components/ReportResponse';
 import { confirmOnlineTools } from '../../services/onlineConsent';
@@ -122,7 +122,7 @@ import {
     buildSessionSummaryPrompts,
     buildSystemPrompt,
 } from '../../prompts/promptRegistry';
-import { needsLiveWebSearch, routeUserTurn } from '../../routing/queryRouter';
+import { executeWebSearchWithRetries, needsLiveWebSearch, routeUserTurn } from '../../routing/queryRouter';
 import documentService from '../../services/documentService';
 import {
     loadExternalModelPaths,
@@ -2027,32 +2027,68 @@ const HomePage = ({
                 setChatToolActivity(runningActivity);
 
                 const registry = await initializeTools();
-                const toolResult = await registry.execute(toolName, toolArgs, {
-                    requestId: assistantMsgId,
-                    generationId: assistantMsgId,
-                    signal: turnController.signal,
-                    maxResultBytes: 18000,
-                    turn: {},
-                    onProgress: ({ stage, statusLabel, detail, progressRatio, activeUrl, activeIconUrl, visitingSites, sources }) => {
-                        if (turnController.signal.aborted || isSuperseded()) return;
-                        const nextStage = stage ?? localToolActivity?.stage ?? runningActivity.stage;
-                        const baseActivity = localToolActivity ?? runningActivity;
-                        const clearedVisit = nextStage !== 'visit_website';
-                        localToolActivity = {
-                            ...baseActivity,
-                            ...(stage ? { stage } : {}),
-                            ...(statusLabel ? { statusLabel } : {}),
-                            ...(detail !== undefined ? { detail } : {}),
-                            ...(progressRatio !== undefined ? { progressRatio } : {}),
-                            activeUrl: clearedVisit ? undefined : (activeUrl ?? baseActivity.activeUrl),
-                            activeIconUrl: clearedVisit ? undefined : (activeIconUrl ?? (activeUrl ? undefined : baseActivity.activeIconUrl)),
-                            visitingSites: clearedVisit ? undefined : (visitingSites ?? baseActivity.visitingSites),
-                            ...(sources ? { sources } : {}),
-                        };
-                        turnToolActivityRef.current = localToolActivity;
-                        setChatToolActivity(localToolActivity);
-                    },
-                });
+                const updateToolProgress = (
+                    { stage, statusLabel, detail, progressRatio, activeUrl, activeIconUrl, visitingSites, sources }: ToolProgressUpdate,
+                    baseSources?: EvidenceSource[]
+                ) => {
+                    if (turnController.signal.aborted || isSuperseded()) return;
+                    const nextStage = stage ?? localToolActivity?.stage ?? runningActivity.stage;
+                    const baseActivity = localToolActivity ?? runningActivity;
+                    const clearedVisit = nextStage !== 'visit_website';
+                    const mergedSources = sources
+                        ? (baseSources?.length ? mergeUniqueSources(baseSources, sources) : sources)
+                        : undefined;
+                    localToolActivity = {
+                        ...baseActivity,
+                        ...(stage ? { stage } : {}),
+                        ...(statusLabel ? { statusLabel } : {}),
+                        ...(detail !== undefined ? { detail } : {}),
+                        ...(progressRatio !== undefined ? { progressRatio } : {}),
+                        activeUrl: clearedVisit ? undefined : (activeUrl ?? baseActivity.activeUrl),
+                        activeIconUrl: clearedVisit ? undefined : (activeIconUrl ?? (activeUrl ? undefined : baseActivity.activeIconUrl)),
+                        visitingSites: clearedVisit ? undefined : (visitingSites ?? baseActivity.visitingSites),
+                        ...(mergedSources ? { sources: mergedSources } : {}),
+                    };
+                    turnToolActivityRef.current = localToolActivity;
+                    setChatToolActivity(localToolActivity);
+                };
+
+                const toolResult =
+                    toolName === 'web_search'
+                        ? (
+                            await executeWebSearchWithRetries({
+                                userQuestion: query,
+                                initialQuery: decision.query,
+                                initialSubject: decision.subject,
+                                initialRelatedQueries: decision.relatedQueries,
+                                signal: turnController.signal,
+                                timestamp,
+                                executeSearch: (args, turnState, attemptInfo) =>
+                                    registry.execute('web_search', args, {
+                                        requestId: assistantMsgId,
+                                        generationId: assistantMsgId,
+                                        signal: turnController.signal,
+                                        maxResultBytes: 18000,
+                                        turn: turnState,
+                                        onProgress: (update) => updateToolProgress(update, attemptInfo.previousSources),
+                                    }),
+                                onRetryProgress: (info) =>
+                                    updateToolProgress({
+                                        stage: info.stage,
+                                        statusLabel: info.statusLabel,
+                                        detail: info.detail,
+                                        sources: info.sources,
+                                    }),
+                            })
+                        ).toolResult
+                        : await registry.execute(toolName, toolArgs, {
+                            requestId: assistantMsgId,
+                            generationId: assistantMsgId,
+                            signal: turnController.signal,
+                            maxResultBytes: 18000,
+                            turn: {},
+                            onProgress: (update) => updateToolProgress(update),
+                        });
 
                 const resultState: ToolActivity['state'] =
                     toolResult.status === 'ok'
