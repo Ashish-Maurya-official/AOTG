@@ -88,3 +88,39 @@ it('boosts recent Published dates and enforces domain diversity across up to 25 
   expect(isBoilerplateChunk('Cookie policy and privacy policy. Accept all cookies to continue.')).toBe(true);
   expect(isBoilerplateChunk('Benchmark score reached 92.4% on December 1, 2026.')).toBe(false);
 });
+
+it('retains section heading context on long scraped pages so continuation chunks pass subject and BM25 filtering', () => {
+  const fillerIntro =
+    'Hardware design evolution over the past five years focused on titanium rails and thermal dissipation improvements across generations. '.repeat(6);
+  const pages: ScrapedWebPage[] = [
+    {
+      url: 'https://reviews.example.com/annual-company-profiles',
+      title: 'Annual Tech Company Profiles 2026',
+      text: [
+        '# OpenAI',
+        '',
+        '## History & Research',
+        '',
+        fillerIntro.trim(),
+        '',
+        '## Executive Leadership',
+        '',
+        'History of board governance restructuring and commercial expansion between 2019 and 2025 covered multiple milestones. '.repeat(5).trim(),
+        '',
+        'Sam Altman continues to serve as Chief Executive Officer while leading safety and enterprise strategy.',
+      ].join('\n'),
+      fetchedAt: '2026-12-13T10:00:00Z',
+      mimeType: 'text/html',
+      truncated: false,
+      links: [],
+    },
+  ];
+
+  // Note: title says "Annual Tech Company Profiles 2026" (does NOT contain "OpenAI"), and the final paragraph
+  // naming Sam Altman omits "OpenAI" and "leadership" — only heading propagation rescues it cleanly!
+  const fused = fuseCrossSiteEvidence(pages, ['openai', 'leadership', 'ceo'], ['openai'], 1600);
+  expect(fused.pages).toHaveLength(1);
+  expect(fused.pages[0].text).toContain('Sam Altman');
+  expect(fused.pages[0].text).toContain('# OpenAI');
+  expect(fused.pages[0].text).toContain('## Executive Leadership');
+});

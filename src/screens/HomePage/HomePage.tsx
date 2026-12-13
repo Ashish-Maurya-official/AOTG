@@ -111,6 +111,7 @@ import LLMService, {
 import { planChatTurn, prepareChatHistory, withContextRetry, type ChatTurn } from '../../prompts/chatContext';
 import {
     estimateChatTokens,
+    extractLastTwoChats,
     formatCurrentTimestamp,
     formatPersonalizationContext,
     getLocalCalendarDateKey,
@@ -145,6 +146,7 @@ import {
 } from '../../services/chatStorageService';
 import { findMatchingCatalogModel } from '../../utils/modelMatching';
 import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
+import { sanitizeResponseOutput } from '../../utils/mathText';
 import DrawerMenu from '../../components/DrawerMenu';
 import LinearGradient from 'react-native-linear-gradient';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, keepLocalCopy } from '@react-native-documents/picker';
@@ -208,11 +210,37 @@ function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): s
             evidence?: string;
         };
         if (Array.isArray(parsed.pages) && parsed.pages.length > 0) {
-            formatted = parsed.pages
-                .map((p, idx) => `[${idx + 1}] ${p.title || p.url || 'Source'} (${p.url || ''})\n${p.text || ''}`)
-                .join('\n\n');
+            const parts: string[] = [];
+            let remaining = Math.max(0, maxChars);
+            for (let idx = 0; idx < parsed.pages.length && remaining > 40; idx += 1) {
+                const p = parsed.pages[idx];
+                const host = p.url ? extractSourceHost(p.url) : '';
+                const header = `[${idx + 1}] ${p.title || host || 'Source'}${host ? ` (${host})` : ''}\n`;
+                const pagesLeft = parsed.pages.length - idx;
+                const equalShare = Math.floor(remaining / pagesLeft);
+                const reserveRest = (pagesLeft - 1) * 220;
+                const rankedCap = pagesLeft > 2 && idx === 0 ? Math.floor(equalShare * 1.45) : equalShare;
+                const share = Math.max(220, Math.min(rankedCap, Math.max(equalShare, remaining - reserveRest)));
+                const bodyRoom = Math.max(0, Math.min(remaining, share) - header.length - 2);
+                const rawBody = (p.text || '').trim();
+                let body = rawBody;
+                if (rawBody.length > bodyRoom) {
+                    const cutFloor = Math.max(1, Math.floor(bodyRoom * 0.6));
+                    const slice = rawBody.slice(0, Math.max(0, bodyRoom - 1));
+                    const paraCut = slice.lastIndexOf('\n\n');
+                    const lineCut = slice.lastIndexOf('\n');
+                    const wsCut = slice.search(/\s\S*$/);
+                    const cutAt = paraCut >= cutFloor ? paraCut : lineCut >= cutFloor ? lineCut : wsCut >= cutFloor ? wsCut : slice.length;
+                    body = `${slice.slice(0, cutAt).trimEnd()}…`;
+                }
+                const entry = `${header}${body}`;
+                parts.push(entry);
+                remaining -= entry.length + 2;
+            }
+            formatted = parts.join('\n\n');
         } else if (typeof parsed.evidence === 'string') {
-            formatted = `[1] ${parsed.title || parsed.url || 'Source'} (${parsed.url || ''})\n${parsed.evidence}`;
+            const host = parsed.url ? extractSourceHost(parsed.url) : '';
+            formatted = `[1] ${parsed.title || host || 'Source'}${host ? ` (${host})` : ''}\n${parsed.evidence}`;
         }
     } catch {
         // Already plain/formatted passages (e.g., cross-site fusion or web_recall).
@@ -1913,7 +1941,7 @@ const HomePage = ({
 
             let runDirect = decision.route === 'direct';
             if (decision.route === 'clarify') {
-                if (decision.clarifyPrompt && needsLiveWebSearch(query)) {
+                if (decision.clarifyPrompt && (decision.stage === 'stage0' || needsLiveWebSearch(query))) {
                     await saveReply(decision.clarifyPrompt);
                     return;
                 }
@@ -1960,7 +1988,9 @@ const HomePage = ({
                             systemInstruction: plan.systemInstruction,
                             seedHistory: plan.seed.turns,
                             enableThinking: useThinking,
-                            temperature: inferencePrefs.temperature,
+                            temperature: mode === 'chat_grounded'
+                                ? Math.min(inferencePrefs.temperature, 0.3)
+                                : inferencePrefs.temperature,
                             enableTools: false,
                         });
                         if (cancelled()) return '';
@@ -2057,10 +2087,11 @@ const HomePage = ({
                     toolName === 'web_search'
                         ? (
                             await executeWebSearchWithRetries({
-                                userQuestion: query,
+                                userQuestion: decision.resolvedQuestion || query,
                                 initialQuery: decision.query,
                                 initialSubject: decision.subject,
                                 initialRelatedQueries: decision.relatedQueries,
+                                recentInline: extractLastTwoChats(recent.history, userMessage.id).formatRecentChatsInline(),
                                 signal: turnController.signal,
                                 timestamp,
                                 executeSearch: (args, turnState, attemptInfo) =>
@@ -2291,7 +2322,11 @@ const HomePage = ({
             const toolActivity = resolvePersistedToolActivity(
                 localToolActivity ?? turnToolActivityRef.current
             );
-            await saveReply(response, undefined, toolActivity);
+            const cleanedResponse = sanitizeResponseOutput(
+                response,
+                toolActivity?.sources?.length ? toolActivity.sources.length : undefined
+            );
+            await saveReply(cleanedResponse, undefined, toolActivity);
 
             if (!turnController.signal.aborted && !isSuperseded() && response.trim().length > 0) {
                 const bgController = new AbortController();

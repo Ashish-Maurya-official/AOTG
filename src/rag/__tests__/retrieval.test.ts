@@ -1,4 +1,4 @@
-import { chunkText, lexicalRetriever, retrieveContext } from '../retrieval';
+import { chunkText, lexicalRetriever, mergeEvidenceChunks, retrieveContext } from '../retrieval';
 
 it('retrieves Hindi and mixed-language content without stripping Unicode', () => {
   const text = '[Page 1]\nदिल्ली में मौसम साफ है और तापमान 25 डिग्री है।\n\n[Page 2]\nReact Native uses components.';
@@ -63,4 +63,66 @@ it('only appends chunks[0] when remaining maxChars allows without squeezing high
   const roomy = retrieveContext('quantum error rate', text, 800);
   expect(roomy).toContain('0.14%');
   expect(roomy).toContain('corporate history');
+});
+
+it('propagates Markdown section headers, guards orphan headings, overlaps tails, and merges cleanly', () => {
+  const doc = [
+    '# Phone A',
+    '',
+    'Opening paragraph about Phone A performance. '.repeat(6).trim(),
+    '',
+    '## Battery Life',
+    '',
+    'Paragraph one describing standby efficiency. '.repeat(6).trim(),
+    '',
+    'Paragraph two reporting 33 hours of continuous 5G video playback in lab tests.',
+    '',
+    '# Phone B',
+    '',
+    '## Display',
+    'LTPO OLED panel hits 2600 nits peak brightness.',
+  ].join('\n');
+
+  const chunks = chunkText(doc, 320, { overlapChars: 90, preserveHeaders: true });
+  expect(chunks.length).toBeGreaterThanOrEqual(3);
+  // Phone A chunk must NOT end with an orphan Phone B / Battery Life heading
+  expect(chunks[0].text.endsWith('# Phone B')).toBe(false);
+  expect(chunks[0].text.endsWith('## Battery Life')).toBe(false);
+
+  // Overflow chunk carrying Paragraph two must inherit "# Phone A" + "## Battery Life" and overlap tail
+  const batteryChunk = chunks.find(c => c.text.includes('33 hours'));
+  expect(batteryChunk).toBeDefined();
+  expect(batteryChunk!.text).toContain('# Phone A');
+  expect(batteryChunk!.text).toContain('## Battery Life');
+  expect(batteryChunk!.text).toContain('standby efficiency.');
+  expect(batteryChunk!.headingPath).toEqual(['# Phone A', '## Battery Life']);
+
+  // Single-newline heading "# Phone B\n## Display\nLTPO..." parses both levels cleanly without leaking Phone A overlap
+  const phoneBChunk = chunks.find(c => c.text.includes('2600 nits'));
+  expect(phoneBChunk).toBeDefined();
+  expect(phoneBChunk!.text).toContain('# Phone B');
+  expect(phoneBChunk!.text).not.toContain('33 hours');
+
+  // Merging consecutive Phone A battery chunks strips duplicate headings and overlap text
+  const batteryChunks = chunks.filter(c => c.headingPath?.includes('## Battery Life'));
+  const merged = mergeEvidenceChunks(batteryChunks);
+  expect(merged.match(/## Battery Life/g)?.length).toBe(1);
+  expect(merged.match(/standby efficiency/g)?.length).toBe(6);
+  expect(merged).toContain('33 hours of continuous 5G video playback');
+});
+
+it('splits long unbroken scraper blocks at sentence/word boundaries with intra-block overlap', () => {
+  const longPara =
+    'Earlier this quarter engineering teams migrated storage backends cleanly without downtime across edge PoPs. ' +
+    'Later benchmark telemetry verified median query latency dropped from 420ms to 118ms after index compaction. ' +
+    'Final rollout completed in December 2026 across all production clusters worldwide.';
+  const chunks = chunkText(longPara, 160, { overlapChars: 55, preserveHeaders: true });
+  expect(chunks.length).toBeGreaterThanOrEqual(2);
+  // Every chunk stays bounded and avoids slicing inside middle of numbers/words like "420ms" -> "42|0ms"
+  expect(chunks.every(c => c.text.length <= 160)).toBe(true);
+  expect(chunks.some(c => c.text.includes('118ms'))).toBe(true);
+  const merged = mergeEvidenceChunks(chunks);
+  expect(merged).toContain('Earlier this quarter');
+  expect(merged).toContain('Final rollout completed in December 2026');
+  expect(merged.match(/index compaction/g)?.length).toBe(1);
 });

@@ -299,4 +299,34 @@ class PublicWebClientTest {
         )
         assertEquals(null, unsafePayload.iconUrl)
     }
+
+    @Test fun stripsHiddenAndStarWidgetsWhilePreservingPreNewlinesAndTableHeaders() {
+        val html = """
+            <html>
+              <body>
+                <main>
+                  <div class="sr-only">Hidden duplicate temperature 14.3</div>
+                  <div style="display:none">Secret modal banner</div>
+                  <div class="star-rating">0★ 5★ 4★</div>
+                  <p>Minimum temperature is 14.3°C today.</p>
+                  <pre>line one&#10;  line two indented</pre>
+                  <table>
+                    <thead><tr><th>Slab</th><th>Rate</th></tr></thead>
+                    <tbody><tr><td>Up to 4L</td><td>0%</td></tr></tbody>
+                  </table>
+                </main>
+              </body>
+            </html>
+        """.trimIndent()
+        val payload = PublicWebClient.extractHtmlData(
+            org.jsoup.Jsoup.parse(html, "https://example.org/clean"),
+            "example.org",
+        )
+        assertFalse(payload.text.contains("Hidden duplicate"))
+        assertFalse(payload.text.contains("Secret modal banner"))
+        assertFalse(payload.text.contains("5★"))
+        assertTrue(payload.text.contains("14.3°C"))
+        assertTrue(payload.text.contains("line one\n  line two indented"))
+        assertTrue(payload.text.contains("Slab: Up to 4L | Rate: 0%"))
+    }
 }

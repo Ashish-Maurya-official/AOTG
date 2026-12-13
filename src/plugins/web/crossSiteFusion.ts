@@ -1,9 +1,11 @@
 /* eslint-disable no-bitwise */
-import { chunkText } from '../../rag/retrieval';
+import { chunkText, mergeEvidenceChunks } from '../../rag/retrieval';
 import type { EvidenceSource } from '../../agentCore/types';
 import {
   coversSubject,
+  isLowValueSearchHost,
   matchingTerms,
+  scoreDomainAndIntent,
   splitHttpsUrl,
   words,
   type ScrapedWebPage,
@@ -147,6 +149,8 @@ interface CandidatePassage {
   fetchedAt: string;
   iconUrl?: string;
   chunkIndex: number;
+  metadata: string;
+  headingPath?: string[];
   text: string;
   simhash: [number, number];
   freq: Map<string, number>;
@@ -159,12 +163,13 @@ export function fuseCrossSiteEvidence(
   terms: string[],
   subject: string[],
   maxChars: number,
-  options?: { requestId?: string; nowMs?: number; maxSources?: number }
+  options?: { requestId?: string; nowMs?: number; maxSources?: number; query?: string }
 ): FusionResult {
   if (!pages.length || maxChars <= 0) return { pages: [], sources: [] };
   const nowMs = options?.nowMs ?? Date.now();
   const maxSources = options?.maxSources ?? 25;
   const requestId = options?.requestId ?? 'fusion';
+  const queryText = options?.query ?? terms.join(' ');
   const overview = !terms.length;
 
   const verifiedPages: ScrapedWebPage[] = [];
@@ -187,11 +192,15 @@ export function fuseCrossSiteEvidence(
         return 'unknown';
       }
     })();
+    if (!overview && host !== 'unknown' && isLowValueSearchHost(host, terms)) {
+      continue;
+    }
 
     const verifiedIdx = verifiedPages.length;
     verifiedPages.push(page);
     const freshness = extractFreshnessBoost(body, nowMs);
-    const chunks = chunkText(body, 750);
+    const domainIntentBoost = overview ? 0 : scoreDomainAndIntent(page.url, page.title, queryText, terms);
+    const chunks = chunkText(body, 750, { overlapChars: 140, preserveHeaders: true });
     const titleCovers = overview || coversSubject(page.title, terms, subject);
 
     let addedForPage = 0;
@@ -214,6 +223,10 @@ export function fuseCrossSiteEvidence(
       const subjectExactBoost =
         subject.length > 0 && matchingTerms(subject, chunk.text) === subject.length ? 2.0 : 0;
       const titleBoost = !overview && matchingTerms(terms, page.title) > 0 ? 0.8 : 0;
+      const headingBoost =
+        !overview && chunk.headingPath?.length && matchingTerms(terms, chunk.headingPath.join(' ')) > 0
+          ? 0.6
+          : 0;
 
       rawPassages.push({
         pageIndex: verifiedIdx,
@@ -223,11 +236,13 @@ export function fuseCrossSiteEvidence(
         fetchedAt: page.fetchedAt,
         ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}),
         chunkIndex: chunk.index,
+        metadata: chunk.metadata,
+        ...(chunk.headingPath ? { headingPath: chunk.headingPath } : {}),
         text: chunk.text,
         simhash: computeSimHash64(chunk.text),
         freq,
         length: Math.max(1, tokens.length),
-        baseScore: freshness + subjectExactBoost + titleBoost,
+        baseScore: freshness + subjectExactBoost + titleBoost + headingBoost + domainIntentBoost * 0.5,
       });
       addedForPage += 1;
     }
@@ -242,11 +257,13 @@ export function fuseCrossSiteEvidence(
         fetchedAt: page.fetchedAt,
         ...(page.iconUrl ? { iconUrl: page.iconUrl } : {}),
         chunkIndex: 0,
+        metadata: chunks[0].metadata,
+        ...(chunks[0].headingPath ? { headingPath: chunks[0].headingPath } : {}),
         text: opening,
         simhash: computeSimHash64(opening),
         freq: new Map(),
         length: Math.max(1, words(opening).length),
-        baseScore: freshness + (titleCovers ? 0.8 : 0),
+        baseScore: freshness + (titleCovers ? 0.8 : 0) + domainIntentBoost * 0.5,
       });
     }
   }
@@ -275,7 +292,7 @@ export function fuseCrossSiteEvidence(
         const idf = Math.log(1 + (nDocs - docFreq + 0.5) / (docFreq + 0.5));
         bm25 += (idf * tf * 2.2) / (tf + 1.2 * (0.25 + (0.75 * p.length) / avgLen));
       }
-      p.baseScore += bm25;
+      p.baseScore = Math.max(0.05, p.baseScore + bm25);
     }
   }
 
@@ -289,14 +306,15 @@ export function fuseCrossSiteEvidence(
 
   while (pool.length > 0 && usedChars < maxChars) {
     let bestIdx = -1;
-    let bestEffective = -1;
+    let bestEffective = -Infinity;
 
     const scanLimit = Math.min(pool.length, 60);
     for (let i = 0; i < scanLimit; i += 1) {
       const cand = pool[i];
       const domainCount = domainSelectedCounts.get(cand.host) ?? 0;
       if (verifiedPages.length >= 2 && domainCount >= 3) continue;
-      const effective = cand.baseScore * Math.pow(0.72, domainCount);
+      // Strongly prefer distinct hosts before repeating a domain (prevents single-site monopoly on contradictory/ranking queries).
+      const effective = cand.baseScore * Math.pow(0.55, domainCount);
       if (effective > bestEffective) {
         bestEffective = effective;
         bestIdx = i;
@@ -356,17 +374,24 @@ export function fuseCrossSiteEvidence(
 
   const fusedPages: FusedPage[] = [...grouped.values()]
     .sort((a, b) => b.bestScore - a.bestScore)
-    .map(entry => ({
-      url: entry.url,
-      title: entry.title,
-      fetchedAt: entry.fetchedAt,
-      ...(entry.iconUrl ? { iconUrl: entry.iconUrl } : {}),
-      text: entry.chunks
+    .map(entry => {
+      const orderedChunks = entry.chunks
         .sort((a, b) => a.chunkIndex - b.chunkIndex)
-        .map(c => c.text)
-        .join('\n\n'),
-      score: entry.bestScore,
-    }));
+        .map(c => ({
+          index: c.chunkIndex,
+          text: c.text,
+          metadata: c.metadata,
+          ...(c.headingPath ? { headingPath: c.headingPath } : {}),
+        }));
+      return {
+        url: entry.url,
+        title: entry.title,
+        fetchedAt: entry.fetchedAt,
+        ...(entry.iconUrl ? { iconUrl: entry.iconUrl } : {}),
+        text: mergeEvidenceChunks(orderedChunks),
+        score: entry.bestScore,
+      };
+    });
 
   // Build ordered unique EvidenceSources up to maxSources (fused contributors first, then other verified scraped sites).
   const sources: EvidenceSource[] = [];

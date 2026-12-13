@@ -344,14 +344,47 @@ internal class PublicWebClient {
                     return
                 }
                 "tr" -> {
-                    val cells = element.children()
+                    val rowCells = element.children()
                         .filter { it.tagName().equals("th", true) || it.tagName().equals("td", true) }
+                    val cleanCells = rowCells
                         .map { it.text().trim().replace(Regex("\\s+"), " ") }
                         .filter { it.isNotEmpty() }
-                    if (cells.isNotEmpty()) appendBlock(cells.joinToString(" | "))
+                    if (cleanCells.isEmpty()) return
+                    val isDataRow = rowCells.all { it.tagName().equals("td", true) }
+                    val headerLabels = if (isDataRow && cleanCells.size in 2..6) {
+                        element.closest("table")
+                            ?.selectFirst("thead tr, tr:has(th)")
+                            ?.children()
+                            ?.filter { it.tagName().equals("th", true) || it.tagName().equals("td", true) }
+                            ?.map { it.text().trim().replace(Regex("\\s+"), " ") }
+                            ?.takeIf { it.size == cleanCells.size && it.any { h -> h.isNotEmpty() } }
+                    } else {
+                        null
+                    }
+                    if (headerLabels != null) {
+                        val labeled = cleanCells.mapIndexed { idx, cell ->
+                            val hdr = headerLabels[idx]
+                            if (hdr.isNotEmpty()) "$hdr: $cell" else cell
+                        }
+                        appendBlock(labeled.joinToString(" | "))
+                    } else {
+                        appendBlock(cleanCells.joinToString(" | "))
+                    }
                     return
                 }
-                "p", "li", "pre", "blockquote", "dt", "dd", "figcaption", "caption", "summary", "entry", "item" -> {
+                "pre" -> {
+                    val lines = element.wholeText()
+                        .replace("\r\n", "\n")
+                        .split("\n")
+                        .map { it.trimEnd() }
+                    val preserved = lines.joinToString("\n").trim()
+                    if (preserved.isNotEmpty() && blocks.lastOrNull() != preserved) {
+                        blocks.add(preserved)
+                        charBudget[0] += preserved.length + 2
+                    }
+                    return
+                }
+                "p", "li", "blockquote", "dt", "dd", "figcaption", "caption", "summary", "entry", "item" -> {
                     appendBlock(element.text())
                     return
                 }
@@ -389,8 +422,16 @@ internal class PublicWebClient {
             val nextForms = extractSearchForms(document, urlHost)
             val iconUrl = extractIconUrl(document)
             val metadataLines = extractStructuredMetadata(document)
-            // Keep content inside form wrappers if present, removing site chrome, headers/menus, and hidden elements.
-            document.select("script,style,noscript,iframe,svg,canvas,template,input,button,textarea,select,option,[hidden],[aria-hidden=true],[role=navigation],[role=menubar],[role=menu],[role=banner],menu,nav,footer,header:not(article header):not(main header)").remove()
+            // Keep content inside form wrappers if present, removing site chrome, CSS-hidden text, consent banners, and rating widgets.
+            document.select(
+                "script,style,noscript,iframe,svg,canvas,template,input,button,textarea,select,option," +
+                    "[hidden],[aria-hidden=true],[aria-modal=true]," +
+                    ".sr-only,.visually-hidden,.screen-reader-text," +
+                    "[style*=\"display:none\"],[style*=\"display: none\"],[style*=\"visibility:hidden\"]," +
+                    "#onetrust-banner-sdk,.cookie-banner,[class*=cookie-consent],[id*=cookie-banner]," +
+                    "[class*=star-rating],[class*=rating-distribution]," +
+                    "[role=navigation],[role=menubar],[role=menu],[role=banner],menu,nav,footer,header:not(article header):not(main header)"
+            ).remove()
             val bodyNode = document.body()
             val bodyLen = bodyNode?.text()?.trim()?.length ?: 0
             val articles = document.select("article")

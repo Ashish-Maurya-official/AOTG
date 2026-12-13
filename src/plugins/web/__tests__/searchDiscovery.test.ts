@@ -276,3 +276,30 @@ it('excludes previously attempted URLs from retry discovery candidates', async (
   expect(urls).not.toContain('https://seen.example.org/old');
   expect(urls).toContain('https://fresh.example.org/new');
 });
+
+it('demotes generic glossary/definition pages on role or CEO leadership lookups', () => {
+  const ranked = rankAndDiversifyCandidates(
+    [
+      {
+        url: 'https://www.investopedia.com/terms/c/ceo.asp',
+        title: 'Chief Executive Officer (CEO) Definition and OpenAI Example',
+        engine: 'bing',
+        rank: 0,
+      },
+      {
+        url: 'https://www.reuters.com/technology/openai-ceo-leadership-2026',
+        title: 'OpenAI CEO leadership update 2026',
+        engine: 'ddg_html',
+        rank: 1,
+      },
+    ],
+    ['openai', 'ceo', 'leadership', '2026'],
+    ['openai'],
+    10,
+    5,
+    undefined,
+    undefined,
+    'OpenAI current CEO leadership 2026'
+  );
+  expect(ranked[0].url).toBe('https://www.reuters.com/technology/openai-ceo-leadership-2026');
+});

@@ -13,6 +13,7 @@ import {
 import {
   buildMemoryExtractionPrompts,
   buildRouterPrompts,
+  buildSearchSufficiencyPrompts,
   buildSessionSummaryPrompts,
   buildSystemPrompt,
   type RoutePromptId,
@@ -278,5 +279,16 @@ describe('promptRegistry', () => {
     ]);
     expect(summary.userPrompt).toContain('Earlier project context.');
     expect(summary.userPrompt).toContain('User: Switch storage to SQLite FTS4');
+
+    const sufficiency = buildSearchSufficiencyPrompts({
+      userQuestion: 'Who leads it now?',
+      triedQueries: ['OpenAI leadership'],
+      evidenceDigest: 'What is a CEO?',
+      subject: 'OpenAI',
+      recentInline: 'U1: Tell me about OpenAI',
+      timestamp: fixedTs,
+    });
+    expect(sufficiency.systemInstruction).toContain('generic definition');
+    expect(sufficiency.userPrompt).toContain('Recent chat: U1: Tell me about OpenAI');
   });
 });

@@ -319,5 +319,29 @@ describe('MessageRenderer & ChatAttachmentCard', () => {
             renderer.unmount();
         });
     });
+
+    test('renders adjacent bold spans on bullets without greedy ** leakage and unwraps unit LaTeX', () => {
+        const md = [
+            '- **Rain:** Low probability with **4% chance** and **sunrise at 07:03 AM**.',
+            '- Temp: $21.5 \\text{ °C}$ to $23^\\circ\\text{C}$ with $\\dots$',
+        ].join('\n');
+
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+            renderer = TestRenderer.create(<MessageRenderer content={md} />);
+        });
+
+        const rendered = collectAllText(renderer);
+        expect(rendered).not.toContain('**');
+        expect(rendered).toContain('Rain:');
+        expect(rendered).toContain('4% chance');
+        expect(rendered).toContain('21.5 °C');
+        expect(rendered).toContain('23°C');
+        expect(rendered).toContain('…');
+
+        act(() => {
+            renderer.unmount();
+        });
+    });
 });
 jest.mock('../../agentCore/toolRuntime', () => ({ subscribeToolsEnabled: () => () => {} }));

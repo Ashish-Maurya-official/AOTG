@@ -49,11 +49,131 @@ export const ESCALATABLE_HTTP_RE =
   /Source unavailable \((403|406|429|503|202)\)|Rendering cancelled|ERR_CAPTCHA_BLOCKED/i;
 
 export const QUERY_FILLER = new Set(
-  'a an and are as at by can did do does for from how i in is it me now of on or present that the this to what when where which who why with please find search web website websites online official current currently latest today recent update updates मुझे क्या कैसे की के का में है और'.split(' ')
+  'a an and are as at by can did do does for from how i in is it me now of on or present that the this to what when where which who why with please plz pls find search web website websites online official current currently latest today recent update updates batao bataiye kaisa kitna kitne kaun hain मुझे क्या कैसे की के का में है और'.split(' ')
 );
 export const BROAD_TERMS = new Set(
-  'new news weather forecast results result price information details मौसम समाचार'.split(' ')
+  'new news weather forecast results result price information details mausam samachar'.split(' ')
 );
+
+const LIVE_INTENT_QUERY_RE =
+  /\b(?:202[5-9]|203\d|today|latest|current|currently|right now|tonight|this week|this month|this year|forecast|aqi|air quality|temperature|humidity|score|scorecard|match|winners?|slabs?|gdp|news|headlines|breaking)\b/i;
+const SOFTWARE_UPDATE_QUERY_RE =
+  /\b(?:android\s*\d+|ios\s*\d+|beta|rollout|changelog|release notes?|stable version|roadmap|update schedule)\b/i;
+const ROLE_LOOKUP_TERM_SET = new Set(['ceo', 'leader', 'leaders', 'leadership', 'president', 'minister', 'chairman', 'chairperson', 'director', 'governor', 'coach', 'founder']);
+const GLOSSARY_DEFINITION_RE =
+  /(?:^|\/)(?:terms|dictionary|definition|glossary|meaning)\/|\b(?:what\s+is\s+(?:a|an)\s+|definition(?:\s+of)?\b|chief\s+executive\s+officer\s*\(ceo\))/i;
+const DICTIONARY_OR_CHAT_HOSTS = new Set([
+  'chat.whatsapp.com',
+  'wa.me',
+  't.me',
+  'merriam-webster.com',
+  'www.merriam-webster.com',
+  'dictionary.com',
+  'www.dictionary.com',
+  'thesaurus.com',
+  'www.thesaurus.com',
+  'vocabulary.com',
+  'www.vocabulary.com',
+  'urbandictionary.com',
+  'www.urbandictionary.com',
+]);
+const STOCK_MEDIA_HOSTS = new Set([
+  'pixabay.com',
+  'www.pixabay.com',
+  'pexels.com',
+  'www.pexels.com',
+  'unsplash.com',
+  'www.unsplash.com',
+  'shutterstock.com',
+  'www.shutterstock.com',
+  'gettyimages.com',
+  'www.gettyimages.com',
+  'istockphoto.com',
+  'www.istockphoto.com',
+  'dreamstime.com',
+  'www.dreamstime.com',
+  'freepik.com',
+  'www.freepik.com',
+  '123rf.com',
+  'www.123rf.com',
+]);
+const SUBJECT_ALIAS_PAIRS: ReadonlyArray<[string, string[]]> = [
+  ['jwst', ['james', 'webb']],
+  ['rn', ['react', 'native']],
+  ['pm', ['prime', 'minister']],
+  ['rbi', ['reserve', 'bank']],
+  ['epfo', ['provident', 'fund']],
+  ['itr', ['income', 'tax']],
+  ['gdp', ['gross', 'domestic', 'product']],
+];
+
+export function isLowValueSearchHost(host: string, queryTerms: string[], siteDomain?: string): boolean {
+  if (siteDomain) return false;
+  const cleanHost = host.toLowerCase();
+  if (DICTIONARY_OR_CHAT_HOSTS.has(cleanHost)) {
+    const wantsDefinition = queryTerms.some(t => t === 'meaning' || t === 'definition' || t === 'define' || t === 'synonym');
+    if (!wantsDefinition) return true;
+  }
+  if (STOCK_MEDIA_HOSTS.has(cleanHost)) {
+    const wantsMedia = queryTerms.some(t => t === 'image' || t === 'images' || t === 'photo' || t === 'photos' || t === 'wallpaper' || t === 'clipart');
+    if (!wantsMedia) return true;
+  }
+  const wikiMatch = /^([a-z]{2,3})\.wikipedia\.org$/.exec(cleanHost);
+  if (wikiMatch && wikiMatch[1] !== 'en' && wikiMatch[1] !== 'simple') {
+    return true;
+  }
+  return false;
+}
+
+export function scoreDomainAndIntent(
+  url: string,
+  title: string,
+  query: string,
+  terms: string[],
+  siteDomain?: string
+): number {
+  if (siteDomain) return 0;
+  let host = '';
+  let path = '';
+  try {
+    const parsed = splitHttpsUrl(url);
+    host = parsed.host.toLowerCase();
+    path = parsed.suffix.split('?')[0].toLowerCase();
+  } catch {
+    return 0;
+  }
+  if (isLowValueSearchHost(host, terms, siteDomain)) return -20;
+
+  let adj = 0;
+  const isLive = LIVE_INTENT_QUERY_RE.test(query);
+  const isUpdateQuery = SOFTWARE_UPDATE_QUERY_RE.test(query);
+  const isRoleLookup = terms.some(t => ROLE_LOOKUP_TERM_SET.has(t));
+  const lowerTitle = title.toLowerCase();
+  const isWiki = host.endsWith('wikipedia.org') || host.endsWith('britannica.com');
+  const isEcommerce = /(?:^|\.)(?:amazon|flipkart|myntra)\./i.test(host);
+
+  if (isLive && isWiki) {
+    adj -= 8;
+  }
+  if (isRoleLookup && GLOSSARY_DEFINITION_RE.test(`${path} ${lowerTitle}`)) {
+    adj -= 10;
+  }
+  if (isEcommerce && !terms.some(t => t === 'buy' || t === 'price')) {
+    adj -= 6;
+  }
+  if (isUpdateQuery) {
+    if (/(?:\/phones\/|specifications|full-specs|price-in-india)/i.test(`${path} ${lowerTitle}`)) {
+      adj -= 6;
+    }
+    if (/\b(?:android\s*\d+|beta|rollout|update|changelog|release|notes|tracker)\b/i.test(`${path} ${lowerTitle}`)) {
+      adj += 5;
+    }
+  }
+  if (/(?:\.gov\.in|\.gov|\.edu|who\.int|imf\.org|worldbank\.org|reactnative\.dev|nodejs\.org|github\.com|apnews\.com|reuters\.com|bbc\.com|espncricinfo\.com|cricinfo\.com|weather\.com|accuweather\.com)$/i.test(host)) {
+    adj += 3.5;
+  }
+  return adj;
+}
 
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const TRACKING_PARAM_RE =
@@ -68,7 +188,7 @@ export function resetSearchEngineBreakers(): void {
 }
 
 export function areAllDiscoveryEnginesCoolingDown(now = Date.now()): boolean {
-  const engines: SearchEngineId[] = ['ddg_html', 'ddg_lite', 'bing', 'brave'];
+  const engines: SearchEngineId[] = ['ddg_html', 'ddg_lite', 'bing', 'brave', 'mojeek'];
   return engines.every(engine => isEngineCoolingDown(engine, now));
 }
 
@@ -81,6 +201,22 @@ function isEngineCoolingDown(engine: SearchEngineId, now = Date.now()): boolean 
 
 function tripEngineBreaker(engine: SearchEngineId, now = Date.now()): void {
   engineCooldownUntil.set(engine, now + ENGINE_COOLDOWN_MS);
+}
+
+const PRIVATE_IPV4_RE =
+  /^(?:0\.0\.0\.0|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$/;
+
+function isPrivateOrLocalHost(host: string): boolean {
+  if (
+    host === 'localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.internal') ||
+    host === '[::1]'
+  ) {
+    return true;
+  }
+  return PRIVATE_IPV4_RE.test(host);
 }
 
 export function splitHttpsUrl(value: string): { host: string; suffix: string } {
@@ -106,13 +242,21 @@ export function splitHttpsUrl(value: string): { host: string; suffix: string } {
     if (!ipv6 || (ipv6[2] && ipv6[2] !== '443')) {
       throw new Error('Only public HTTPS URLs are supported');
     }
-    return { host: ipv6[1].toLowerCase(), suffix };
+    const ipv6Host = ipv6[1].toLowerCase();
+    if (isPrivateOrLocalHost(ipv6Host)) {
+      throw new Error('Private destination blocked');
+    }
+    return { host: ipv6Host, suffix };
   }
   const parts = authority.split(':');
   if (parts.length > 2 || !parts[0] || (parts.length === 2 && parts[1] !== '443')) {
     throw new Error('Only public HTTPS URLs are supported');
   }
-  return { host: parts[0].toLowerCase(), suffix };
+  const host = parts[0].toLowerCase();
+  if (isPrivateOrLocalHost(host)) {
+    throw new Error('Private destination blocked');
+  }
+  return { host, suffix };
 }
 
 export function publicHttpsUrl(value: string): string {
@@ -229,8 +373,28 @@ export function matchingTerms(terms: string[], text: string): number {
   return terms.reduce((count, term) => count + Number(vocabulary.has(term)), 0);
 }
 
+function subjectMatchesWithAliases(subject: string[], vocabulary: Set<string>): boolean {
+  const matched = subject.reduce((count, term) => count + Number(vocabulary.has(term)), 0);
+  if (matched === subject.length) return true;
+  if (subject.length >= 3) {
+    const initialism = subject.map(tok => tok[0] ?? '').join('');
+    if (initialism.length >= 3 && vocabulary.has(initialism)) return true;
+    // Allow 1 missing descriptive/generic modifier when >=2 core subject words match (e.g. "James Webb" on "James Webb Space Telescope").
+    if (matched >= Math.max(2, subject.length - 1)) return true;
+  }
+  for (const [abbr, phraseTokens] of SUBJECT_ALIAS_PAIRS) {
+    const mentionsAbbr = subject.includes(abbr) && phraseTokens.every(tok => vocabulary.has(tok));
+    const mentionsPhrase = phraseTokens.every(tok => subject.includes(tok)) && vocabulary.has(abbr);
+    if (mentionsAbbr || mentionsPhrase) return true;
+  }
+  return false;
+}
+
 export function coversSubject(text: string, terms: string[], subject: string[]): boolean {
-  if (subject.length) return matchingTerms(subject, text) === subject.length;
+  if (subject.length) {
+    const vocabulary = new Set(words(text));
+    return subjectMatchesWithAliases(subject, vocabulary);
+  }
   const identifiers = terms.filter(term => !BROAD_TERMS.has(term));
   return !identifiers.length || matchingTerms(identifiers, text) > 0;
 }
@@ -301,7 +465,8 @@ export function rankAndDiversifyCandidates(
   maxCount: number,
   hostCap = 3,
   siteDomain?: string,
-  excludedUrls?: Set<string>
+  excludedUrls?: Set<string>,
+  queryText = ''
 ): SearchCandidate[] {
   const byUrl = new Map<
     string,
@@ -317,6 +482,7 @@ export function rankAndDiversifyCandidates(
     if (excludedUrls?.has(item.url)) continue;
     try {
       const { host, suffix } = splitHttpsUrl(item.url);
+      if (isLowValueSearchHost(host, terms, siteDomain)) continue;
       const path = suffix.split('?')[0];
       const label = `${item.title} ${host} ${path}`;
       const covers = coversSubject(label, terms, subject);
@@ -325,8 +491,8 @@ export function rankAndDiversifyCandidates(
         strictMatches.push({ item, bonus: 12 });
       } else if (matches >= 1) {
         relaxedMatches.push({ item, bonus: covers ? 6 : 2 });
-      } else if (!subject.length) {
-        tailOrganic.push({ item, bonus: 0 });
+      } else if (!subject.length || item.rank < 5) {
+        tailOrganic.push({ item, bonus: subject.length ? -2 : 0 });
       }
     } catch {
       // Ignore malformed candidate
@@ -340,6 +506,7 @@ export function rankAndDiversifyCandidates(
         ? [...strictMatches, ...relaxedMatches]
         : [...strictMatches, ...relaxedMatches, ...tailOrganic];
 
+  const intentQuery = queryText || terms.join(' ');
   for (const { item, bonus } of chosenRaw) {
     const { host, suffix } = splitHttpsUrl(item.url);
     const path = suffix.split('?')[0];
@@ -348,12 +515,14 @@ export function rankAndDiversifyCandidates(
     const titleMatches = matchingTerms(terms, item.title);
     const pathMatches = matchingTerms(terms, path);
     const rankBonus = Math.max(0, 1.5 - item.rank * 0.05);
+    const intentBoost = scoreDomainAndIntent(item.url, item.title, intentQuery, terms, siteDomain);
     const score =
       bonus +
       matches * 4 +
       titleMatches * 2 +
       pathMatches +
       rankBonus +
+      intentBoost +
       Number(path.length > 1) * 0.25;
 
     const existing = byUrl.get(item.url);
@@ -595,7 +764,7 @@ export async function discoverSearchLinks(params: {
     await runDiscoveryBatches(round1);
   }
 
-  let candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
+  let candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls, query);
 
   // Round 2: Real DDG POST pagination + Bing/Mojeek next pages when primary pages were multi-result.
   if (candidates.length < maxCandidates && Date.now() - startedAt < round2CutoffMs) {
@@ -620,11 +789,11 @@ export async function discoverSearchLinks(params: {
     }
     if (round2.length > 0) {
       await runDiscoveryBatches(round2);
-      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
+      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls, query);
     }
   }
 
-  // Round 3: DDG page 3 chaining + Brave Search fallback when < 40 candidates.
+  // Round 3: DDG page 3 chaining + Brave & Mojeek failover when < 40 candidates.
   if (candidates.length < 40 && Date.now() - startedAt < round3CutoffMs) {
     const round3: DiscoveryRequestItem[] = [];
     const formsForRound3 = ddgNextForms.splice(0, 2);
@@ -644,9 +813,12 @@ export async function discoverSearchLinks(params: {
         { id: 'd3-brave1', url: `https://search.brave.com/search?q=${encoded}&offset=1`, engine: 'brave' }
       );
     }
+    if (candidates.length < 40 && !isEngineCoolingDown('mojeek')) {
+      round3.push({ id: 'd3-mojeek0', url: `https://www.mojeek.com/search?q=${encoded}`, engine: 'mojeek' });
+    }
     if (round3.length > 0) {
       await runDiscoveryBatches(round3);
-      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
+      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls, query);
     }
   }
 
@@ -670,7 +842,7 @@ export async function discoverSearchLinks(params: {
         if (extracted.length) {
           sawOrganicLinks = true;
           rawCollected.push(...extracted);
-          candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls);
+          candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls, query);
           if (candidates.length > 0) break;
         }
       } catch (err) {

@@ -1,5 +1,5 @@
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
-import { chunkText, lexicalRetriever } from '../../rag/retrieval';
+import { chunkText, lexicalRetriever, mergeEvidenceChunks } from '../../rag/retrieval';
 import { utf8Length } from '../../agentCore/registry';
 import { mergeVisitingSite, subscribeWebProgress } from '../../agentCore/webProgressBus';
 import type { AgentPlugin, EvidenceSource, JsonValue, ToolContext, ToolResult, VisitingSiteInfo } from '../../agentCore/types';
@@ -207,11 +207,32 @@ async function fetchWaveBatch(
   });
 }
 
+function clipEvidenceAtBoundary(text: string, budget: number): string {
+  if (text.length <= budget) return text.trim();
+  const floor = Math.max(1, Math.floor(budget * 0.6));
+  const slice = text.slice(0, budget);
+  const paraIdx = slice.lastIndexOf('\n\n');
+  if (paraIdx >= floor) return slice.slice(0, paraIdx).trimEnd();
+  const lineIdx = slice.lastIndexOf('\n');
+  if (lineIdx >= floor) return slice.slice(0, lineIdx).trimEnd();
+  const wsIdx = slice.search(/\s\S*$/);
+  if (wsIdx >= floor) return slice.slice(0, wsIdx).trimEnd();
+  return slice.trimEnd();
+}
+
 function buildPageEvidence(page: ScrapedWebPage, question: string, budget: number, subject: string[] = []): string {
   const body = page.text.trim();
   if (!body) return '';
-  if (!question.trim() || /^(?:summari[sz]e|summary|overview|सारांश|संक्षेप)$/iu.test(question.trim())) {
-    return body.length <= budget ? body : body.slice(0, budget).trimEnd();
+  const chunkLimit = Math.min(1200, Math.max(400, Math.floor(budget * 0.35)));
+  const isOverview = !question.trim() || /^(?:summari[sz]e|summary|overview|सारांश|संक्षेप)$/iu.test(question.trim());
+  if (isOverview) {
+    if (body.length <= budget) return body;
+    const overviewChunks = chunkText(body, chunkLimit, { overlapChars: 0, preserveHeaders: true });
+    if (!overviewChunks.length) return clipEvidenceAtBoundary(body, budget);
+    const step = Math.max(1, Math.ceil(overviewChunks.length / 6));
+    const sampled = overviewChunks.filter((_, idx) => idx === 0 || idx % step === 0).slice(0, 6);
+    const merged = mergeEvidenceChunks(sampled);
+    return clipEvidenceAtBoundary(merged, budget);
   }
   const terms = topicTerms(question);
   if (!terms.length) return '';
@@ -219,7 +240,10 @@ function buildPageEvidence(page: ScrapedWebPage, question: string, budget: numbe
   if (!coversSubject(fullContext, terms, subject) || matchingTerms(terms, fullContext) === 0) return '';
   if (body.length <= budget) return body;
 
-  const chunks = chunkText(body, Math.min(1200, Math.max(400, Math.floor(budget * 0.35))));
+  const chunks = chunkText(body, chunkLimit, {
+    overlapChars: Math.min(160, Math.floor(chunkLimit * 0.2)),
+    preserveHeaders: true,
+  });
   if (!chunks.length) return '';
   const ranked = lexicalRetriever.retrieve(terms.join(' '), chunks, Math.min(12, chunks.length));
   const minMatches = Math.min(terms.length, Math.max(2, Math.ceil(terms.length / 2)));
@@ -259,12 +283,8 @@ function buildPageEvidence(page: ScrapedWebPage, question: string, budget: numbe
   }
   for (let i = 0; i < chunks.length; i += 1) tryAddIndex(i);
 
-  return chunks
-    .filter(chunk => picked.has(chunk.index))
-    .map(chunk => chunk.text)
-    .join('\n\n')
-    .slice(0, budget)
-    .trim();
+  const selectedChunks = chunks.filter(chunk => picked.has(chunk.index));
+  return clipEvidenceAtBoundary(mergeEvidenceChunks(selectedChunks), budget);
 }
 
 async function readPage(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult> {
@@ -836,6 +856,7 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     const fused = fuseCrossSiteEvidence(pooledPages, fusionTerms, subject, evidenceCharBudget, {
       requestId: context.requestId,
       maxSources: 25,
+      query: suppliedQuery,
     });
 
     if (!fused.pages.length) {

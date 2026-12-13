@@ -1,10 +1,11 @@
-import { mergeUniqueSources } from '../agentCore/sourceFooter';
+import { extractSourceHost, mergeUniqueSources } from '../agentCore/sourceFooter';
 import type { EvidenceSource, ToolResult } from '../agentCore/types';
 import { publicHttpsUrl } from '../plugins/web';
 import {
   areAllDiscoveryEnginesCoolingDown,
   BROAD_TERMS,
   QUERY_FILLER,
+  topicTerms,
   words,
 } from '../plugins/web/searchDiscovery';
 import {
@@ -36,6 +37,7 @@ export interface RouteDecision {
   subject: string;
   url: string;
   relatedQueries?: string[];
+  resolvedQuestion?: string;
   clarifyPrompt?: string;
   stage: 'stage0' | 'stage1_llm' | 'stage1_fallback';
 }
@@ -54,13 +56,464 @@ export interface RouteInput {
 
 const URL_RE = /https:\/\/[^\s<>"')\]}]+/i;
 const GREETING_RE =
-  /^(?:hi|hello|hey|yo|sup|good morning|good afternoon|good evening|thanks|thank you|thx|ty|ok|okay|cool|great|nice|bye|goodbye|namaste|नमस्ते|धन्यवाद)(?:\s+(?:there|bro|bot|ai|assistant|sir|friend|ji))?$/iu;
+  /^(?:hi|hello|hey|yo|sup|good morning|good afternoon|good evening|thanks|thank you|thx|ty|ok|okay|okay cool|cool|great|nice|bye|goodbye|namaste|नमस्ते|धन्यवाद)(?:\s+(?:there|bro|bot|ai|assistant|sir|friend|ji))?$/iu;
 const RECALL_MARKER_RE = /\b(?:saved|offline|bookmark(?:ed)?|my sources|saved pages?)\b/i;
 const LIVE_FACT_MARKER_RE =
-  /\b(?:202[5-9]|203\d|today|latest|current|currently|recent|yesterday|this week|this month|this year|weather|forecast|temperature|news|headlines|price|stock|score|match|winner|president|prime minister|ceo|version|release date|when did|who is|what happened)\b|आज|ताजा|मौसम|समाचार|कीमत|कौन है/iu;
+  /\b(?:202[5-9]|203\d|today|tomorrow|latest|newest version|current|currently|recent|recently|yesterday|this week|this month|this year|weather|rain alert|rainfall|humidity|cyclone watch|flood level|snowfall|forecast|temperature|aqi|air quality|news|headlines|price|cost per kwh|rate|stock|nifty|sensex|bitcoin|ethereum|solana|stock price|market cap|score|scorecard|match|last match|last event|who won|winner|winners|champion|standings|rankings?|president|prime minister|chief justice|governor|pm|ceo|version|release date|changelog|beta|rollout|next season|tax slabs?|slabs?|gdp|repo rate|inflation|cpi|visa|subsidy|toll|fare|metro|ticket|tatkal|fastag|nhai|npci|upi|yatra|start date|updated penalty|specs|specifications|battery life|camera|charging|charge from|oscar|oscars|grammy|emmy|bafta|box office|clinical trial|phase 3|nobel|solar eclipse|launch window|reach orbit|take effect|when did|who is|what happened)\b|\b(?:who|what|which|where|is|are|does|do|did|how|can|leads?)\b.*\bnow\b|\b(?:launch(?:ed)?|released?|open|effective|approved)\b.*\byet\b|\bright now\b|\b(?:usd|eur|gbp|jpy|inr|cad|aud)\s+(?:to|in)\s+(?:usd|eur|gbp|jpy|inr|cad|aud)\b|\b(?:rtx\s*\d{4}|pixel\s*\d+|iphone\s*\d+|galaxy\s*s\d+|android\s*\d+|ios\s*\d+)\b|आज|ताजा|नवीनतम|वर्तमान|मौसम|समाचार|कीमत|भाव|दर|अपडेट|रैंकिंग|चेतावनी|फीस|बर्फबारी|किराया|किस्त|खोज|नियम|वर्जन|अंतिम तिथि|कौन हैं?|(?:^|\s)कब(?=\s|$)|\b(?:aaj|mausam|taaza|taja|bharat|sona|chandi|kiraya|bhav|vartaman|pradhanmantri|rupaya)\b/iu;
+
+const NOISY_QUERY_REPLACEMENTS: Record<string, string> = {
+  wheather: 'weather',
+  wether: 'weather',
+  weathr: 'weather',
+  tdy: 'today',
+  tday: 'today',
+  curnt: 'current',
+  crnt: 'current',
+  vartaman: 'current',
+  hu: 'who',
+  wht: 'what',
+  whn: 'when',
+  bharat: 'India',
+  pradhanmantri: 'prime minister',
+  nfty: 'nifty',
+  sensx: 'sensex',
+  forcast: 'forecast',
+  stok: 'stock',
+  prc: 'price',
+  tatkl: 'tatkal',
+  fastg: 'fastag',
+  evnt: 'event',
+  alrt: 'alert',
+  vacine: 'vaccine',
+  dengi: 'dengue',
+  btcoin: 'bitcoin',
+  prce: 'price',
+  pric: 'price',
+  rte: 'rate',
+  ltest: 'latest',
+  vrsion: 'version',
+  versn: 'version',
+  relase: 'release',
+  relesing: 'release',
+  relese: 'release',
+  exchnge: 'exchange',
+  rite: 'right',
+  nw: 'now',
+  scor: 'score',
+  crickt: 'cricket',
+  cmpare: 'compare',
+  tikcet: 'ticket',
+  tickt: 'ticket',
+  rls: 'release',
+  dte: 'date',
+  chck: 'check',
+  chk: 'check',
+  cn: 'can',
+  u: 'you',
+  tel: 'tell',
+  aaj: 'today',
+  abhi: 'now',
+  taaza: 'latest',
+  taja: 'latest',
+  mausam: 'weather',
+  barish: 'rain',
+  sona: 'gold',
+  chandi: 'silver',
+  kiraya: 'fare',
+  agla: 'next',
+  nayi: 'new',
+  naya: 'new',
+  kaun: 'who',
+  kab: 'when',
+  kitna: 'how much',
+  kitne: 'how much',
+  kaisa: 'how',
+  bhav: 'price',
+  rupaya: 'INR rupee',
+  sarkar: 'government',
+  mein: 'in',
+  plz: 'please',
+  pls: 'please',
+  aayega: 'release date',
+  hoga: '',
+  hai: '',
+  hain: '',
+  kya: '',
+  ka: '',
+  ki: '',
+  ke: '',
+  aur: '',
+  par: 'on',
+  batao: '',
+  bataiye: '',
+};
+
+const AMBIGUOUS_BARE_LOOKUP_RE =
+  /^(?:weather|temp|temperature|aqi|price|rate|share price|score|news|schedule|ranking|status|result|results|release date|latest update|opening time|closing time|current temperature)\??$/i;
+const AMBIGUOUS_UNDERSPECIFIED_RE =
+  /^(?:who won|did they win|when does it start|did it rain(?: yesterday)?|is it open today|how much is the ticket|what is the rate today|what are the tax rules|is the train on time|who is the ceo|which version is latest|is visa required|how fast does it charge|what is the battery life|compare both of them|what happened there|check the status|find that update|any new results|tell me the flight status|when is the holiday|what is the closing time)\??$/i;
+const CODE_MATH_CREATIVE_RE =
+  /^\s*(?:write\s+(?:a|an)\s+(?:c\+\+|cpp|python|java|rust|typescript|javascript|bash|sql|regex|polite|short|haiku|poem|motivational|clean\s+json)|implement\b|solve\b|calculate\b|compute\b|convert\b|proofread\b|translate\b|differentiate\b|explain\s+(?:the\s+time\s+complexity|difference\s+between|what\s+a|how\s+https|how\s+a|big-o|stack\s+vs|rest\s+vs|cap\s+theorem|acid|polymorphism|dependency|recursion|tail\s+call|virtual\s+dom|photosynthesis)|fix\s+the\s+bug|draft\s+\d+)/i;
+const STRICT_NON_LIVE_TASK_RE =
+  /^\s*(?:translate\b.+\binto\b|proofread\b|fix\s+the\s+bug\b|write\s+(?:a|an)\s+(?:c\+\+|cpp|python|java|rust|typescript|javascript|bash|sql|regex|haiku|poem|polite|motivational|clean\s+json)\b|solve\s+the\s+quadratic\b|implement\b)/i;
+const SUFFICIENCY_META_TERMS = new Set([
+  'report',
+  'reports',
+  'announcement',
+  'announcements',
+  'update',
+  'updates',
+  'detail',
+  'details',
+  'overview',
+  'guide',
+  'summary',
+  'status',
+  'comparison',
+]);
+
+function normalizeNoisyQueryForSearch(text: string): string {
+  const replaced = text
+    .trim()
+    .replace(/\b[a-z]+\b/gi, tok => {
+      const mapped = NOISY_QUERY_REPLACEMENTS[tok.toLowerCase()];
+      return mapped !== undefined ? mapped : tok;
+    })
+    .replace(/\bplease\s+tell$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return replaced || text.trim();
+}
+
+function resolveClarifyPromptForBareQuery(query: string): string {
+  const lower = query.toLowerCase();
+  if (/weather|temp|aqi|rain/.test(lower)) {
+    return 'Which city or location would you like the weather or AQI for?';
+  }
+  if (/price|rate|ticket|charge|tax|share/.test(lower)) {
+    return 'Which specific item, service, or region do you want pricing or rules for?';
+  }
+  if (/won|score|ranking|match/.test(lower)) {
+    return 'Which sport, team, tournament, or match are you asking about?';
+  }
+  return 'Could you specify the city, product, person, or event you want checked?';
+}
+
+function isCodeMathOrCreativeQuery(query: string): boolean {
+  if (STRICT_NON_LIVE_TASK_RE.test(query)) return true;
+  return CODE_MATH_CREATIVE_RE.test(query) && !/\b(?:today|latest|current|202[5-9]|price|rate|aqi|weather|score|winners?)\b/i.test(query);
+}
+
+/**
+ * Extracts separate search subjects for "A vs B" comparisons so discovery fetches both sides.
+ */
+export function extractComparisonPair(
+  query: string
+): { left: string; right: string; facet: string } | null {
+  const match = query
+    .replace(/^\s*compare\s+(?:exact\s+)?/i, '')
+    .trim()
+    .match(/^(.{2,60}?)\s+(?:vs\.?|versus)\s+(.{2,70})$/i);
+  if (!match) return null;
+  let left = match[1].trim();
+  let rightRaw = match[2].trim();
+  let prefixAspect = '';
+
+  const forSplit = left.match(/^(.+?)\s+(?:for|of|between)\s+(.+)$/i);
+  if (forSplit && forSplit[2].trim().length >= 3) {
+    prefixAspect = forSplit[1].trim();
+    left = forSplit[2].trim();
+  }
+
+  const facetMatch = rightRaw.match(
+    /^(.+?)\s+(battery(?:\s+life)?(?:\s+and\s+cameras?)?|cameras?|specs?|specifications?|benchmarks?|pricing|price|range|charging|dates?|comparison|display|speed.*)$/i
+  );
+  let right = rightRaw;
+  let suffixAspect = '';
+  if (facetMatch && facetMatch[1].trim().length >= 3) {
+    right = facetMatch[1].trim();
+    suffixAspect = facetMatch[2].trim();
+  }
+  const facet = [prefixAspect, suffixAspect].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  if (left.length < 2 || right.length < 2) return null;
+  return { left, right, facet };
+}
+
+function isComparisonOrMultipartQuestion(query: string): boolean {
+  if (extractComparisonPair(query)) return true;
+  if (/\b(?:vs\.?|versus|compare|comparison|difference between|reconcile)\b/i.test(query)) return true;
+  return (query.match(/\?/g)?.length ?? 0) >= 2;
+}
+
+const FOLLOWUP_BOILERPLATE_TERMS = new Set([
+  'recent',
+  'latest',
+  'today',
+  'tell',
+  'about',
+  'describe',
+  'explain',
+  'compare',
+  'mention',
+  'summarize',
+  'know',
+  'more',
+  'please',
+  'clarify',
+  'information',
+  'since',
+  'access',
+  'publicly',
+  'available',
+  'knowledge',
+  'announcement',
+  'announcements',
+  'source',
+  'sources',
+  'based',
+  'refers',
+  'generally',
+  'typically',
+  'offers',
+  'focuses',
+  'features',
+  'popular',
+  'famous',
+  'known',
+  'located',
+  'assistant',
+  'research',
+  'deployment',
+  'organization',
+  'company',
+  'entity',
+  'specify',
+  'cannot',
+]);
+
+const NON_ENTITY_CAPITALIZED = new Set([
+  'Tell',
+  'What',
+  'Who',
+  'When',
+  'Where',
+  'Which',
+  'Why',
+  'How',
+  'Does',
+  'Do',
+  'Did',
+  'Is',
+  'Are',
+  'Can',
+  'Could',
+  'Compare',
+  'Explain',
+  'Describe',
+  'Mention',
+  'Summarize',
+  'List',
+  'Plan',
+  'Yes',
+  'No',
+  'The',
+  'This',
+  'That',
+  'First',
+  'Second',
+  'Since',
+  'As',
+  'However',
+  'Generally',
+  'For',
+  'In',
+  'On',
+]);
+
+const PRONOUN_OR_REF_RE =
+  /\b(?:it|its|they|them|their|that|there|this|these|those|he|she|him|his|her|former|latter|second\s+one|first\s+one)\b/i;
+const COUNTER_QUESTION_PREFIX_RE =
+  /^(?:(?:what|how)\s+about|what\s+of|instead(?:\s+(?:check|compare|use))?|what\s+changed|and(?:\s+(?:what|how|when|where|who|which|in|for))?)\b/i;
+const COUNTER_FACET_ONLY_RE =
+  /^(?:weather|aqi|air\s+quality|temp|temperature|rain|battery(?:\s+life)?|camera|cameras|charging|specs|specifications|price|cost|cost\s+in\s+india|price\s+in\s+india|share\s+price|ceo|leader|leadership|revenue|profit|release\s+date|changelog|breaking\s+changes|tomorrow|today|next\s+week|this\s+year|202\d|in\s+india|why|when|how\s+much)\??$/i;
+
+function extractNamedEntitiesFromText(text: string): string[] {
+  const cleaned = text.replace(/[?!.,;:()[\]{}"']/g, ' ');
+  const matches =
+    cleaned.match(
+      /\b[A-Z0-9][A-Za-z0-9.+-]*(?:\s+(?:(?:of|and|for|the|Part|AI|Pro|Max|Ultra|Ti|XL|Prime|Series)\s+)?[A-Z0-9][A-Za-z0-9.+-]*){0,3}\b/g
+    ) ?? [];
+  const results: string[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of matches) {
+    const tokens = raw.trim().split(/\s+/);
+    while (tokens.length > 0 && NON_ENTITY_CAPITALIZED.has(tokens[0])) {
+      tokens.shift();
+    }
+    const candidate = tokens.join(' ').trim();
+    if (!candidate || candidate.length < 2) continue;
+    if (/^\d+$/.test(candidate)) continue;
+    const lowerToks = words(candidate);
+    if (!lowerToks.length || lowerToks.every(t => FOLLOWUP_BOILERPLATE_TERMS.has(t) || QUERY_FILLER.has(t))) {
+      continue;
+    }
+    const key = candidate.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push(candidate);
+    }
+  }
+  return results;
+}
+
+function extractHistoryAnchorContext(
+  messages: ChatMessage[],
+  currentQuery: string
+): { entity: string; priorTopic: string } {
+  const recentWindow = messages.filter(m => m?.text?.trim()).slice(-6);
+  if (!recentWindow.length) return { entity: '', priorTopic: '' };
+
+  const ordinalSecond = /\b(?:second|2nd|latter)\b/i.test(currentQuery);
+  const ordinalFirst = /\b(?:first|1st|former)\b/i.test(currentQuery);
+  let entity = '';
+
+  const prioritizeRoleOrder = [
+    ...recentWindow.filter(m => m.role === 'user').reverse(),
+    ...recentWindow.filter(m => m.role === 'assistant').reverse(),
+  ];
+
+  for (const msg of prioritizeRoleOrder) {
+    const named = extractNamedEntitiesFromText(msg.text);
+    if (named.length >= 2 && (ordinalSecond || ordinalFirst)) {
+      entity = ordinalSecond ? named[1] : named[0];
+      break;
+    }
+    if (named.length > 0) {
+      entity = named[0];
+      break;
+    }
+  }
+
+  if (!entity) {
+    for (let i = recentWindow.length - 1; i >= 0; i -= 1) {
+      const candidateTerms = topicTerms(recentWindow[i].text).filter(
+        tok => tok.length >= 3 && !BROAD_TERMS.has(tok) && !FOLLOWUP_BOILERPLATE_TERMS.has(tok)
+      );
+      if (candidateTerms.length > 0) {
+        entity = candidateTerms.slice(0, 3).join(' ');
+        break;
+      }
+    }
+  }
+
+  let priorTopic = '';
+  const entityWordSet = new Set(words(entity));
+  const lastUser = [...recentWindow].reverse().find(m => m.role === 'user');
+  if (lastUser?.text) {
+    const topicToks = words(normalizeNoisyQueryForSearch(lastUser.text)).filter(
+      tok =>
+        tok.length >= 2 &&
+        !QUERY_FILLER.has(tok) &&
+        !FOLLOWUP_BOILERPLATE_TERMS.has(tok) &&
+        !entityWordSet.has(tok)
+    );
+    priorTopic = topicToks.slice(0, 3).join(' ');
+  }
+
+  return { entity: sanitizeSearchSubject(entity) || entity, priorTopic };
+}
+
+function refineSearchPhrase(query: string): string {
+  let out = normalizeNoisyQueryForSearch(query);
+  if (!/\bceo\b/i.test(out)) {
+    out = out.replace(/\b(?:who\s+)?leads?\b/gi, 'current CEO leadership');
+  }
+  out = out
+    .replace(/\breplacing\s+(?:him|her|them)\b/gi, 'new current CEO successor')
+    .replace(/\btake office\b/gi, 'assumed office term start date')
+    .replace(/\bhow fast can (.+?) charge from 0 to 100\b/gi, '$1 charging speed 0 to 100 test')
+    .replace(/\b(?:does|how much does)\s+(.+?)\s+cost\s+in\s+([a-z]+)\b/gi, '$1 price in $2')
+    .replace(/\binflation print\b/gi, 'CPI inflation rate')
+    .replace(/\bbreaking changes\b/gi, 'release notes breaking changes');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function hasResolvedEntityOverlap(text: string, entity: string): boolean {
+  const entityToks = words(entity).filter(t => t.length >= 2 && !QUERY_FILLER.has(t));
+  if (!entityToks.length) return true;
+  const textToks = new Set(words(text));
+  return entityToks.some(t => textToks.has(t));
+}
+
+function isEllipticalOrCounterQuestion(query: string, messages: ChatMessage[]): boolean {
+  if (!messages.some(m => m?.text?.trim())) return false;
+  const clean = normalizeNoisyQueryForSearch(query);
+  if (PRONOUN_OR_REF_RE.test(clean)) return true;
+  if (COUNTER_QUESTION_PREFIX_RE.test(clean) || COUNTER_FACET_ONLY_RE.test(clean)) return true;
+  const toks = words(clean);
+  return clean.includes('?') && toks.length > 0 && toks.length <= 7 && extractNamedEntitiesFromText(clean).length === 0;
+}
+
+function resolveFollowupContext(
+  query: string,
+  messages: ChatMessage[]
+): { resolvedQuestion: string; searchKeywords: string; anchorEntity: string } {
+  const clean = normalizeNoisyQueryForSearch(query);
+  const refined = refineSearchPhrase(clean);
+  if (!messages.length) {
+    return {
+      resolvedQuestion: clean,
+      searchKeywords: sanitizeSearchQuery(refined, clean),
+      anchorEntity: '',
+    };
+  }
+
+  const { entity, priorTopic } = extractHistoryAnchorContext(messages, clean);
+  if (!entity) {
+    return {
+      resolvedQuestion: clean,
+      searchKeywords: sanitizeSearchQuery(refined, clean),
+      anchorEntity: '',
+    };
+  }
+
+  let resolvedQuestion = clean;
+  let searchDraft = refined;
+  let resolvedEntity = entity;
+
+  if (PRONOUN_OR_REF_RE.test(clean)) {
+    const nounRefRe =
+      /\b(?:that|this)\s+(?:tax\s+)?(?:scheme|bridge|airport|train|league|spacecraft|event|law|rule|regime|series|country|city|team|drug|browser|company|model)\b|\b(?:the\s+)?(?:first|1st|second|2nd)\s+one\b|\b(?:it|its|they|them|their|that|there|this|these|those|he|she|him|his|her|former|latter)\b/gi;
+    resolvedQuestion = clean.replace(nounRefRe, entity).replace(/\s+/g, ' ').trim();
+    searchDraft = refineSearchPhrase(resolvedQuestion);
+  } else if (COUNTER_QUESTION_PREFIX_RE.test(clean) || COUNTER_FACET_ONLY_RE.test(clean)) {
+    const tail = clean.replace(COUNTER_QUESTION_PREFIX_RE, '').replace(/^\s*(?:is|are|does|did)\s+/i, '').trim();
+    const tailClean = tail.replace(/[?!.,]+$/, '').trim();
+    const tailEntities = extractNamedEntitiesFromText(tailClean);
+    if (!tailClean || COUNTER_FACET_ONLY_RE.test(tailClean) || tailEntities.length === 0) {
+      resolvedQuestion = `${entity} ${tail || clean}`.replace(/\s+/g, ' ').trim();
+      searchDraft = refineSearchPhrase(resolvedQuestion);
+    } else if (priorTopic) {
+      const replacementEntity = tailEntities[0] || tailClean;
+      resolvedEntity = replacementEntity;
+      resolvedQuestion = `${replacementEntity} ${priorTopic}`.replace(/\s+/g, ' ').trim();
+      searchDraft = refineSearchPhrase(resolvedQuestion);
+    }
+  } else if (isEllipticalOrCounterQuestion(clean, messages) && !hasResolvedEntityOverlap(clean, entity)) {
+    resolvedQuestion = `${entity} ${clean}`.replace(/\s+/g, ' ').trim();
+    searchDraft = `${entity} ${refined}`.replace(/\s+/g, ' ').trim();
+  }
+
+  return {
+    resolvedQuestion,
+    searchKeywords: sanitizeSearchQuery(searchDraft, `${resolvedEntity} ${clean}`),
+    anchorEntity: resolvedEntity,
+  };
+}
 
 export function needsLiveWebSearch(query: string): boolean {
-  return LIVE_FACT_MARKER_RE.test(query.trim());
+  return LIVE_FACT_MARKER_RE.test(normalizeNoisyQueryForSearch(query));
 }
 
 const LEADING_FILLER_RE =
@@ -83,7 +536,7 @@ export function sanitizeSearchQuery(rawQuery: string, fallbackQuery = ''): strin
       value = value.replace(siteMatch[0], ' ').replace(/\s+/g, ' ').trim();
     }
 
-    value = value.replace(/[?!.,;:।]+$/g, '').trim();
+    value = normalizeNoisyQueryForSearch(value.replace(/[?!.,;:।]+$/g, '').trim());
     let stripped = value;
     for (let i = 0; i < 6; i += 1) {
       const next = stripped.replace(LEADING_FILLER_RE, '').trim();
@@ -104,6 +557,20 @@ export function sanitizeSearchQuery(rawQuery: string, fallbackQuery = ''): strin
   const primary = cleanText(rawQuery);
   if (primary) return primary;
   return fallbackQuery ? cleanText(fallbackQuery) : '';
+}
+
+const GENERIC_SUBJECT_FACET_SET = new Set([
+  'ceo', 'leader', 'leaders', 'leadership', 'executive', 'president', 'governor', 'director',
+  'battery', 'camera', 'cameras', 'charging', 'specs', 'specifications', 'speed', 'performance',
+  'temperature', 'temp', 'aqi', 'humidity', 'rain', 'weather', 'forecast',
+  'revenue', 'profit', 'mcap', 'capitalization', 'inflation', 'cpi', 'gdp', 'repo', 'rate',
+  'price', 'share', 'cost', 'fare', 'toll', 'fee', 'slabs', 'deductions', 'rules',
+  'version', 'changelog', 'release', 'date', 'dates', 'update', 'updates', 'notes', 'schedule',
+]);
+
+function isGenericFacetOnlySubject(subject: string): boolean {
+  const toks = words(subject).filter(t => !QUERY_FILLER.has(t));
+  return !toks.length || toks.every(t => BROAD_TERMS.has(t) || GENERIC_SUBJECT_FACET_SET.has(t));
 }
 
 export function sanitizeSearchSubject(rawSubject: string): string {
@@ -164,10 +631,21 @@ export function tryFastRoute(input: RouteInput): RouteDecision | null {
   if (wordCount > 0 && wordCount <= 3 && !query.includes('?') && GREETING_RE.test(normalized)) {
     return { route: 'direct', query, subject: '', url: '', stage: 'stage0' };
   }
+  const hasPriorHistory = input.messages.some(m => m?.text?.trim());
+  if (!hasPriorHistory && (AMBIGUOUS_BARE_LOOKUP_RE.test(normalized) || AMBIGUOUS_UNDERSPECIFIED_RE.test(normalized))) {
+    return {
+      route: 'clarify',
+      query,
+      subject: '',
+      url: '',
+      clarifyPrompt: resolveClarifyPromptForBareQuery(query),
+      stage: 'stage0',
+    };
+  }
   return null;
 }
 
-export function lexicalRouteFallback(query: string): RouteDecision {
+export function lexicalRouteFallback(query: string, messages: ChatMessage[] = []): RouteDecision {
   const trimmed = query.trim();
   const url = extractHttpsUrl(trimmed);
   if (url) {
@@ -176,14 +654,25 @@ export function lexicalRouteFallback(query: string): RouteDecision {
   if (RECALL_MARKER_RE.test(trimmed)) {
     return { route: 'recall', query: trimmed, subject: '', url: '', stage: 'stage1_fallback' };
   }
-  if (LIVE_FACT_MARKER_RE.test(trimmed)) {
-    return {
-      route: 'search',
-      query: sanitizeSearchQuery(trimmed, trimmed),
-      subject: '',
-      url: '',
-      stage: 'stage1_fallback',
-    };
+  const normalized = normalizeNoisyQueryForSearch(trimmed);
+  if (
+    !isCodeMathOrCreativeQuery(trimmed) &&
+    (LIVE_FACT_MARKER_RE.test(normalized) || isEllipticalOrCounterQuestion(trimmed, messages))
+  ) {
+    const ctx = resolveFollowupContext(trimmed, messages);
+    const subject = sanitizeSearchSubject(ctx.anchorEntity);
+    return finalizeSearchDecision(
+      {
+        route: 'search',
+        query: ctx.searchKeywords,
+        subject,
+        url: '',
+        ...(ctx.resolvedQuestion !== trimmed ? { resolvedQuestion: ctx.resolvedQuestion } : {}),
+        stage: 'stage1_fallback',
+      },
+      trimmed,
+      messages
+    );
   }
   return { route: 'direct', query: trimmed, subject: '', url: '', stage: 'stage1_fallback' };
 }
@@ -296,6 +785,73 @@ export function parseRouterJsonResponse(
   }
 }
 
+function finalizeSearchDecision(
+  decision: RouteDecision,
+  originalQuery: string,
+  messages: ChatMessage[],
+  timestamp?: string
+): RouteDecision {
+  const normalizedOriginal = normalizeNoisyQueryForSearch(originalQuery);
+  const ctx = resolveFollowupContext(originalQuery, messages);
+  let query = sanitizeSearchQuery(refineSearchPhrase(decision.query || ctx.searchKeywords), ctx.searchKeywords);
+  let subject = sanitizeSearchSubject(decision.subject || '');
+  if (isGenericFacetOnlySubject(subject)) {
+    subject = '';
+  }
+
+  if (messages.length > 0 && PRONOUN_OR_REF_RE.test(query)) {
+    query = resolveFollowupContext(query, messages).searchKeywords || ctx.searchKeywords;
+  }
+  if (messages.length > 0 && isEllipticalOrCounterQuestion(originalQuery, messages)) {
+    const targetEntity = subject || ctx.anchorEntity;
+    if (targetEntity && !hasResolvedEntityOverlap(query, targetEntity)) {
+      query = sanitizeSearchQuery(`${targetEntity} ${query}`, ctx.searchKeywords);
+    }
+    if (!subject && targetEntity) {
+      subject = sanitizeSearchSubject(targetEntity) || targetEntity;
+    }
+  }
+  if (!subject && ctx.anchorEntity && hasResolvedEntityOverlap(query, ctx.anchorEntity)) {
+    subject = sanitizeSearchSubject(ctx.anchorEntity);
+  }
+
+  let relatedQueries = [...(decision.relatedQueries ?? [])];
+  const pair = extractComparisonPair(normalizedOriginal);
+  if (pair) {
+    const pairQueries = [
+      `${pair.left}${pair.facet ? ` ${pair.facet}` : ''}`.trim(),
+      `${pair.right}${pair.facet ? ` ${pair.facet}` : ''}`.trim(),
+    ];
+    relatedQueries = [...pairQueries, ...relatedQueries];
+    subject = '';
+  }
+
+  const filled = fillRelatedQueriesToCount(
+    [query, ...relatedQueries],
+    query,
+    subject || undefined,
+    5,
+    timestamp
+  )
+    .slice(1, 5)
+    .filter(item => item.toLowerCase() !== query.toLowerCase());
+
+  const resolvedQuestion =
+    ctx.resolvedQuestion && ctx.resolvedQuestion.toLowerCase() !== originalQuery.trim().toLowerCase()
+      ? ctx.resolvedQuestion
+      : decision.resolvedQuestion;
+
+  return {
+    ...decision,
+    route: 'search',
+    query,
+    subject,
+    url: '',
+    ...(filled.length ? { relatedQueries: filled } : {}),
+    ...(resolvedQuestion ? { resolvedQuestion } : {}),
+  };
+}
+
 export async function routeWithSameLLM(input: RouteInput): Promise<RouteDecision> {
   if (input.signal?.aborted) {
     throw new Error('Request cancelled');
@@ -317,33 +873,109 @@ export async function routeWithSameLLM(input: RouteInput): Promise<RouteDecision
     if (input.signal?.aborted || /cancel/i.test(msg)) {
       throw err;
     }
-    return lexicalRouteFallback(input.query);
+    return lexicalRouteFallback(input.query, input.messages);
   }
 
   if (input.signal?.aborted) {
     throw new Error('Request cancelled');
   }
-  return parseRouterJsonResponse(raw, input.query) ?? lexicalRouteFallback(input.query);
+  const decision = parseRouterJsonResponse(raw, input.query) ?? lexicalRouteFallback(input.query, input.messages);
+  const normalizedQuery = normalizeNoisyQueryForSearch(input.query);
+  if (
+    decision.route === 'direct' &&
+    !isCodeMathOrCreativeQuery(input.query) &&
+    (LIVE_FACT_MARKER_RE.test(normalizedQuery) || isEllipticalOrCounterQuestion(input.query, input.messages))
+  ) {
+    const ctx = resolveFollowupContext(input.query, input.messages);
+    return finalizeSearchDecision(
+      {
+        route: 'search',
+        query: ctx.searchKeywords,
+        subject: sanitizeSearchSubject(ctx.anchorEntity),
+        url: '',
+        ...(ctx.resolvedQuestion !== input.query.trim() ? { resolvedQuestion: ctx.resolvedQuestion } : {}),
+        stage: 'stage1_fallback',
+      },
+      input.query,
+      input.messages,
+      input.timestamp
+    );
+  }
+  if (decision.route === 'search') {
+    return finalizeSearchDecision(decision, input.query, input.messages, input.timestamp);
+  }
+  return decision;
 }
 
 export async function routeUserTurn(input: RouteInput): Promise<RouteDecision> {
   return tryFastRoute(input) ?? routeWithSameLLM(input);
 }
 
-const RELATED_QUERY_FACETS = [
-  'official',
-  'latest update',
-  'details',
-  'overview',
-  'news',
-  'report',
-  'summary',
-  'facts',
-  'analysis',
-  'guide',
-  'timeline',
-  'comparison',
-] as const;
+function resolveSearchYear(timestamp?: string): string {
+  const match = timestamp?.match(/^(20\d{2})\b/);
+  return match ? match[1] : String(new Date().getFullYear());
+}
+
+function buildIntentFacetQueries(
+  baseQuery: string,
+  subject: string | undefined,
+  timestamp?: string
+): string[] {
+  const cleanBase = baseQuery.replace(/\s+/g, ' ').trim();
+  const cleanSubject = subject?.replace(/\s+/g, ' ').trim();
+  const entity = cleanSubject || cleanBase;
+  const year = resolveSearchYear(timestamp);
+  const hasYear = /\b20\d{2}\b/.test(cleanBase);
+
+  if (/\b(?:ceo|chief executive|leader|leadership|president|prime minister|chairman|governor|head coach)\b/i.test(cleanBase)) {
+    const wantsCeo = /\bceo|chief executive|leader|leadership\b/i.test(cleanBase);
+    return wantsCeo
+      ? [
+          `${entity} CEO`,
+          `${entity} current CEO ${year}`,
+          `${entity} executive leadership news`,
+          `${entity} wikipedia`,
+        ]
+      : [
+          hasYear ? cleanBase : `${cleanBase} ${year}`,
+          `${entity} current news`,
+          `${entity} official`,
+        ];
+  }
+  if (/\b(?:weather|temperature|temp|aqi|air quality|rain|forecast|humidity|mausam)\b/i.test(cleanBase)) {
+    return [
+      `${cleanBase} forecast`,
+      `${entity} temperature AQI today`,
+      `${entity} weather today`,
+    ];
+  }
+  if (/\b(?:price|share|stock|nifty|sensex|gold|silver|rate|slabs?|tax|gdp|inflation|cpi|repo|fare|toll|fee|cost|exchange)\b/i.test(cleanBase)) {
+    return [
+      hasYear ? cleanBase : `${cleanBase} ${year}`,
+      `${entity} latest price rate`,
+      `${entity} official details`,
+    ];
+  }
+  if (/\b(?:version|release|changelog|beta|rollout|android|ios|sdk|react)\b/i.test(cleanBase)) {
+    return [
+      hasYear ? cleanBase : `${cleanBase} ${year}`,
+      `${entity} release notes changelog`,
+      `${entity} official announcement`,
+    ];
+  }
+  if (/\b(?:score|scorecard|match|won|winner|champion|rankings?|standings|oscars?|awards?|record)\b/i.test(cleanBase)) {
+    return [
+      hasYear ? cleanBase : `${cleanBase} ${year}`,
+      `${entity} latest results`,
+      `${entity} official standings`,
+    ];
+  }
+  return [
+    hasYear ? cleanBase : `${cleanBase} ${year}`,
+    `${entity} latest news`,
+    `${entity} official`,
+  ];
+}
 
 export function parseRelatedSearchQueries(
   raw: string,
@@ -426,7 +1058,8 @@ function fillRelatedQueriesToCount(
   existing: string[],
   baseQuery: string,
   subject: string | undefined,
-  maxQueries: number
+  maxQueries: number,
+  timestamp?: string
 ): string[] {
   const result = [...existing];
   const seen = new Set(result.map(q => q.toLowerCase()));
@@ -456,7 +1089,15 @@ function fillRelatedQueriesToCount(
     tryPush(distilled);
   }
 
-  for (const facet of RELATED_QUERY_FACETS) {
+  for (const facetQuery of buildIntentFacetQueries(cleanBase, cleanSubject, timestamp)) {
+    if (result.length >= maxQueries) break;
+    const facetTokens = words(facetQuery);
+    if (facetTokens.length > 0 && baseWords.size <= facetTokens.length && facetTokens.every(tok => baseWords.has(tok))) continue;
+    tryPush(facetQuery);
+  }
+
+  const fallbackFacets = ['official', 'latest update', 'details', 'news', 'report', 'facts', 'timeline', 'summary', 'comparison', 'analysis', 'guide'];
+  for (const facet of fallbackFacets) {
     if (result.length >= maxQueries) break;
     const facetTokens = facet.split(' ');
     if (facetTokens.every(tok => baseWords.has(tok))) continue;
@@ -511,7 +1152,7 @@ export async function generateRelatedSearchQueries(input: {
   const excludeSet = new Set(
     (input.excludeQueries ?? []).map(q => q.replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean)
   );
-  const filled = fillRelatedQueriesToCount(parsed, baseQuery, input.subject, maxQueries);
+  const filled = fillRelatedQueriesToCount(parsed, baseQuery, input.subject, maxQueries, input.timestamp);
   if (!excludeSet.size) return filled;
   const filtered = filled.filter((q, idx) => idx === 0 || !excludeSet.has(q.toLowerCase()));
   return filtered.length ? filtered : [baseQuery];
@@ -521,10 +1162,12 @@ export interface SearchSufficiencyInput {
   userQuestion: string;
   currentQuery: string;
   subject?: string;
+  recentInline?: string;
   triedQueries: string[];
   toolResultStatus: 'ok' | 'partial' | 'no_evidence' | 'unavailable';
   toolResultContent: string;
   sourcesCount: number;
+  attempt?: number;
   timestamp?: string;
   signal?: AbortSignal;
 }
@@ -539,24 +1182,27 @@ export interface SearchSufficiencyResult {
 
 interface ParsedEvidenceDigest {
   pagesCount: number;
+  distinctDomains: number;
   totalChars: number;
   digest: string;
+  digestLower: string;
 }
 
 function summarizeScrapedEvidence(content: string): ParsedEvidenceDigest {
   const trimmed = content.trim();
   if (!trimmed) {
-    return { pagesCount: 0, totalChars: 0, digest: '' };
+    return { pagesCount: 0, distinctDomains: 0, totalChars: 0, digest: '', digestLower: '' };
   }
   try {
     const parsed = JSON.parse(trimmed) as {
       pages?: Array<{ url?: string; title?: string; text?: string }>;
     };
     if (Array.isArray(parsed.pages)) {
-      const totalChars = parsed.pages.reduce(
-        (sum, page) => sum + (typeof page?.text === 'string' ? page.text.trim().length : 0),
-        0
-      );
+      const domains = new Set<string>();
+      const totalChars = parsed.pages.reduce((sum, page) => {
+        if (page?.url) domains.add(extractSourceHost(page.url));
+        return sum + (typeof page?.text === 'string' ? page.text.trim().length : 0);
+      }, 0);
       const digestParts: string[] = [];
       let used = 0;
       for (let i = 0; i < parsed.pages.length && used < 2100; i += 1) {
@@ -568,19 +1214,25 @@ function summarizeScrapedEvidence(content: string): ParsedEvidenceDigest {
         digestParts.push(snippet);
         used += snippet.length + 2;
       }
+      const digest = digestParts.join('\n\n').slice(0, 2200);
       return {
         pagesCount: parsed.pages.length,
+        distinctDomains: domains.size,
         totalChars,
-        digest: digestParts.join('\n\n').slice(0, 2200),
+        digest,
+        digestLower: digest.toLowerCase(),
       };
     }
   } catch {
     // Fallback to raw text metrics below
   }
+  const fallbackDigest = trimmed.slice(0, 2200);
   return {
     pagesCount: trimmed.length >= MIN_SUFFICIENT_EVIDENCE_CHARS ? 1 : 0,
+    distinctDomains: trimmed.length >= MIN_SUFFICIENT_EVIDENCE_CHARS ? 1 : 0,
     totalChars: trimmed.length,
-    digest: trimmed.slice(0, 2200),
+    digest: fallbackDigest,
+    digestLower: fallbackDigest.toLowerCase(),
   };
 }
 
@@ -596,20 +1248,31 @@ export function buildBroadenedFallbackQuery(
     candidates.push(withoutSite);
   }
 
-  const questionClean = sanitizeSearchQuery(userQuestion);
+  const cleanSubject = sanitizeSearchSubject(subject || '');
+  const refinedQ = refineSearchPhrase(userQuestion);
+  const questionClean = sanitizeSearchQuery(
+    cleanSubject && !hasResolvedEntityOverlap(refinedQ, cleanSubject) ? `${cleanSubject} ${refinedQ}` : refinedQ
+  );
+  const pair = extractComparisonPair(normalizeNoisyQueryForSearch(userQuestion));
+  if (pair) {
+    candidates.push(`${pair.left}${pair.facet ? ` ${pair.facet}` : ''}`.trim());
+    candidates.push(`${pair.right}${pair.facet ? ` ${pair.facet}` : ''}`.trim());
+  }
   if (questionClean) candidates.push(questionClean);
 
-  const entityTerms = words(subject || '').filter(w => !QUERY_FILLER.has(w));
+  const entityTerms = words(cleanSubject || '').filter(w => !QUERY_FILLER.has(w));
   const coreTerms = [...new Set([
     ...entityTerms,
-    ...words(`${withoutSite || currentQuery} ${userQuestion}`).filter(w => !QUERY_FILLER.has(w)),
+    ...words(`${withoutSite || currentQuery} ${refinedQ}`).filter(w => !QUERY_FILLER.has(w) && !PRONOUN_OR_REF_RE.test(w)),
   ])];
 
+  for (const facetQuery of buildIntentFacetQueries(questionClean || withoutSite || currentQuery, cleanSubject || undefined)) {
+    candidates.push(facetQuery);
+  }
   if (coreTerms.length > 0) {
     candidates.push(coreTerms.slice(0, 4).join(' '));
     candidates.push(coreTerms.slice(0, 3).join(' '));
     candidates.push(`${coreTerms.slice(0, 3).join(' ')} latest`);
-    candidates.push(`${coreTerms.slice(0, 3).join(' ')} overview`);
   }
 
   for (const candidate of candidates) {
@@ -686,6 +1349,43 @@ export async function evaluateSearchSufficiency(
       .filter(Boolean)
   );
 
+  if (
+    !structurallyInsufficient &&
+    input.toolResultStatus === 'ok' &&
+    evidence.pagesCount >= 3 &&
+    evidence.distinctDomains >= 3 &&
+    evidence.totalChars >= 1400
+  ) {
+    const normalizedQuestion = normalizeNoisyQueryForSearch(input.userQuestion);
+    const hasTopicCoverage = (text: string, minRatio: number, minAbsolute: number): boolean => {
+      const coreTerms = topicTerms(text).filter(
+        term => !BROAD_TERMS.has(term) && !SUFFICIENCY_META_TERMS.has(term)
+      );
+      if (!coreTerms.length) return true;
+      const covered = coreTerms.filter(term => {
+        if (evidence.digestLower.includes(term)) return true;
+        const stem = term.length >= 6 ? term.slice(0, 6) : term;
+        return stem.length >= 5 && evidence.digestLower.includes(stem);
+      }).length;
+      return covered >= Math.min(minAbsolute, coreTerms.length) && covered / coreTerms.length >= minRatio;
+    };
+
+    const comparisonPair = extractComparisonPair(normalizedQuestion);
+    const isComparison = isComparisonOrMultipartQuestion(normalizedQuestion);
+    const fastPassComparison =
+      comparisonPair !== null &&
+      hasTopicCoverage(comparisonPair.left, 0.5, 2) &&
+      hasTopicCoverage(comparisonPair.right, 0.5, 2);
+
+    if (
+      (!isComparison && hasTopicCoverage(normalizedQuestion, 0.65, 1)) ||
+      fastPassComparison ||
+      (isComparison && (input.attempt ?? 1) >= 2 && hasTopicCoverage(normalizedQuestion, 0.5, 2))
+    ) {
+      return { sufficient: true, reason: '', nextQuery: '', nextSubject: '', nextRelatedQueries: [] };
+    }
+  }
+
   const loaded = await LLMService.isModelLoaded?.().catch(() => false);
   const busy = await LLMService.isGenerating?.().catch(() => false);
 
@@ -725,6 +1425,7 @@ export async function evaluateSearchSufficiency(
     evidenceDigest: structurallyInsufficient && evidence.pagesCount === 0 ? '' : evidence.digest,
     scrapeStatus,
     subject: input.subject,
+    recentInline: input.recentInline,
     timestamp: input.timestamp || formatCurrentTimestamp(),
   });
 
@@ -739,27 +1440,58 @@ export async function evaluateSearchSufficiency(
       return { sufficient: true, reason: '', nextQuery: '', nextSubject: '', nextRelatedQueries: [] };
     }
 
-    const novelRelated = parsed.nextRelatedQueries.filter(q => !triedSet.has(q.toLowerCase()));
+    const novelRelated = parsed.nextRelatedQueries
+      .map(q => sanitizeSearchQuery(refineSearchPhrase(q), q))
+      .filter(q => q && !triedSet.has(q.toLowerCase()));
     let nextQuery =
       parsed.nextQuery && !triedSet.has(parsed.nextQuery.toLowerCase())
-        ? parsed.nextQuery
+        ? sanitizeSearchQuery(refineSearchPhrase(parsed.nextQuery), parsed.nextQuery)
         : novelRelated.shift() ?? '';
 
-    if (!nextQuery) {
+    const sanitizedNextSubject =
+      parsed.nextSubject && !isGenericFacetOnlySubject(parsed.nextSubject) ? parsed.nextSubject : '';
+    const activeEntity = sanitizedNextSubject || sanitizeSearchSubject(input.subject || '');
+    if (
+      nextQuery &&
+      activeEntity &&
+      !extractComparisonPair(nextQuery) &&
+      !hasResolvedEntityOverlap(nextQuery, activeEntity)
+    ) {
+      const anchored = sanitizeSearchQuery(`${activeEntity} ${nextQuery}`, nextQuery);
+      if (anchored && !triedSet.has(anchored.toLowerCase())) {
+        nextQuery = anchored;
+      }
+    }
+
+    if (!nextQuery || triedSet.has(nextQuery.toLowerCase())) {
       nextQuery = buildBroadenedFallbackQuery(
         input.userQuestion,
         input.currentQuery,
-        parsed.nextSubject || input.subject,
+        activeEntity,
         triedSet
       );
+    }
+
+    const enrichedRelated = [...novelRelated];
+    for (const fq of buildIntentFacetQueries(nextQuery || input.currentQuery, activeEntity || undefined, input.timestamp)) {
+      if (enrichedRelated.length >= 3) break;
+      const cleanFq = sanitizeSearchQuery(fq);
+      if (
+        cleanFq &&
+        !triedSet.has(cleanFq.toLowerCase()) &&
+        cleanFq.toLowerCase() !== nextQuery.toLowerCase() &&
+        !enrichedRelated.some(r => r.toLowerCase() === cleanFq.toLowerCase())
+      ) {
+        enrichedRelated.push(cleanFq);
+      }
     }
 
     return {
       sufficient: false,
       reason: parsed.reason || (structurallyInsufficient ? 'Insufficient web data retrieved' : 'Additional details needed'),
       nextQuery,
-      nextSubject: parsed.nextSubject || sanitizeSearchSubject(input.subject || ''),
-      nextRelatedQueries: novelRelated,
+      nextSubject: activeEntity,
+      nextRelatedQueries: enrichedRelated.slice(0, 3),
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -780,6 +1512,7 @@ export interface ExecuteWebSearchLoopInput {
   initialQuery: string;
   initialSubject?: string;
   initialRelatedQueries?: string[];
+  recentInline?: string;
   signal: AbortSignal;
   timestamp?: string;
   maxRetries?: number;
@@ -802,6 +1535,37 @@ export interface ExecuteWebSearchLoopResult {
   toolResult: ToolResult;
   attemptsUsed: number;
   sources: EvidenceSource[];
+}
+
+function alignSourcesWithResultContent(
+  baseResult: ToolResult,
+  cumulativeSources: EvidenceSource[]
+): EvidenceSource[] {
+  if (!cumulativeSources.length) return [];
+  try {
+    const parsed = JSON.parse(baseResult.content) as { pages?: Array<{ url?: string }> };
+    if (!Array.isArray(parsed.pages) || !parsed.pages.length) return cumulativeSources;
+    const byUrl = new Map(cumulativeSources.map(src => [src.url, src]));
+    const ordered: EvidenceSource[] = [];
+    const seen = new Set<string>();
+    for (const page of parsed.pages) {
+      if (!page?.url) continue;
+      const matched = byUrl.get(page.url);
+      if (matched && !seen.has(matched.url)) {
+        seen.add(matched.url);
+        ordered.push(matched);
+      }
+    }
+    for (const src of cumulativeSources) {
+      if (!seen.has(src.url)) {
+        seen.add(src.url);
+        ordered.push(src);
+      }
+    }
+    return ordered;
+  } catch {
+    return cumulativeSources;
+  }
 }
 
 export async function executeWebSearchWithRetries(
@@ -913,10 +1677,12 @@ export async function executeWebSearchWithRetries(
       userQuestion: input.userQuestion,
       currentQuery,
       subject: currentSubject,
+      recentInline: input.recentInline,
       triedQueries,
       toolResultStatus: result.status,
       toolResultContent: result.content,
       sourcesCount: cumulativeSources.length,
+      attempt,
       timestamp: input.timestamp,
       signal: input.signal,
     });
@@ -938,13 +1704,14 @@ export async function executeWebSearchWithRetries(
   }
 
   const resolvedBase = bestUsableResult ?? lastResult;
-  const toolResult: ToolResult = cumulativeSources.length
-    ? { ...resolvedBase, sources: cumulativeSources }
+  const alignedSources = alignSourcesWithResultContent(resolvedBase, cumulativeSources);
+  const toolResult: ToolResult = alignedSources.length
+    ? { ...resolvedBase, sources: alignedSources }
     : resolvedBase;
 
   return {
     toolResult,
     attemptsUsed,
-    sources: cumulativeSources,
+    sources: alignedSources,
   };
 }

@@ -411,7 +411,69 @@ internal object SilentWebRenderer {
                           } else if (mainRoot && mainLen >= 200 && mainLen * 10 >= bodyText.length * 5) {
                             root = mainRoot;
                           }
-                          var visibleText = (root ? root.innerText || '' : bodyText).replace(/\n{3,}/g, '\n\n').trim();
+                          var blocks = [];
+                          var charCount = 0;
+                          function pushBlock(val) {
+                            var c = (val || '').replace(/\s+/g, ' ').trim();
+                            if (!c || (blocks.length && blocks[blocks.length - 1] === c)) return;
+                            blocks.push(c);
+                            charCount += c.length + 2;
+                          }
+                          function walkDom(node) {
+                            if (!node || charCount > 64000 || node.nodeType !== 1) return;
+                            var tag = (node.tagName || '').toLowerCase();
+                            if (/^(script|style|noscript|svg|canvas|template|nav|footer|menu)$/.test(tag)) return;
+                            if (node.getAttribute && (node.getAttribute('aria-hidden') === 'true' || node.hasAttribute('hidden'))) return;
+                            if (/^h[1-6]$/.test(tag)) {
+                              var lvl = Math.min(4, Math.max(1, parseInt(tag.charAt(1), 10) || 1));
+                              pushBlock('####'.slice(0, lvl) + ' ' + (node.innerText || node.textContent || ''));
+                              return;
+                            }
+                            if (tag === 'tr') {
+                              var cells = Array.prototype.slice.call(node.children || []).filter(function(c) {
+                                var t = (c.tagName || '').toLowerCase();
+                                return t === 'th' || t === 'td';
+                              });
+                              var texts = cells.map(function(c) { return (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+                              if (texts.length) pushBlock(texts.join(' | '));
+                              return;
+                            }
+                            if (tag === 'pre') {
+                              var preTxt = (node.innerText || node.textContent || '').replace(/\r\n/g, '\n').trim();
+                              if (preTxt && (!blocks.length || blocks[blocks.length - 1] !== preTxt)) {
+                                blocks.push(preTxt);
+                                charCount += preTxt.length + 2;
+                              }
+                              return;
+                            }
+                            if (/^(p|li|blockquote|dt|dd|figcaption|caption|summary)$/.test(tag)) {
+                              pushBlock(node.innerText || node.textContent || '');
+                              return;
+                            }
+                            var kids = node.children || [];
+                            var hasBlockChild = false;
+                            for (var k = 0; k < kids.length; k++) {
+                              var kt = (kids[k].tagName || '').toLowerCase();
+                              if (/^(h[1-6]|p|li|tr|table|div|section|ul|ol|article|blockquote|pre|dt|dd|main|dl|tbody|thead)$/.test(kt) ||
+                                  (kids[k].querySelector && kids[k].querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,table,div,section,ul,ol,article,blockquote,pre,dt,dd'))) {
+                                hasBlockChild = true;
+                                break;
+                              }
+                            }
+                            if (!hasBlockChild) {
+                              pushBlock(node.innerText || node.textContent || '');
+                              return;
+                            }
+                            for (var j = 0; j < kids.length; j++) {
+                              if (charCount > 64000) break;
+                              walkDom(kids[j]);
+                            }
+                          }
+                          walkDom(root || document.body);
+                          var structuredText = blocks.join('\n\n').trim();
+                          var visibleText = structuredText.length >= 80
+                            ? structuredText
+                            : ((root ? root.innerText || '' : bodyText).replace(/\n{3,}/g, '\n\n').trim());
                           var combined = metaLines.length ? metaLines.join('\n') + '\n\n' + visibleText : visibleText;
 
                           var seen = Object.create(null);

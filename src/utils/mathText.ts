@@ -64,6 +64,15 @@ export const formatMathText = (content: string): string => {
             const wrapD = /[\s+-]/.test(d) ? `(${d})` : d;
             return `${wrapN}/${wrapD}`;
         })
+        .replace(/\\(?:text|mathrm|operatorname)\{([^{}]*)\}/g, '$1')
+        .replace(/\^\{\s*\\circ\s*\}/g, '°')
+        .replace(/\^\s*\\circ/g, '°')
+        .replace(/\\circ\b/g, '°')
+        .replace(/\\deg(?:ree)?\b/g, '°')
+        .replace(/\\%/g, '%')
+        .replace(/\\\$/g, '$')
+        .replace(/\\(?:ldots|cdots|dots)\b/g, '…')
+        .replace(/\\[,;:!]/g, ' ')
         .replace(/\\leftrightarrow/g, '↔')
         .replace(/\\rightarrow|\\to\b/g, '→')
         .replace(/\\leftarrow/g, '←')
@@ -93,7 +102,6 @@ export const formatMathText = (content: string): string => {
         .replace(/\\subset\b/g, '⊂')
         .replace(/\\forall\b/g, '∀')
         .replace(/\\exists\b/g, '∃')
-        .replace(/\\deg(ree)?\b/g, '°')
         .replace(/\\alpha\b/g, 'α')
         .replace(/\\beta\b/g, 'β')
         .replace(/\\gamma\b/g, 'γ')
@@ -117,7 +125,9 @@ export const formatMathText = (content: string): string => {
         .replace(/\^\{([^{}]+)\}/g, (_, inner: string) => toMappedScript(inner.trim(), SUPERSCRIPTS, '^'))
         .replace(/\^([0-9ni+-])/g, (_, ch: string) => SUPERSCRIPTS[ch] ?? `^${ch}`)
         .replace(/_\{([^{}]+)\}/g, (_, inner: string) => toMappedScript(inner.trim(), SUBSCRIPTS, '_'))
-        .replace(/_([0-9aeijknoqrstx+-])/g, (_, ch: string) => SUBSCRIPTS[ch] ?? `_${ch}`);
+        .replace(/_([0-9aeijknoqrstx+-])/g, (_, ch: string) => SUBSCRIPTS[ch] ?? `_${ch}`)
+        .replace(/ {2,}/g, ' ')
+        .trim();
 };
 
 export const isValidInlineDollarMath = (inner: string): boolean => {
@@ -129,3 +139,61 @@ export const isValidInlineDollarMath = (inner: string): boolean => {
     }
     return true;
 };
+
+function sanitizeProseSegment(segment: string, maxSourceIndex?: number): string {
+    // Unwrap unit/scalar LaTeX wrappers like "$21.5 \text{ °C}$", "23^\circ\text{C}", or "size $0$".
+    let out = segment
+        .replace(/\$(-?\d+(?:[.,]\d+)?)\s*(?:\\circ|\^\{\s*\\circ\s*\}|\^\s*\\circ)\s*(?:\\text\{([^{}]*)\}|([CFK]))?\$/g, (_, n: string, t?: string, u?: string) => `${n}°${(t || u || '').replace(/°/g, '').trim()}`)
+        .replace(/\$(-?\d+(?:[.,]\d+)?)\s*\\text\{([^{}]*)\}\$/g, (_, n: string, unit: string) => `${n} ${unit.trim()}`.replace(/\s+°/, '°'))
+        .replace(/\$(-?\d+(?:[.,]\d+)?)\s*\\%\$/g, '$1%')
+        .replace(/(?<!\d)\$(\d+(?:\.\d+)?)\$(?!\w)/g, '$1')
+        .replace(/(-?\d+(?:[.,]\d+)?)\s*(?:\^\{\s*\\circ\s*\}|\^\s*\\circ|\\circ)\s*(?:\\text\{([^{}]*)\}|([CFK]))/g, (_, n: string, t?: string, u?: string) => `${n}°${(t || u || '').replace(/°/g, '').trim()}`)
+        .replace(/(-?\d+(?:[.,]\d+)?)\s*\\text\{\s*([^{}]*°[^{}]*)\}/g, '$1$2')
+        .replace(/\\text\{\s*([^}]*°[^}]*)\}/g, '$1')
+        .replace(/\\(?:ldots|cdots|dots)\b/g, '…')
+        .replace(/(\d)\s*\\%/g, '$1%');
+
+    // Repair unpaired bold-colon markers on list/paragraph labels (e.g. "- Rain:** text").
+    out = out
+        .split('\n')
+        .map((line) => {
+            const pairCount = (line.match(/\*\*/g) ?? []).length;
+            if (pairCount % 2 !== 1) return line;
+            if (/^(\s*(?:[-*+]|\d+\.)\s+)([^*\n]{2,60}:\*\*)/.test(line)) {
+                return line.replace(/^(\s*(?:[-*+]|\d+\.)\s+)([^*\n]{2,60}:\*\*)/, '$1**$2');
+            }
+            if (/^(\s*)([^*\n\s][^*\n]{1,50}:\*\*)/.test(line)) {
+                return line.replace(/^(\s*)([^*\n\s][^*\n]{1,50}:\*\*)/, '$1**$2');
+            }
+            return line;
+        })
+        .join('\n');
+
+    if (typeof maxSourceIndex === 'number' && maxSourceIndex >= 0) {
+        out = out
+            .replace(/\[(\d+(?:\s*,\s*\d+)*)\]/g, (_full, group: string) => {
+                const kept = group
+                    .split(',')
+                    .map((n) => parseInt(n.trim(), 10))
+                    .filter((n) => Number.isInteger(n) && n >= 1 && n <= maxSourceIndex);
+                return kept.length ? `[${kept.join(', ')}]` : '';
+            })
+            .replace(/[ \t]+\[/g, ' [')
+            .replace(/[ \t]+([.,;:])/g, '$1')
+            .replace(/[ \t]{2,}/g, ' ');
+    }
+    return out;
+}
+
+/**
+ * Normalizes unit LaTeX wrappers, broken bold-colon labels, and out-of-range inline citations
+ * without disturbing fenced code blocks or display math blocks.
+ */
+export function sanitizeResponseOutput(raw: string, maxSourceIndex?: number): string {
+    if (!raw) return raw;
+    const parts = raw.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\])/g);
+    return parts
+        .map((part, idx) => (idx % 2 === 1 ? part : sanitizeProseSegment(part, maxSourceIndex)))
+        .join('')
+        .trim();
+}

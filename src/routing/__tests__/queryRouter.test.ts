@@ -392,4 +392,103 @@ describe('queryRouter', () => {
     expect(res.toolResult.status).toBe('ok');
     expect(res.sources.map(s => s.url)).toEqual(['https://keep.example.org']);
   });
+
+  it('refines follow-up and elliptical counter-questions with entity anchoring, intent facets, and sufficiency context', async () => {
+    // 1. Pronoun follow-up where 2B LLM emits unresolved pronoun and empty subject
+    mockRouteTurn.mockResolvedValueOnce('{"r":"search","q":"Who leads it now","s":"","url":""}');
+    const ceoDecision = await routeWithSameLLM({
+      query: 'Who leads it now?',
+      messages: [
+        { id: 'u1', role: 'user', text: 'Tell me about OpenAI' },
+        { id: 'a1', role: 'assistant', text: 'OpenAI is an AI research and deployment organization.' },
+      ],
+      toolsEnabled: true,
+      timestamp: '2026-12-13 15:00 Sun UTC+05:30',
+    });
+    expect(ceoDecision.route).toBe('search');
+    expect(ceoDecision.query.toLowerCase()).toContain('openai');
+    expect(ceoDecision.query.toLowerCase()).toContain('ceo');
+    expect(ceoDecision.subject).toBe('OpenAI');
+    expect(ceoDecision.resolvedQuestion).toContain('OpenAI');
+    expect(ceoDecision.relatedQueries?.some(q => /openai current ceo 2026/i.test(q))).toBe(true);
+
+    // 1b. Pronoun follow-up where 2B LLM puts generic role "CEO" into s and drops OpenAI from q
+    mockRouteTurn.mockResolvedValueOnce('{"r":"search","q":"who is the current CEO","s":"CEO","url":""}');
+    const genericSubjDecision = await routeWithSameLLM({
+      query: 'Who leads it now?',
+      messages: [
+        { id: 'u1', role: 'user', text: 'Tell me about OpenAI' },
+        { id: 'a1', role: 'assistant', text: 'OpenAI is an AI research and deployment organization.' },
+      ],
+      toolsEnabled: true,
+      timestamp: '2026-12-13 15:00 Sun UTC+05:30',
+    });
+    expect(genericSubjDecision.subject).toBe('OpenAI');
+    expect(genericSubjDecision.query.toLowerCase()).toContain('openai');
+
+    // 2. Elliptical location-swap counter-question ("What about Mumbai?")
+    mockRouteTurn.mockResolvedValueOnce('{"r":"direct","q":"","s":"","url":""}');
+    const citySwap = await routeWithSameLLM({
+      query: 'What about Mumbai?',
+      messages: [
+        { id: 'u1', role: 'user', text: 'What is the weather forecast in New Delhi today?' },
+        { id: 'a1', role: 'assistant', text: 'New Delhi is 18C with hazy skies.' },
+      ],
+      toolsEnabled: true,
+    });
+    expect(citySwap.route).toBe('search');
+    expect(citySwap.query.toLowerCase()).toContain('mumbai');
+    expect(citySwap.query.toLowerCase()).toContain('weather');
+    expect(citySwap.subject).toBe('Mumbai');
+
+    // 3. Elliptical facet counter-question ("And charging speed?") + ordinal resolution
+    mockRouteTurn.mockResolvedValueOnce('{"r":"direct","q":"","s":"","url":""}');
+    const facetFollowup = await routeWithSameLLM({
+      query: 'And charging speed?',
+      messages: [
+        { id: 'u1', role: 'user', text: 'Tell me about OnePlus 13' },
+        { id: 'a1', role: 'assistant', text: 'OnePlus 13 uses a Snapdragon flagship chip.' },
+      ],
+      toolsEnabled: true,
+    });
+    expect(facetFollowup.route).toBe('search');
+    expect(facetFollowup.query.toLowerCase()).toContain('oneplus 13');
+    expect(facetFollowup.query.toLowerCase()).toContain('charging');
+    expect(facetFollowup.subject).toBe('OnePlus 13');
+
+    mockRouteTurn.mockResolvedValueOnce('{"r":"direct","q":"","s":"","url":""}');
+    const ordinalDecision = await routeWithSameLLM({
+      query: 'Compare the second one with RTX 4080',
+      messages: [
+        { id: 'u1', role: 'user', text: 'List NVIDIA RTX 4070 Ti and RTX 5080' },
+        { id: 'a1', role: 'assistant', text: 'First is RTX 4070 Ti; second is RTX 5080.' },
+      ],
+      toolsEnabled: true,
+    });
+    expect(ordinalDecision.route).toBe('search');
+    expect(ordinalDecision.query).toContain('RTX 5080');
+    expect(ordinalDecision.query).toContain('RTX 4080');
+
+    // 4. Sufficiency refinement receives recentInline and keeps entity on retry
+    mockRouteTurn.mockResolvedValueOnce(
+      '{"sufficient":false,"missing":"Need company CEO name, not general CEO definition","q":"current CEO executive team","s":"OpenAI","related":["who is CEO of OpenAI"]}'
+    );
+    const suf = await evaluateSearchSufficiency({
+      userQuestion: 'Who leads OpenAI now?',
+      currentQuery: 'CEO leadership OpenAI',
+      subject: 'OpenAI',
+      recentInline: 'U1: Tell me about OpenAI | A1: OpenAI builds AI models.',
+      triedQueries: ['CEO leadership OpenAI'],
+      toolResultStatus: 'ok',
+      toolResultContent: JSON.stringify({
+        pages: [{ url: 'https://www.investopedia.com/terms/c/ceo.asp', title: 'What is a CEO?', text: 'A CEO leads a company. '.repeat(20) }],
+      }),
+      sourcesCount: 1,
+      timestamp: '2026-12-13 15:00 Sun UTC+05:30',
+    });
+    expect(suf.sufficient).toBe(false);
+    expect(suf.nextQuery.toLowerCase()).toContain('openai');
+    expect(suf.nextSubject).toBe('OpenAI');
+    expect(mockRouteTurn.mock.calls[mockRouteTurn.mock.calls.length - 1][0]).toContain('Recent chat:');
+  });
 });
