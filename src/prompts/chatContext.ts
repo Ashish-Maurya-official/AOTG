@@ -6,6 +6,7 @@ import {
   sanitizeAssistantHistoryText,
 } from './contextBuilders';
 import { buildSystemPrompt, type PromptContext } from './promptRegistry';
+import { packWebEvidence, type WebPassage } from './webEvidence';
 
 const TOKEN_LIMIT = /input token ids are too long|exceeding the maximum number of tokens allowed|context (?:window|length) (?:is )?(?:full|exceeded)/i;
 const LEGACY_ERROR = /^(?:Status Code:\s*\d+\.\s*Message:|Error:|Could not (?:generate a response|prepare the on-device conversation|load )|Failed to process document:|Request cancelled\.?$|Unknown generation error$|Input token ids are too long)/i;
@@ -62,6 +63,7 @@ export interface ChatTurn extends ReturnType<typeof prepareChatHistory> {
   context: PromptContext;
   question: string;
   evidence?: string;
+  passages?: WebPassage[];
 }
 
 export function planChatTurn(turn: ChatTurn, limit: number, compact = false) {
@@ -76,7 +78,12 @@ export function planChatTurn(turn: ChatTurn, limit: number, compact = false) {
   const combined = combineQuestions(pending, question, Math.floor(room / 2));
   room -= estimateChatTokens(combined) - estimateChatTokens(question);
   let prompt = combined;
-  if (turn.evidence) {
+  const web = turn.passages && packWebEvidence(turn.passages, question, Math.floor((room - 10) * 0.7));
+  if (web) {
+    if (!web.text) throw new Error('There’s too little room for sources. Try a shorter question or a larger context.');
+    prompt = `Evidence:\n${web.text}\nQuestion: ${combined}`;
+    room = Math.max(0, room - estimateChatTokens(prompt) + estimateChatTokens(combined));
+  } else if (turn.evidence) {
     const evidence = fitChatText(turn.evidence, Math.max(24, Math.floor(room * 0.6)));
     prompt = `${evidence}\n\nUser Question: ${combined}`;
     room = Math.max(0, room - estimateChatTokens(prompt) + estimateChatTokens(combined));
@@ -94,7 +101,7 @@ export function planChatTurn(turn: ChatTurn, limit: number, compact = false) {
     prefs: { ...context.prefs, personalizationSummary },
     sessionSummary: fitChatText(summary, room - 10),
   });
-  return { seed, prompt, systemInstruction, reserve };
+  return { seed, prompt, systemInstruction, reserve, sources: web?.sources };
 }
 
 // Tokenizers and media costs vary. Retry once on a fresh conversation, only

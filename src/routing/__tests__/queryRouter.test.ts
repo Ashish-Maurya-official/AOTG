@@ -33,6 +33,7 @@ import {
   generateRelatedSearchQueries,
   lexicalRouteFallback,
   needsLiveWebSearch,
+  needsOnlineAccess,
   parseRelatedSearchQueries,
   parseRouterJsonResponse,
   parseSufficiencyJsonResponse,
@@ -357,6 +358,63 @@ describe('queryRouter', () => {
     expect(res.sources).toHaveLength(2);
     expect(progressLabels).toContain('Retrying web search (1/5)');
     expect(progressLabels).toContain('Retrying web search (2/5)');
+  });
+
+  it('keeps general chat offline and recognizes live questions, URLs and local recall', () => {
+    for (const q of ['What is React Native?', 'Explain binary search', 'What is weather?', 'Write a price calculator', 'Do not search for news']) {
+      expect(needsOnlineAccess(q)).toBe(false);
+    }
+    for (const q of ['Delhi weather today', 'आज दिल्ली का मौसम', 'aaj gold price', 'Read https://example.org']) {
+      expect(needsOnlineAccess(q)).toBe(true);
+    }
+    const query = 'Search my saved pages for Delhi weather';
+    expect(needsOnlineAccess(query)).toBe(false);
+    expect(tryFastRoute({ query, toolsEnabled: false, messages: [] })?.route).toBe('recall');
+    expect(needsOnlineAccess('And Mumbai?', ['Delhi weather'])).toBe(true);
+  });
+
+  it('uses pending context locally for a follow-up without adding it to the public query', async () => {
+    mockRouteTurn.mockResolvedValueOnce('{"r":"search","q":"Farzi season 2 cast","s":"Farzi"}');
+    const decision = await routeUserTurn({
+      query: 'What about its cast?', pending: ['Farzi season 2 release date?'], toolsEnabled: true, messages: [],
+    });
+    expect(mockRouteTurn.mock.calls[0][1]).toContain('Unanswered: Farzi season 2 release date?');
+    expect(decision.query).toBe('Farzi season 2 cast');
+  });
+
+  const fixture = (label: string, text: string) => {
+    const source = { id: label, title: label, url: `https://${label}.example.org/date`, fetchedAt: '' };
+    return { status: 'ok' as const, content: JSON.stringify({ pages: [{ ...source, text }] }), sources: [source] };
+  };
+
+  it('prefers a short sufficient answer to a longer earlier result and keeps site constraints', async () => {
+    const long = fixture('first', 'Preview and speculation. '.repeat(70));
+    const short = fixture('second', 'Release confirmed for May 5.');
+    const executeSearch = jest.fn().mockResolvedValueOnce(long).mockResolvedValueOnce(short);
+    mockRouteTurn.mockResolvedValueOnce('{"sufficient":false,"q":"event announcement","related":["dates"]}')
+      .mockResolvedValueOnce('{"sufficient":true}');
+    const result = await executeWebSearchWithRetries({
+      initialQuery: 'event release date', userQuestion: 'event release date site:example.org',
+      signal: new AbortController().signal, executeSearch,
+    });
+    expect(result.toolResult).toEqual(short);
+    expect(result.sources).toHaveLength(2);
+    expect(executeSearch.mock.calls[0][0].max_sites).toBe(5);
+    expect(executeSearch.mock.calls[1][0].max_sites).toBe(10);
+    for (const [args] of executeSearch.mock.calls) {
+      expect(args.query).toContain('site:example.org');
+      expect(args.related_queries.every((q: string) => q.includes('site:example.org'))).toBe(true);
+    }
+  });
+
+  it('keeps partial evidence on timeout and stops immediately on cancellation', async () => {
+    const first = fixture('one', 'Delhi weather report for yesterday.');
+    const executeSearch = jest.fn().mockResolvedValueOnce(first).mockRejectedValueOnce(new Error('timed out'));
+    const input = { initialQuery: 'weather Delhi', userQuestion: 'weather Delhi today', signal: new AbortController().signal, executeSearch };
+    mockRouteTurn.mockResolvedValueOnce('{"sufficient":false,"q":"forecast delhi today"}');
+    expect((await executeWebSearchWithRetries(input)).toolResult).toEqual(first);
+    executeSearch.mockRejectedValueOnce(new Error('Request cancelled'));
+    await expect(executeWebSearchWithRetries(input)).rejects.toThrow('cancelled');
   });
 
   it('caps search retries at 5 (6 attempts total) and preserves best accumulated sources', async () => {

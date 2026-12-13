@@ -273,8 +273,9 @@ jest.mock('../../../services/modelStorageService', () => ({
 }));
 
 jest.mock('../../../agentCore/toolRuntime', () => ({
-  areToolsAvailable: false,
+  areToolsAvailable: true,
   clearToolActivity: jest.fn(),
+  getToolsEnabled: jest.fn(async () => true),
   initializeTools: jest.fn(),
   setToolsEnabled: jest.fn(),
   subscribeToolActivity: jest.fn(() => () => {}),
@@ -290,10 +291,16 @@ jest.mock('../../../services/documentService', () => ({
 }));
 
 jest.mock('../../../routing/queryRouter', () => ({
+  needsOnlineAccess: jest.fn((query: string) => query.includes('weather')),
+  executeWebSearchWithRetries: jest.fn(),
   needsLiveWebSearch: jest.fn(() => false),
   routeUserTurn: jest.fn(async () => ({ route: 'direct', stage: 'stage0' })),
 }));
 
+jest.mock('../../../services/onlineConsent', () => ({ confirmOnlineTools: jest.fn() }));
+import { confirmOnlineTools } from '../../../services/onlineConsent';
+import { initializeTools, setToolsEnabled } from '../../../agentCore/toolRuntime';
+import { routeUserTurn, executeWebSearchWithRetries } from '../../../routing/queryRouter';
 import HomePage from '../HomePage';
 import { createSession, saveSession } from '../../../services/chatStorageService';
 import LLMService from '../../../services/llmService';
@@ -400,6 +407,53 @@ describe('HomePage auto-unload notice and auto-load stage indicator', () => {
     await act(async () => {
       tree.unmount();
     });
+  });
+
+  it.each(['approve', 'decline', 'cancel disclosure'])('handles chat search consent once: %s', async choice => {
+    const store = configureStore({
+      reducer: { llm: llmReducer, personalization: personalizationReducer, theme: themeReducer, liveTalk: liveTalkReducer },
+    });
+    store.dispatch(setLoadedModel({ modelId: store.getState().llm.selectedModelId, backend: 'CPU' }));
+    jest.mocked(createSession).mockImplementationOnce(message => ({
+      id: 'weather', title: 'Weather', createdAt: 1, updatedAt: 1, messages: message ? [message] : [],
+    }));
+    jest.mocked(confirmOnlineTools).mockResolvedValue(choice === 'approve');
+    let tree!: TestRenderer.ReactTestRenderer;
+    await act(async () => { tree = TestRenderer.create(<Provider store={store}><HomePage /></Provider>); });
+    act(() => tree.root.findByType(TextInput).props.onChangeText('Delhi weather today'));
+    await act(async () => {
+      tree.root.findByType(TextInput).props.onKeyPress({ nativeEvent: { key: 'Enter' } });
+    });
+    expect(collectText(tree.root)).toContain('Enable online tools');
+    expect(routeUserTurn).not.toHaveBeenCalled();
+    expect(confirmOnlineTools).not.toHaveBeenCalled();
+    if (choice === 'approve') {
+      jest.mocked(routeUserTurn).mockResolvedValueOnce({
+        route: 'search', query: 'Delhi weather', subject: 'Delhi', url: '', stage: 'stage1_llm',
+      });
+      const source = { id: '1', title: 'Delhi', url: 'https://weather.example.org/delhi', fetchedAt: '' };
+      jest.mocked(executeWebSearchWithRetries).mockResolvedValueOnce({
+        attemptsUsed: 1, sources: [source], toolResult: {
+          status: 'ok', sources: [source], content: JSON.stringify({ pages: [{ ...source, text: 'Delhi is sunny, 25°C.' }] }),
+        },
+      });
+      mockGenerate.mockResolvedValueOnce('Sunny, 25°C [1].');
+    }
+    const { onPress } = tree.root.findByProps({ testID: choice === 'decline' ? 'chat-continue-offline' : 'chat-enable-search' }).props;
+    await act(async () => { onPress(); onPress(); });
+    expect(confirmOnlineTools).toHaveBeenCalledTimes(choice === 'decline' ? 0 : 1);
+    expect(setToolsEnabled).toHaveBeenCalledTimes(choice === 'approve' ? 1 : 0);
+    expect(executeWebSearchWithRetries).toHaveBeenCalledTimes(choice === 'approve' ? 1 : 0);
+    if (choice === 'approve') {
+      expect(mockGenerate.mock.calls[0][0]).toContain('Delhi is sunny');
+      expect(mockGenerate.mock.calls[0][0]).not.toContain('https://');
+    } else {
+      expect(initializeTools).not.toHaveBeenCalled();
+      expect(mockGenerate).not.toHaveBeenCalled();
+    }
+    const calls = jest.mocked(saveSession).mock.calls;
+    expect(calls[calls.length - 1][0].messages.map(m => m.role)).toEqual(['user', 'assistant']);
+    await act(async () => tree.unmount());
   });
 
   it('retries overflow with recent context and saves the follow-up once without modifying the question', async () => {

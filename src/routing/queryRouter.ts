@@ -1,17 +1,21 @@
-import { mergeUniqueSources } from '../agentCore/sourceFooter';
+import { extractSourceHost, mergeUniqueSources } from '../agentCore/sourceFooter';
 import type { EvidenceSource, ToolResult } from '../agentCore/types';
 import { publicHttpsUrl } from '../plugins/web';
 import {
   areAllDiscoveryEnginesCoolingDown,
   BROAD_TERMS,
+  matchingTerms,
   QUERY_FILLER,
+  topicTerms,
   words,
 } from '../plugins/web/searchDiscovery';
 import {
   extractLastTwoChats,
+  fitChatText,
   formatCurrentTimestamp,
   stripThinkingTags,
 } from '../prompts/contextBuilders';
+import { packWebEvidence, readWebPassages, type WebPassage } from '../prompts/webEvidence';
 import {
   buildRelatedSearchQueriesPrompts,
   buildRouterPrompts,
@@ -45,6 +49,8 @@ export interface RouteInput {
   messages: ChatMessage[];
   excludeMessageId?: string;
   toolsEnabled: boolean;
+  pending?: string[];
+  contextLimit?: number;
   hasImage?: boolean;
   hasAudio?: boolean;
   hasDocument?: boolean;
@@ -56,17 +62,30 @@ const URL_RE = /https:\/\/[^\s<>"')\]}]+/i;
 const GREETING_RE =
   /^(?:hi|hello|hey|yo|sup|good morning|good afternoon|good evening|thanks|thank you|thx|ty|ok|okay|cool|great|nice|bye|goodbye|namaste|नमस्ते|धन्यवाद)(?:\s+(?:there|bro|bot|ai|assistant|sir|friend|ji))?$/iu;
 const RECALL_MARKER_RE = /\b(?:saved|offline|bookmark(?:ed)?|my sources|saved pages?)\b/i;
-const LIVE_FACT_MARKER_RE =
-  /\b(?:202[5-9]|203\d|today|latest|current|currently|recent|yesterday|this week|this month|this year|weather|forecast|temperature|news|headlines|price|stock|score|match|winner|president|prime minister|ceo|version|release date|when did|who is|what happened)\b|आज|ताजा|मौसम|समाचार|कीमत|कौन है/iu;
+
+const OFFLINE_ONLY = /\b(?:don['’]t search|do not search|without (?:the )?(?:internet|web|search)|offline only)\b/i;
+const SAVED_PAGES = /\b(?:saved (?:sources?|pages?|articles?|websites?)|bookmarked (?:pages?|articles?)|my bookmarks)\b|सहेजे गए पेज/i;
+const FOLLOW_UP = /^(?:and\b|what about\b|how about\b|also\b|aur\b|और)|\b(?:it|its|their|them|that one|uska|iski)\b|उसका|इसकी/iu;
 
 export function needsLiveWebSearch(query: string): boolean {
-  return LIVE_FACT_MARKER_RE.test(query.trim());
+  if (OFFLINE_ONLY.test(query)) return false;
+  if (/\b(?:search (?:the )?(?:web|internet|online|for)|look up|check online|google it|site:)|ऑनलाइन खोज|search karo/i.test(query)) return true;
+  if (/^(?:please )?(?:write|translate|rewrite|define|implement|debug|summarize this text)\b/i.test(query.trim())) return false;
+  if (/\b(?:latest|currently|right now|today|yesterday|tomorrow|this (?:week|month|year)|current (?:price|version|news|score|ceo|president|prime minister)|release date|live score|headlines|aaj|mausam|abhi|kya bhav|kab aayega|kab aayegi)\b|आज|ताज़?ा|मौसम|समाचार|कीमत|कब आए/iu.test(query)) return true;
+  if (/^(?:please )?(?:explain|how (?:do|does|to))\b/i.test(query)) return false;
+  return /\b(?:news|who is (?:the )?(?:ceo|president|prime minister)|stock quote|match score)\b/i.test(query) ||
+    (/\b(?:weather|forecast|price|exchange rate)\b/i.test(query) &&
+      !/^(?:what is (?:the )?|how does )?(?:weather|forecast|price|exchange rate)\s*(?:mean|work|forecasting)?[?.!]*$/i.test(query.trim()));
+}
+
+export function needsOnlineAccess(query: string, pending: string[] = []): boolean {
+  if (SAVED_PAGES.test(query) || OFFLINE_ONLY.test(query)) return false;
+  return !!extractHttpsUrl(query) || needsLiveWebSearch(query) ||
+    (FOLLOW_UP.test(query) && needsLiveWebSearch(pending[pending.length - 1] || ''));
 }
 
 const LEADING_FILLER_RE =
   /^(?:hi|hello|hey|can you|could you|would you|will you|please|pls|kindly|tell me(?: about)?|find out(?: about)?|search(?: the web)?(?: for)?|look up|check(?: for)?|give me|show me|what is(?: the)?|whats|what's|what are(?: the)?|who is(?: the)?|whos|who's|where is(?: the)?|when is(?: the)?|when did|how is(?: the)?|how to|the)\s+/i;
-
-export const MIN_SUFFICIENT_EVIDENCE_CHARS = 280;
 
 export function sanitizeSearchQuery(rawQuery: string, fallbackQuery = ''): string {
   const cleanText = (text: string): string => {
@@ -149,7 +168,10 @@ export function tryFastRoute(input: RouteInput): RouteDecision | null {
   if (input.hasDocument) {
     return { route: 'doc_rag', query, subject: '', url: '', stage: 'stage0' };
   }
-  if (!input.toolsEnabled) {
+  if (SAVED_PAGES.test(query)) {
+    return { route: 'recall', query: query.slice(0, 300), subject: '', url: '', stage: 'stage0' };
+  }
+  if (!input.toolsEnabled || OFFLINE_ONLY.test(query)) {
     return { route: 'direct', query, subject: '', url: '', stage: 'stage0' };
   }
   const explicitUrl = extractHttpsUrl(query);
@@ -176,7 +198,7 @@ export function lexicalRouteFallback(query: string): RouteDecision {
   if (RECALL_MARKER_RE.test(trimmed)) {
     return { route: 'recall', query: trimmed, subject: '', url: '', stage: 'stage1_fallback' };
   }
-  if (LIVE_FACT_MARKER_RE.test(trimmed)) {
+  if (needsLiveWebSearch(trimmed)) {
     return {
       route: 'search',
       query: sanitizeSearchQuery(trimmed, trimmed),
@@ -219,7 +241,6 @@ export function parseRouterJsonResponse(
   const r = typeof parsed.r === 'string' ? parsed.r.trim().toLowerCase() : '';
   const q = typeof parsed.q === 'string' ? parsed.q.trim() : '';
   const s = typeof parsed.s === 'string' ? sanitizeSearchSubject(parsed.s) : '';
-  const rawUrl = typeof parsed.url === 'string' ? parsed.url.trim() : '';
   const parseRelatedArray = (mainQuery: string): string[] => {
     if (!Array.isArray(parsed.related)) return [];
     const seen = new Set<string>(mainQuery ? [mainQuery.toLowerCase()] : []);
@@ -269,8 +290,7 @@ export function parseRouterJsonResponse(
         stage: 'stage1_llm',
       };
     case 'read': {
-      const candidateUrl = rawUrl ? extractHttpsUrl(rawUrl) : null;
-      const validUrl = candidateUrl ?? extractHttpsUrl(originalQuery);
+      const validUrl = extractHttpsUrl(originalQuery);
       if (validUrl) {
         return {
           route: 'read',
@@ -300,11 +320,16 @@ export async function routeWithSameLLM(input: RouteInput): Promise<RouteDecision
   if (input.signal?.aborted) {
     throw new Error('Request cancelled');
   }
-  const recentInline = extractLastTwoChats(
+  const recent = extractLastTwoChats(
     input.messages,
     input.excludeMessageId
   ).formatRecentChatsInline();
-  const { systemInstruction, userPrompt } = buildRouterPrompts(input.query, {
+  const pending = FOLLOW_UP.test(input.query) && input.pending?.length
+    ? `Unanswered: ${input.pending[input.pending.length - 1]}\n` : '';
+  const limit = input.contextLimit || 1024;
+  const historyBudget = Math.min(320, limit / 4);
+  const recentInline = fitChatText(fitChatText(pending, historyBudget / 2) + recent, historyBudget);
+  const { systemInstruction, userPrompt } = buildRouterPrompts(fitChatText(input.query, limit / 3), {
     timestamp: input.timestamp || formatCurrentTimestamp(),
     recentInline,
   });
@@ -323,7 +348,11 @@ export async function routeWithSameLLM(input: RouteInput): Promise<RouteDecision
   if (input.signal?.aborted) {
     throw new Error('Request cancelled');
   }
-  return parseRouterJsonResponse(raw, input.query) ?? lexicalRouteFallback(input.query);
+  const decision = parseRouterJsonResponse(raw, input.query);
+  if (!decision || (decision.route === 'direct' && needsLiveWebSearch(input.query))) {
+    return lexicalRouteFallback(input.query);
+  }
+  return decision;
 }
 
 export async function routeUserTurn(input: RouteInput): Promise<RouteDecision> {
@@ -525,6 +554,9 @@ export interface SearchSufficiencyInput {
   toolResultStatus: 'ok' | 'partial' | 'no_evidence' | 'unavailable';
   toolResultContent: string;
   sourcesCount: number;
+  sources?: EvidenceSource[];
+  passages?: WebPassage[];
+  contextLimit?: number;
   timestamp?: string;
   signal?: AbortSignal;
 }
@@ -535,53 +567,6 @@ export interface SearchSufficiencyResult {
   nextQuery: string;
   nextSubject: string;
   nextRelatedQueries: string[];
-}
-
-interface ParsedEvidenceDigest {
-  pagesCount: number;
-  totalChars: number;
-  digest: string;
-}
-
-function summarizeScrapedEvidence(content: string): ParsedEvidenceDigest {
-  const trimmed = content.trim();
-  if (!trimmed) {
-    return { pagesCount: 0, totalChars: 0, digest: '' };
-  }
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      pages?: Array<{ url?: string; title?: string; text?: string }>;
-    };
-    if (Array.isArray(parsed.pages)) {
-      const totalChars = parsed.pages.reduce(
-        (sum, page) => sum + (typeof page?.text === 'string' ? page.text.trim().length : 0),
-        0
-      );
-      const digestParts: string[] = [];
-      let used = 0;
-      for (let i = 0; i < parsed.pages.length && used < 2100; i += 1) {
-        const page = parsed.pages[i];
-        const title = (page?.title || page?.url || `Source ${i + 1}`).trim();
-        const text = (page?.text || '').replace(/\s+/g, ' ').trim();
-        if (!text) continue;
-        const snippet = `[${i + 1}] ${title}\n${text.slice(0, 420)}`;
-        digestParts.push(snippet);
-        used += snippet.length + 2;
-      }
-      return {
-        pagesCount: parsed.pages.length,
-        totalChars,
-        digest: digestParts.join('\n\n').slice(0, 2200),
-      };
-    }
-  } catch {
-    // Fallback to raw text metrics below
-  }
-  return {
-    pagesCount: trimmed.length >= MIN_SUFFICIENT_EVIDENCE_CHARS ? 1 : 0,
-    totalChars: trimmed.length,
-    digest: trimmed.slice(0, 2200),
-  };
 }
 
 export function buildBroadenedFallbackQuery(
@@ -608,8 +593,6 @@ export function buildBroadenedFallbackQuery(
   if (coreTerms.length > 0) {
     candidates.push(coreTerms.slice(0, 4).join(' '));
     candidates.push(coreTerms.slice(0, 3).join(' '));
-    candidates.push(`${coreTerms.slice(0, 3).join(' ')} latest`);
-    candidates.push(`${coreTerms.slice(0, 3).join(' ')} overview`);
   }
 
   for (const candidate of candidates) {
@@ -673,12 +656,13 @@ export async function evaluateSearchSufficiency(
     throw new Error('Request cancelled');
   }
 
-  const evidence = summarizeScrapedEvidence(input.toolResultContent);
-  const structurallyInsufficient =
-    input.toolResultStatus === 'no_evidence' ||
-    input.toolResultStatus === 'unavailable' ||
-    evidence.pagesCount === 0 ||
-    evidence.totalChars < MIN_SUFFICIENT_EVIDENCE_CHARS;
+  const limit = input.contextLimit || 1024;
+  const passages = input.passages ?? readWebPassages({
+    status: input.toolResultStatus, content: input.toolResultContent, sources: input.sources,
+  });
+  const digest = packWebEvidence(passages, input.userQuestion, Math.min(540, limit / 3)).text;
+  const structurallyInsufficient = !digest || input.toolResultStatus === 'no_evidence' ||
+    input.toolResultStatus === 'unavailable';
 
   const triedSet = new Set(
     [input.currentQuery, ...input.triedQueries]
@@ -706,25 +690,14 @@ export async function evaluateSearchSufficiency(
   };
 
   if (!loaded || busy) {
-    if (!structurallyInsufficient && evidence.pagesCount >= 2 && evidence.totalChars >= 650) {
-      return { sufficient: true, reason: '', nextQuery: '', nextSubject: '', nextRelatedQueries: [] };
-    }
-    return buildFallbackResult(
-      evidence.pagesCount === 0 ? 'No matching sources returned' : 'Insufficient scraped detail'
-    );
+    return buildFallbackResult('Could not check coverage');
   }
 
-  const scrapeStatus =
-    input.toolResultStatus === 'ok' || input.toolResultStatus === 'partial'
-      ? `${input.toolResultStatus} (${evidence.pagesCount} pages, ${evidence.totalChars} chars, ${input.sourcesCount} sources)`
-      : `${input.toolResultStatus}: ${input.toolResultContent.slice(0, 140)}`;
-
   const { systemInstruction, userPrompt } = buildSearchSufficiencyPrompts({
-    userQuestion: input.userQuestion,
-    triedQueries: [...triedSet],
-    evidenceDigest: structurallyInsufficient && evidence.pagesCount === 0 ? '' : evidence.digest,
-    scrapeStatus,
-    subject: input.subject,
+    userQuestion: fitChatText(input.userQuestion, limit / 6),
+    triedQueries: [fitChatText([...triedSet].slice(-4).join(' | '), limit / 10)],
+    evidenceDigest: digest,
+    subject: fitChatText(input.subject || '', 30),
     timestamp: input.timestamp || formatCurrentTimestamp(),
   });
 
@@ -766,16 +739,39 @@ export async function evaluateSearchSufficiency(
     if (input.signal?.aborted || /cancel/i.test(msg)) {
       throw err;
     }
-    if (!structurallyInsufficient && evidence.pagesCount >= 2 && evidence.totalChars >= 650) {
-      return { sufficient: true, reason: '', nextQuery: '', nextSubject: '', nextRelatedQueries: [] };
-    }
     return buildFallbackResult('Retrying with broader keywords');
   }
 }
 
 export const MAX_SEARCH_RETRIES = 5;
 
+function initialSearchSize(question: string): number {
+  if (/\b(?:research|comprehensive|in.depth|detailed|analysis)\b/i.test(question)) return 25;
+  if (/\b(?:compare|versus|vs|difference|best|top)\b|तुलना/i.test(question)) return 12;
+  return /\b(?:news|headlines|updates)\b|समाचार/i.test(question) ? 8 : 5;
+}
+
+// Skip a separate coverage inference only for a single, corroborated date.
+function hasMatchingReleaseDates(question: string, pages: WebPassage[], subject: string) {
+  if (!subject || pages.length < 2 || !/\brelease date\b/i.test(question) ||
+      /\b(and|or|compare|rumou?rs?|expected|estimated|vs)\b|[,&]/i.test(question)) return false;
+  const terms = topicTerms(subject);
+  if (!terms.length) return false;
+  const hosts = new Set<string>();
+  const dates = new Set<string>();
+  for (const { source, text } of pages) {
+    if (matchingTerms(terms, source.title + ' ' + text) !== terms.length) continue;
+    if (/\b(?:unconfirmed|expected|rumou?red|might|possibly|delayed|not|no)\b/i.test(text)) return false;
+    const date = text.match(/\brelease date(?: is|:)?\s+(\d{4}-\d{2}-\d{2})\b/i)?.[1];
+    if (!date || !Number.isFinite(Date.parse(date))) continue;
+    dates.add(date);
+    hosts.add(extractSourceHost(source.url));
+  }
+  return dates.size === 1 && hosts.size >= 2;
+}
+
 export interface ExecuteWebSearchLoopInput {
+  contextLimit?: number;
   userQuestion: string;
   initialQuery: string;
   initialSubject?: string;
@@ -821,15 +817,24 @@ export async function executeWebSearchWithRetries(
     triedQueries.push(clean);
   };
 
-  let currentQuery = sanitizeSearchQuery(input.initialQuery, input.userQuestion);
+  const site = input.userQuestion.match(/(?:^|\s)(site:[\w.-]+)/i)?.[1];
+  const constrain = (q: string) => {
+    const clean = sanitizeSearchQuery(q);
+    if (!clean || !site) return clean;
+    return `${clean.replace(/(?:^|\s)site:[\w.-]+/gi, '').trim().slice(0, 180 - site.length - 1)} ${site}`;
+  };
+  const initialSize = initialSearchSize(input.userQuestion);
+  let currentQuery = constrain(input.initialQuery) || constrain(input.userQuestion);
   let currentSubject = sanitizeSearchSubject(input.initialSubject || '');
   let currentRelated = (input.initialRelatedQueries ?? [])
-    .map(q => sanitizeSearchQuery(q))
+    .map(constrain)
     .filter(q => q && q.toLowerCase() !== currentQuery.toLowerCase());
 
   let cumulativeSources: EvidenceSource[] = [];
   let bestUsableResult: ToolResult | null = null;
   let bestScore = -1;
+  const focus = topicTerms(`${input.initialQuery} ${input.userQuestion}`);
+  let lastDigest = '';
   let lastResult: ToolResult = {
     status: 'no_evidence',
     userMessage: 'No matching evidence found in visited websites',
@@ -861,16 +866,23 @@ export async function executeWebSearchWithRetries(
 
     const toolArgs: { query: string; subject?: string; related_queries?: string[]; max_sites: number } = {
       query: currentQuery,
-      max_sites: 30,
+      max_sites: Math.min(30, initialSize * attempt),
+      related_queries: [...new Set([currentQuery, ...currentRelated])].slice(0, 4),
       ...(currentSubject ? { subject: currentSubject } : {}),
-      ...(currentRelated.length ? { related_queries: [currentQuery, ...currentRelated].slice(0, 10) } : {}),
     };
 
-    const result = await input.executeSearch(toolArgs, searchTurnState, {
-      attempt,
-      maxAttempts,
-      previousSources: cumulativeSources,
-    });
+    let result: ToolResult;
+    try {
+      result = await input.executeSearch(toolArgs, searchTurnState, {
+        attempt,
+        maxAttempts,
+        previousSources: cumulativeSources,
+      });
+    } catch (error) {
+      if (input.signal.aborted || /cancel/i.test(String(error))) throw error;
+      lastResult = { status: 'unavailable', content: '' };
+      break;
+    }
     if (input.signal.aborted) {
       throw new Error('Request cancelled');
     }
@@ -878,12 +890,21 @@ export async function executeWebSearchWithRetries(
     lastResult = result;
     cumulativeSources = mergeUniqueSources(cumulativeSources, result.sources);
 
-    if (result.status === 'ok' || result.status === 'partial') {
-      const stats = summarizeScrapedEvidence(result.content);
-      const score = stats.pagesCount * 1000 + stats.totalChars;
-      if (stats.pagesCount > 0 && score >= bestScore) {
+    const pages = result.status === 'ok' || result.status === 'partial'
+      ? readWebPassages({ ...result, sources: cumulativeSources }) : [];
+    const digest = pages.map(p => p.text).join('\n');
+    if (digest && digest === lastDigest) break;
+    const candidate = { ...result, sources: pages.map(p => p.source) };
+    if (digest) {
+      lastDigest = digest;
+      const score = matchingTerms(focus, digest);
+      if (score >= bestScore) {
         bestScore = score;
-        bestUsableResult = result;
+        bestUsableResult = candidate;
+      }
+      if (initialSize === 5 && hasMatchingReleaseDates(input.userQuestion, pages, currentSubject)) {
+        bestUsableResult = candidate;
+        break;
       }
     }
 
@@ -891,13 +912,11 @@ export async function executeWebSearchWithRetries(
       break;
     }
 
-    if (result.status === 'unavailable' && areAllDiscoveryEnginesCoolingDown() && !bestUsableResult) {
+    if (result.status === 'unavailable' && areAllDiscoveryEnginesCoolingDown()) {
       break;
     }
 
-    const hasUsablePages =
-      (result.status === 'ok' || result.status === 'partial') &&
-      summarizeScrapedEvidence(result.content).pagesCount > 0;
+    const hasUsablePages = pages.length > 0;
     input.onRetryProgress?.({
       stage: 'web_search',
       statusLabel: hasUsablePages ? 'Checking if more details are needed' : 'Refining search query',
@@ -916,31 +935,31 @@ export async function executeWebSearchWithRetries(
       triedQueries,
       toolResultStatus: result.status,
       toolResultContent: result.content,
-      sourcesCount: cumulativeSources.length,
+      sourcesCount: pages.length,
+      passages: pages,
+      contextLimit: input.contextLimit,
       timestamp: input.timestamp,
       signal: input.signal,
     });
 
     if (assessment.sufficient) {
+      bestUsableResult = candidate;
       break;
     }
 
-    const nextQ = sanitizeSearchQuery(assessment.nextQuery);
+    const nextQ = constrain(assessment.nextQuery);
     if (!nextQ || seenQueryKeys.has(nextQ.toLowerCase())) {
       break;
     }
 
     currentQuery = nextQ;
     currentSubject = assessment.nextSubject;
-    currentRelated = assessment.nextRelatedQueries.filter(
+    currentRelated = assessment.nextRelatedQueries.map(constrain).filter(
       q => q && !seenQueryKeys.has(q.toLowerCase()) && q.toLowerCase() !== nextQ.toLowerCase()
     );
   }
 
-  const resolvedBase = bestUsableResult ?? lastResult;
-  const toolResult: ToolResult = cumulativeSources.length
-    ? { ...resolvedBase, sources: cumulativeSources }
-    : resolvedBase;
+  const toolResult = bestUsableResult ?? lastResult;
 
   return {
     toolResult,

@@ -4,6 +4,7 @@ import type { EvidenceSource } from '../../agentCore/types';
 import {
   coversSubject,
   matchingTerms,
+  publisherBonus,
   splitHttpsUrl,
   words,
   type ScrapedWebPage,
@@ -174,7 +175,7 @@ export function fuseCrossSiteEvidence(
   for (let pIdx = 0; pIdx < pages.length; pIdx += 1) {
     const page = pages[pIdx];
     const body = page.text.trim();
-    if (body.length < 80) continue;
+    if (body.length < 24 || isBoilerplateChunk(body)) continue;
     const fullContext = `${page.title} ${body}`;
     if (!overview && (!coversSubject(fullContext, terms, subject) || matchingTerms(terms, fullContext) === 0)) {
       continue;
@@ -191,6 +192,7 @@ export function fuseCrossSiteEvidence(
     const verifiedIdx = verifiedPages.length;
     verifiedPages.push(page);
     const freshness = extractFreshnessBoost(body, nowMs);
+    const publisher = publisherBonus(host, subject);
     const chunks = chunkText(body, 750);
     const titleCovers = overview || coversSubject(page.title, terms, subject);
 
@@ -227,12 +229,12 @@ export function fuseCrossSiteEvidence(
         simhash: computeSimHash64(chunk.text),
         freq,
         length: Math.max(1, tokens.length),
-        baseScore: freshness + subjectExactBoost + titleBoost,
+        baseScore: freshness + publisher + subjectExactBoost + titleBoost,
       });
       addedForPage += 1;
     }
 
-    if (addedForPage === 0 && chunks.length > 0) {
+    if (addedForPage === 0 && chunks.length > 0 && !isBoilerplateChunk(chunks[0].text)) {
       const opening = chunks[0].text;
       rawPassages.push({
         pageIndex: verifiedIdx,

@@ -82,10 +82,10 @@ export function buildToolsSummary(
   if (mode === 'router') {
     return [
       'Tools:',
-      '- search(q,s): web search (q=2-8 clean keywords, s=1-3 entity words)',
-      '- read(url): read a specific https URL',
-      '- recall(q): search saved offline pages',
-      '- direct: general knowledge, coding, math, writing, chat, or context follow-ups',
+      '- search(q,s): current facts or requested lookup',
+      '- read(url): supplied HTTPS link',
+      '- recall(q): saved pages',
+      '- direct: stable facts, writing, coding, chat',
     ].join('\n');
   }
   return toolsEnabled ? 'Tools: web_search, web_read, web_recall' : 'Tools: off';

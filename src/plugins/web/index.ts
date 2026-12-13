@@ -641,7 +641,11 @@ async function search(input: Record<string, JsonValue>, context: ToolContext): P
     const recordScrapedPage = (page: ScrapedWebPage): boolean => {
       if (page.httpStatus === 202 || isBlockedSearchPage(page) || isJavaScriptShell(page)) return false;
       const body = page.text.trim();
-      if (body.length < 80) return false;
+      if (body.length < 24) return false;
+      if (siteDomain) {
+        const host = splitHttpsUrl(page.url).host;
+        if (host !== siteDomain && !host.endsWith(`.${siteDomain}`)) return false;
+      }
       const canonPageUrl = (() => {
         try {
           return canonicalizeUrl(page.url);

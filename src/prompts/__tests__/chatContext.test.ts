@@ -1,6 +1,7 @@
 import type { ChatMessage } from '../../services/chatStorageService';
 import { planChatTurn, prepareChatHistory, withContextRetry } from '../chatContext';
 import { buildSessionSeedHistory, estimateChatTokens } from '../contextBuilders';
+import { readWebPassages } from '../webEvidence';
 
 const user = (text: string): ChatMessage => ({ id: 'u', role: 'user', text });
 const reply = (text: string, id = 'a'): ChatMessage => ({ id, role: 'assistant', text });
@@ -20,6 +21,33 @@ function total(plan: ReturnType<typeof planChatTurn>) {
 }
 
 describe('bounded chat context', () => {
+  it('keeps citations in evidence order, shares space and drops unused URLs on retry', () => {
+    const sources = ['a', 'b', 'c', 'd', 'e'].map(id => ({
+      id, title: id, url: `https://${id}.example.org/${'long-path'.repeat(30)}`, fetchedAt: '',
+    }));
+    const pages = sources.slice(1).reverse().map(s => ({
+      url: s.url, text: 'Unrelated background. '.repeat(120) + `Opening date is July 1 for ${s.id}.`,
+    }));
+    const passages = readWebPassages({ status: 'ok', sources, content: JSON.stringify({ pages }) });
+    const turn = { ...prepareChatHistory([]), mode: 'chat_grounded' as const, question: 'Opening date?', context, passages };
+    const full = planChatTurn(turn, 1024);
+    const compact = planChatTurn(turn, 1024, true);
+    expect(full.sources?.map(s => s.id)).toEqual(['e', 'd', 'c', 'b']);
+    expect(full.prompt).toContain('July 1 for b');
+    expect(full.prompt).not.toContain('https://');
+    expect(compact.sources?.length).toBeLessThan(full.sources!.length);
+    expect(compact.sources?.[0].id).toBe('e');
+    expect(compact.prompt).toContain('[1] e.example.org');
+    expect(total(full)).toBeLessThanOrEqual(1024);
+  });
+
+  it('binds saved and single page evidence and ignores malformed content', () => {
+    const source = { id: 'x', title: 'Page', url: 'https://x.example.org', fetchedAt: '' };
+    const read = (content: string) => readWebPassages({ status: 'ok', sources: [source], content });
+    expect(read('Saved from https://x.example.org: Hello')).toEqual([{ source, text: 'Hello' }]);
+    expect(read(JSON.stringify({ url: source.url, evidence: 'Hello' }))).toEqual([{ source, text: 'Hello' }]);
+    expect(read('{"pages":[')).toEqual([]);
+  });
   it('keeps the most recent complete exchange after thousands of messages', () => {
     const messages = Array.from({ length: 2000 }, (_, i) => [
       user(`Question ${i}`), reply('Long reply '.repeat(80)),

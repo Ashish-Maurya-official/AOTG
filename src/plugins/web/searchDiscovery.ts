@@ -230,9 +230,22 @@ export function matchingTerms(terms: string[], text: string): number {
 }
 
 export function coversSubject(text: string, terms: string[], subject: string[]): boolean {
-  if (subject.length) return matchingTerms(subject, text) === subject.length;
+  if (subject.length) {
+    const hits = matchingTerms(subject, text);
+    if (hits === subject.length) return true;
+    // Allow a missing generic descriptor, never a different model, place or version.
+    const core = subject.filter(term => !/^(?:news|weather|forecast|price|details|official|मौसम|समाचार)$/.test(term));
+    return core.length >= 1 && core.length < subject.length && matchingTerms(core, text) === core.length;
+  }
   const identifiers = terms.filter(term => !BROAD_TERMS.has(term));
   return !identifiers.length || matchingTerms(identifiers, text) > 0;
+}
+
+// Small tie-breaker only. A matching domain alone cannot qualify a passage.
+export function publisherBonus(host: string, subject: string[]): number {
+  if (/\.(?:gov|gov\.[a-z]{2}|nic\.in)$/i.test(host)) return 1;
+  const labels = host.split('.');
+  return subject.some(term => term.length >= 4 && !BROAD_TERMS.has(term) && labels.includes(term)) ? 1 : 0;
 }
 
 export function matchesSearchProvider(actualUrl: string, expectedUrl: string): boolean {
@@ -353,7 +366,7 @@ export function rankAndDiversifyCandidates(
       matches * 4 +
       titleMatches * 2 +
       pathMatches +
-      rankBonus +
+      rankBonus + publisherBonus(host, subject) +
       Number(path.length > 1) * 0.25;
 
     const existing = byUrl.get(item.url);
@@ -625,7 +638,7 @@ export async function discoverSearchLinks(params: {
   }
 
   // Round 3: DDG page 3 chaining + Brave Search fallback when < 40 candidates.
-  if (candidates.length < 40 && Date.now() - startedAt < round3CutoffMs) {
+  if (candidates.length < Math.min(40, maxCandidates) && Date.now() - startedAt < round3CutoffMs) {
     const round3: DiscoveryRequestItem[] = [];
     const formsForRound3 = ddgNextForms.splice(0, 2);
     formsForRound3.forEach((entry, idx) => {

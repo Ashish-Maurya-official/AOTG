@@ -91,6 +91,7 @@ import { AlertCircleIcon, CheckCircleIcon, TaskStageIcon } from '../../component
 import {
     areToolsAvailable,
     clearToolActivity,
+    getToolsEnabled,
     initializeTools,
     setToolsEnabled,
     subscribeToolActivity,
@@ -109,6 +110,7 @@ import LLMService, {
     uriToLocalFilePath,
 } from '../../services/llmService';
 import { planChatTurn, prepareChatHistory, withContextRetry, type ChatTurn } from '../../prompts/chatContext';
+import { readWebPassages } from '../../prompts/webEvidence';
 import {
     estimateChatTokens,
     formatCurrentTimestamp,
@@ -122,7 +124,7 @@ import {
     buildSessionSummaryPrompts,
     buildSystemPrompt,
 } from '../../prompts/promptRegistry';
-import { executeWebSearchWithRetries, needsLiveWebSearch, routeUserTurn } from '../../routing/queryRouter';
+import { executeWebSearchWithRetries, needsLiveWebSearch, needsOnlineAccess, routeUserTurn } from '../../routing/queryRouter';
 import documentService from '../../services/documentService';
 import {
     loadExternalModelPaths,
@@ -197,28 +199,6 @@ const STREAMING_STAGE_LABELS: Record<TaskStageKind, string> = {
     summarizing: 'Bringing everything together',
     answering: 'Preparing your answer',
 };
-
-function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): string {
-    let formatted = rawContent;
-    try {
-        const parsed = JSON.parse(rawContent) as {
-            pages?: Array<{ url?: string; title?: string; text?: string }>;
-            url?: string;
-            title?: string;
-            evidence?: string;
-        };
-        if (Array.isArray(parsed.pages) && parsed.pages.length > 0) {
-            formatted = parsed.pages
-                .map((p, idx) => `[${idx + 1}] ${p.title || p.url || 'Source'} (${p.url || ''})\n${p.text || ''}`)
-                .join('\n\n');
-        } else if (typeof parsed.evidence === 'string') {
-            formatted = `[1] ${parsed.title || parsed.url || 'Source'} (${parsed.url || ''})\n${parsed.evidence}`;
-        }
-    } catch {
-        // Already plain/formatted passages (e.g., cross-site fusion or web_recall).
-    }
-    return formatted.length <= maxChars ? formatted : `${formatted.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
 
 // --- Static Constants ---
 const EXPANDED_WIDTH = width * 0.9;
@@ -692,6 +672,12 @@ const HomePage = ({
     const [isProcessingDocument, setIsProcessingDocument] = useState(false);
     const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
     const [toolsEnabled, setToolsEnabledState] = useState(false);
+    const [showOnlineChoice, setShowOnlineChoice] = useState(false);
+    const onlineChoiceRef = useRef<((enable: boolean) => void) | null>(null);
+    const declinedSessionRef = useRef<string | null>(null);
+    const webTurnRef = useRef<AbortController | null>(null);
+    const handleEnableSearch = useCallback(() => onlineChoiceRef.current?.(true), []);
+    const handleContinueOffline = useCallback(() => onlineChoiceRef.current?.(false), []);
     const [chatToolActivity, setChatToolActivity] = useState<ToolActivity | undefined>(undefined);
     const [streamingAssistantId, setStreamingAssistantId] = useState<string | null>(null);
     const streamedTextRef = useRef('');
@@ -715,13 +701,18 @@ const HomePage = ({
 
     useEffect(() => {
         if (!areToolsAvailable) return undefined;
-        const unsubEnabled = subscribeToolsEnabled(setToolsEnabledState);
+        const unsubEnabled = subscribeToolsEnabled(enabled => {
+            if (enabled) declinedSessionRef.current = null;
+            else webTurnRef.current?.abort();
+            setToolsEnabledState(enabled);
+        });
         const unsubActivity = subscribeToolActivity((activity) => {
             if (activity.mode === 'chat') {
                 turnToolActivityRef.current = activity.state === 'idle' ? null : activity;
             }
         });
         return () => {
+            turnAbortControllerRef.current?.abort();
             unsubEnabled();
             unsubActivity();
         };
@@ -1858,7 +1849,8 @@ const HomePage = ({
         turnToolActivityRef.current = null;
         dispatch(setIsGenerating(true));
 
-        const canUseTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
+        const supportsWeb = areToolsAvailable && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
+        let canUseTools = toolsEnabled && supportsWeb;
         const activePersonalization = personalizationOverride ?? personalizationRef.current;
         const personalizationKey = getPersonalizationDigest(activePersonalization);
         const personalizationSummary = formatPersonalizationContext(activePersonalization, 420);
@@ -1874,6 +1866,45 @@ const HomePage = ({
         };
 
         try {
+            if (!attachment && !canUseTools && needsOnlineAccess(query, recent.pending)) {
+                if (!supportsWeb) {
+                    await appendAssistantMessage(areToolsAvailable
+                        ? 'Choose an instruct model to check this online, or paste the details here.'
+                        : 'Web access isn’t available on this device. Paste the relevant details and I can help.');
+                    return;
+                }
+                if (declinedSessionRef.current !== sessionId) {
+                    const enable = await new Promise<boolean>(resolve => {
+                        const cancel = () => onlineChoiceRef.current?.(false);
+                        onlineChoiceRef.current = choice => {
+                            turnController.signal.removeEventListener('abort', cancel);
+                            onlineChoiceRef.current = null;
+                            setShowOnlineChoice(false);
+                            resolve(choice);
+                        };
+                        turnController.signal.addEventListener('abort', cancel);
+                        setShowOnlineChoice(true);
+                    });
+                    if (turnController.signal.aborted || isSuperseded()) return;
+                    const confirmed = enable && await confirmOnlineTools();
+                    if (turnController.signal.aborted || isSuperseded()) return;
+                    if (confirmed) {
+                        await setToolsEnabled(true);
+                        if (turnController.signal.aborted || isSuperseded()) return;
+                        canUseTools = true;
+                    } else {
+                        declinedSessionRef.current = sessionId;
+                    }
+                }
+                if (!canUseTools) {
+                    await appendAssistantMessage('I can’t check that offline. You can paste the details here or turn on Online Tools from the + menu.');
+                    return;
+                }
+            }
+            const contextLimit = canUseTools && !attachment
+                ? Math.min(inferencePrefs.contextCap, (await LLMService.getContextUsage()).maxTokens || selectedModel.maxContextLength || 1024)
+                : inferencePrefs.contextCap;
+            if (turnController.signal.aborted || isSuperseded()) return;
             if (!isImageAttachment && !isAudioAttachment && !isDocumentAttachment) {
                 setChatToolActivity({
                     requestId: assistantMsgId,
@@ -1896,6 +1927,8 @@ const HomePage = ({
             const decision = await routeUserTurn({
                 query,
                 messages: recent.history,
+                pending: recent.pending,
+                contextLimit,
                 excludeMessageId: userMessage.id,
                 toolsEnabled: canUseTools,
                 hasImage: isImageAttachment,
@@ -1913,7 +1946,7 @@ const HomePage = ({
 
             let runDirect = decision.route === 'direct';
             if (decision.route === 'clarify') {
-                if (decision.clarifyPrompt && needsLiveWebSearch(query)) {
+                if (decision.clarifyPrompt) {
                     await saveReply(decision.clarifyPrompt);
                     return;
                 }
@@ -1928,6 +1961,7 @@ const HomePage = ({
                 question: string,
                 evidence?: string,
                 reuse = false,
+                passages?: ChatTurn['passages'],
             ) => {
                 const usage = await LLMService.getContextUsage();
                 const observed = observedLimitRef.current;
@@ -1937,7 +1971,7 @@ const HomePage = ({
                     observed?.modelId === selectedModel.id ? observed.tokens : Infinity,
                 );
                 const turn: ChatTurn = {
-                    ...recent, mode, question, evidence,
+                    ...recent, mode, question, evidence, passages,
                     context: {
                         timestamp: mode === 'chat_grounded' ? formatCurrentTimestamp() : timestamp,
                         toolsEnabled: mode !== 'chat_direct' && canUseTools,
@@ -1951,6 +1985,11 @@ const HomePage = ({
                         observedLimitRef.current = { modelId: selectedModel.id, tokens: maxTokens };
                     }
                     const plan = planChatTurn(turn, maxTokens, compact);
+                    if (plan.sources && localToolActivity) {
+                        localToolActivity = { ...localToolActivity, sources: plan.sources };
+                        turnToolActivityRef.current = localToolActivity;
+                        setChatToolActivity({ ...localToolActivity, stage: 'answering', state: 'running', statusLabel: 'Writing your answer' });
+                    }
                     droppedMessages = plan.seed.droppedMessages;
                     const keepLive = reuse && !compact && !recent.pending.length && usage.tokenCount > 0 &&
                         usage.tokenCount + estimateChatTokens(plan.prompt) + plan.reserve < maxTokens;
@@ -1977,6 +2016,10 @@ const HomePage = ({
             };
 
             if (!runDirect && (decision.route === 'search' || decision.route === 'read' || decision.route === 'recall')) {
+                if (decision.route !== 'recall') {
+                    webTurnRef.current = turnController;
+                    if (!canUseTools || !(await getToolsEnabled()) || cancelled()) return;
+                }
                 conversationMetaRef.current = null;
                 const toolName =
                     decision.route === 'search'
@@ -2027,6 +2070,7 @@ const HomePage = ({
                 setChatToolActivity(runningActivity);
 
                 const registry = await initializeTools();
+                if (cancelled()) return;
                 const updateToolProgress = (
                     { stage, statusLabel, detail, progressRatio, activeUrl, activeIconUrl, visitingSites, sources }: ToolProgressUpdate,
                     baseSources?: EvidenceSource[]
@@ -2058,6 +2102,7 @@ const HomePage = ({
                         ? (
                             await executeWebSearchWithRetries({
                                 userQuestion: query,
+                                contextLimit,
                                 initialQuery: decision.query,
                                 initialSubject: decision.subject,
                                 initialRelatedQueries: decision.relatedQueries,
@@ -2090,6 +2135,7 @@ const HomePage = ({
                             onProgress: (update) => updateToolProgress(update),
                         });
 
+                if (webTurnRef.current === turnController) webTurnRef.current = null;
                 const resultState: ToolActivity['state'] =
                     toolResult.status === 'ok'
                         ? 'complete'
@@ -2108,50 +2154,28 @@ const HomePage = ({
 
                 if (turnController.signal.aborted || isSuperseded()) return;
 
-                if (toolResult.status === 'unavailable' || toolResult.status === 'no_evidence') {
-                    if (decision.route === 'search' && !needsLiveWebSearch(query)) {
+                const passages = readWebPassages(toolResult);
+                if (!passages.length || toolResult.status === 'unavailable' || toolResult.status === 'no_evidence') {
+                    if (decision.route === 'search' && !needsLiveWebSearch(query) && !needsLiveWebSearch(decision.query)) {
                         localToolActivity = null;
                         turnToolActivityRef.current = null;
                         runDirect = true;
                     } else {
                         setChatToolActivity(localToolActivity);
-                        const gapCopy = toolResult.userMessage
-                            ? `${toolResult.userMessage}. ${toolResult.content}`
-                            : toolResult.content;
+                        const gapCopy = decision.route === 'recall'
+                            ? 'I couldn’t find that in your saved pages. Which page or topic did you mean?'
+                            : decision.route === 'read'
+                                ? 'I couldn’t read that page. Paste the relevant section here and I can help.'
+                                : toolResult.status === 'unavailable'
+                                    ? 'I couldn’t reach the sources right now. Try again shortly or share a link.'
+                                    : 'I couldn’t verify that detail. Can you share a source or a more specific name?';
                         await appendAssistantMessage(gapCopy, undefined, localToolActivity);
                         return;
                     }
                 }
 
                 if (!runDirect && localToolActivity) {
-                const srcCount = localToolActivity.sources.length;
-                setChatToolActivity({
-                    ...localToolActivity,
-                    stage: 'summarizing',
-                    statusLabel: srcCount > 0 ? 'Making sense of the details' : 'Organizing findings',
-                    detail: srcCount
-                        ? `Preparing answer from ${srcCount} verified ${srcCount === 1 ? 'source' : 'sources'}`
-                        : 'Organizing verified findings',
-                    activeUrl: undefined,
-                    activeIconUrl: undefined,
-                    visitingSites: undefined,
-                    progressRatio: 0.96,
-                    state: 'running',
-                });
-
-                    const verifiedSources = formatVerifiedSourcesForPrompt(toolResult.content, inferencePrefs.contextCap * 3);
-                setChatToolActivity({
-                    ...localToolActivity,
-                    stage: 'answering',
-                    statusLabel: 'Bringing everything together',
-                    activeUrl: undefined,
-                    activeIconUrl: undefined,
-                    visitingSites: undefined,
-                    progressRatio: 0.98,
-                    state: 'running',
-                });
-                    response = await generateTurn('chat_grounded', query || 'Summarize the verified sources.',
-                        `Verified Sources:\n${verifiedSources}`);
+                    response = await generateTurn('chat_grounded', query || 'Summarize the sources.', undefined, false, passages);
                 }
             } else if ((decision.route === 'vision' || decision.route === 'audio') && attachment) {
                 conversationMetaRef.current = null;
@@ -2414,6 +2438,7 @@ const HomePage = ({
             if (turnAbortControllerRef.current === turnController) {
                 turnAbortControllerRef.current = null;
             }
+            if (webTurnRef.current === turnController) webTurnRef.current = null;
             if (!isSuperseded()) {
                 setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
                 resetStreamedText();
@@ -2996,6 +3021,7 @@ const HomePage = ({
         [isDark],
     );
 
+    const choiceTextStyle = useMemo(() => [styles.autoUnloadActionText, { color: colors.text }], [colors.text]);
     const liveStreamingSplit = useMemo(
         () => splitSourceFooter(streamedText),
         [streamedText]
@@ -3020,7 +3046,7 @@ const HomePage = ({
             : (chatToolActivity?.statusLabel || STREAMING_STAGE_LABELS[liveHeaderStage]);
 
     const liveAssistantMessage: ChatMessage | null = useMemo(() => {
-        if (!streamingAssistantId && !isGenerating) return null;
+        if (showOnlineChoice || (!streamingAssistantId && !isGenerating)) return null;
         return {
             id: streamingAssistantId || 'streaming-active',
             role: 'assistant',
@@ -3029,7 +3055,7 @@ const HomePage = ({
             backend: currentBackendName,
             ...(chatToolActivity ? { toolActivity: chatToolActivity } : {}),
         };
-    }, [chatToolActivity, currentBackendName, isGenerating, selectedModel.name, streamedText, streamingAssistantId]);
+    }, [chatToolActivity, currentBackendName, isGenerating, selectedModel.name, streamedText, streamingAssistantId, showOnlineChoice]);
 
     const liveTurnId = useMemo(() => {
         if (!liveAssistantMessage) return null;
@@ -3209,6 +3235,19 @@ const HomePage = ({
                                         />
                                     );
                                 })}
+                                {showOnlineChoice && (
+                                    <View style={styles.onlineChoice} accessibilityLiveRegion="polite">
+                                        <Text style={choiceTextStyle}>I need web access to check this. Enable online tools?</Text>
+                                        <View style={styles.autoUnloadActionsRow}>
+                                            <Pressable testID="chat-enable-search" accessibilityRole="button" onPress={handleEnableSearch} style={autoUnloadActionPillStyle}>
+                                                <Text style={choiceTextStyle}>Enable online tools</Text>
+                                            </Pressable>
+                                            <Pressable testID="chat-continue-offline" accessibilityRole="button" onPress={handleContinueOffline} style={autoUnloadActionPillStyle}>
+                                                <Text style={choiceTextStyle}>Continue offline</Text>
+                                            </Pressable>
+                                        </View>
+                                    </View>
+                                )}
                             </ScrollView>
                             <LinearGradient
                                 colors={[
@@ -3802,6 +3841,7 @@ const styles = StyleSheet.create({
     chatScrollContent: {
         gap: 18,
     },
+    onlineChoice: { paddingHorizontal: 16, gap: 12 },
     chatScrollContentTablet: {
         width: '100%',
         maxWidth: 760,
