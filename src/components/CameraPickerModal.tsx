@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
-    Alert,
     AppState,
     Dimensions,
     Modal,
@@ -11,6 +10,7 @@ import {
     useWindowDimensions,
     View,
 } from 'react-native';
+import { notifyAlert } from '../services/appNotificationService';
 import CameraPickerView, {
     CameraErrorEvent,
     MediaCapturedEvent,
@@ -142,7 +142,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
             setPermissionState('denied');
             return;
         }
-        Alert.alert('Camera Error', message || 'Unable to access camera hardware.', [{ text: 'OK' }]);
+        notifyAlert('Camera Error', message || 'Unable to access camera hardware.', [{ text: 'OK' }]);
     }, []);
 
     const handleOpenSettings = useCallback(() => {

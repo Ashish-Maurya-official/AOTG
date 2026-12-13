@@ -1,7 +1,6 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     AppState,
-    Alert,
     Dimensions,
     LayoutChangeEvent,
     Linking,
@@ -1477,10 +1476,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
 function openPrivacyPolicy() {
     const summary = 'Chats, attachments and personal memories are stored locally. Purging chats keeps memories. Downloads, web tools and requested remote images contact external services. OCR runs locally and ML Kit sends usage metrics. Optional external speech recognition can send audio to your speech provider. Android speech synthesis may process replies remotely. Reports include your chosen reason and edited excerpt.';
     if (!serviceConfigured) {
-        Alert.alert('AOTG privacy policy', summary + ' The public policy and reporting service are not connected in this build.');
+        notifyAlert('AOTG privacy policy', summary + ' The public policy and reporting service are not connected in this build.', [{ text: 'OK' }]);
         return;
     }
-    Linking.openURL(PRIVACY_URL).catch(() => Alert.alert('AOTG privacy policy', summary));
+    Linking.openURL(PRIVACY_URL).catch(() => notifyAlert('AOTG privacy policy', summary, [{ text: 'OK' }]));
 }
 
 export default memo(SettingsPage);

@@ -237,14 +237,15 @@ export const notifyAlert = (
     }
 
     const resolvedButtons = buttons ?? [];
-    const isSimpleNotice =
-        resolvedButtons.length === 0 ||
-        (resolvedButtons.length === 1 && typeof resolvedButtons[0]?.onPress !== 'function');
+    const isLongMessage = (message?.length ?? 0) > 140;
+    const isSimpleToastNotice = resolvedButtons.length === 0 && !isLongMessage;
 
-    if (isSimpleNotice) {
+    if (isSimpleToastNotice) {
         showAppToast({ title, message });
         return;
     }
+
+    const dialogButtons = resolvedButtons.length > 0 ? resolvedButtons : [{ text: 'OK' }];
 
     emitNotification({
         kind: 'dialog',
@@ -252,9 +253,9 @@ export const notifyAlert = (
             id: ++nextNotificationId,
             title,
             message,
-            buttons: resolvedButtons,
+            buttons: dialogButtons,
             cancelable: options?.cancelable !== false,
-            tone: inferNotificationTone(title, message, resolvedButtons),
+            tone: inferNotificationTone(title, message, dialogButtons),
             onDismiss: options?.onDismiss,
         },
     });

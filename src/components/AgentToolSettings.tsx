@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, StyleSheet, Switch, Text, View } from 'react-native';
+import { StyleSheet, Switch, Text, View } from 'react-native';
 import { areToolsAvailable, getToolsEnabled, initializeTools, setToolsEnabled } from '../agentCore/toolRuntime';
 import type { AgentPlugin } from '../agentCore/types';
+import { notifyAlert } from '../services/appNotificationService';
 import { useTheme } from '../theme/ThemeProvider';
 import { useSelector } from 'react-redux';
 import type { RootState } from '../store/store';
@@ -71,7 +72,7 @@ const AgentToolSettings = memo(({ embedded = false }: AgentToolSettingsProps) =>
     try {
       await setToolsEnabled(value);
       setEnabled(value);
-    } catch { Alert.alert('Could not save', 'Please try again.'); }
+    } catch { notifyAlert('Could not save', 'Please try again.', [{ text: 'OK' }]); }
     finally { setSaving(false); }
   }, []);
   const renderPlugin = useCallback((plugin: AgentPlugin) => plugin.Settings ? <plugin.Settings key={plugin.id} /> : null, []);

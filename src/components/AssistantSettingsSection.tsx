@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Alert,
   AppState,
   Linking,
   Modal,
@@ -467,7 +466,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       );
       if (micResult !== PermissionsAndroid.RESULTS.GRANTED) {
         if (micResult === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-          Alert.alert(
+          notifyAlert(
             'Microphone Permission Required',
             'Allow Microphone permission in Android Settings to use hands-free Assistant Mode.',
             [
@@ -534,7 +533,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         }
 
         const accepted = await new Promise<boolean>(resolve => {
-          Alert.alert('Enable background microphone access?',
+          notifyAlert('Enable background microphone access?',
             'AOTG listens for wake phrases on this device even when minimized or the screen is locked. Unlock to start a conversation. After activation, transcripts are saved on the device. Use Stop in the notification to end all listening.',
             [
               { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
@@ -630,7 +629,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const handleToggleToolsBg = useCallback(
     async (val: boolean) => {
       if (val) {
-        Alert.alert(
+        notifyAlert(
           'Enable Online Tools?',
           `${onlineDisclosure}\n\nAllow searches during background voice conversations too?`,
           [
@@ -667,7 +666,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       }
       await persistAssistantConfig({ toolsEnabledInBackground: val }, val);
     },
-    [cfg, dispatch, globalToolsEnabled, inferencePrefs.contextCap, inferencePrefs.responseTone, persistAssistantConfig],
+    [cfg, dispatch, inferencePrefs.contextCap, inferencePrefs.responseTone, persistAssistantConfig],
   );
 
   const handleSelectModel = useCallback(

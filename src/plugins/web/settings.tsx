@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, NativeEventEmitter, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { NativeEventEmitter, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useTheme } from '../../theme/ThemeProvider';
+import { notifyAlert } from '../../services/appNotificationService';
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
 
 interface SavedSourceItem {
@@ -189,7 +190,7 @@ const WebSettings = memo(() => {
   }, [refreshSavedState]);
 
   const confirmRemoveSource = useCallback((item: SavedSourceItem) => {
-    Alert.alert('Remove saved source?', item.title || item.url, [
+    notifyAlert('Remove saved source?', item.title || item.url, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Remove', style: 'destructive', onPress: () => removeSource(item.url) },
     ]);
@@ -205,7 +206,7 @@ const WebSettings = memo(() => {
     }
   }, []);
 
-  const confirmClear = useCallback(() => Alert.alert('Clear saved sources?', 'This deletes all saved passages and cancels any queued save.', [
+  const confirmClear = useCallback(() => notifyAlert('Clear saved sources?', 'This deletes all saved passages and cancels any queued save.', [
     { text: 'Cancel', style: 'cancel' }, { text: 'Clear', style: 'destructive', onPress: clear },
   ]), [clear]);
 

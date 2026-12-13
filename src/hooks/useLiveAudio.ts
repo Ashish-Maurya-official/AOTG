@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
+import { AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
@@ -686,7 +686,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       let allowExternalSpeech = false;
       if (caps.localSpeechAvailable === false && caps.canStreamPipeStt) {
         allowExternalSpeech = await new Promise<boolean>(resolve => {
-          Alert.alert('Use your Android speech service?',
+          notifyAlert('Use your Android speech service?',
             'On-device recognition is unavailable. For this conversation your Android speech provider may send microphone audio to its servers for transcription, including while Live Talk is minimized. Wake listening never uses this fallback.',
             [
               { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
