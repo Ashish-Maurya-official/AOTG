@@ -231,6 +231,21 @@ internal class SpeechModelManager(private val context: Context) {
             return@withContext Result.success("Already installed")
         }
 
+        val estimatedRequired = when (spec.packageKind) {
+            PackageKind.TAR_BZ2_PER_VOICE ->
+                findVoiceSpec(spec.id, targetVoiceId)?.perVoiceArchiveBytes ?: spec.estimatedBytes
+            else -> spec.estimatedBytes
+        }
+        val availableDiskBytes = com.ashish.technologies.aotg.MemoryModule.readAvailableDiskBytes(getModelsRootDir())
+        if (estimatedRequired > 0L && !com.ashish.technologies.aotg.services.ModelDownloadHelpers.hasEnoughDiskSpace(availableDiskBytes, estimatedRequired)) {
+            val errMsg = com.ashish.technologies.aotg.services.ModelDownloadHelpers.formatInsufficientDiskMessage(
+                availableDiskBytes,
+                estimatedRequired
+            )
+            onProgress(DownloadProgress(spec.id, "error", 0L, estimatedRequired, 0, error = errMsg))
+            return@withContext Result.failure(IOException(errMsg))
+        }
+
         val session = ActiveDownload()
         if (activeDownloads.putIfAbsent(spec.id, session) != null) {
             return@withContext Result.failure(IllegalStateException("Download already in progress for $label"))

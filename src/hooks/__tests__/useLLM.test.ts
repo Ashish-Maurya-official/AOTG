@@ -206,4 +206,43 @@ describe('useLLM turn isolation and stale callback guards', () => {
 
     hook.unmount();
   });
+
+  it('allows final onGenerationComplete to flush partial text after stopGeneration()', async () => {
+    let onToken1!: (ev: { token: string; text: string; isFinished: boolean }) => void;
+    let onComplete1!: (ev: { fullText: string; isFinished: boolean }) => void;
+
+    service.startGeneration.mockImplementationOnce(async (_prompt, onTok, onComp) => {
+      onToken1 = onTok!;
+      onComplete1 = onComp!;
+      return jest.fn();
+    });
+
+    const hook = mountHook();
+    await act(async () => {});
+
+    let genPromise!: Promise<string>;
+    act(() => {
+      genPromise = hook.get().generate('long answer');
+    });
+    await act(async () => {});
+
+    act(() => {
+      onToken1({ token: 'Partial', text: 'Partial ', isFinished: false });
+      onToken1({ token: 'output', text: 'Partial output', isFinished: false });
+    });
+
+    await act(async () => {
+      await hook.get().stopGeneration();
+    });
+
+    act(() => {
+      onComplete1({ fullText: 'Partial output saved', isFinished: true });
+    });
+
+    await expect(genPromise).resolves.toBe('Partial output saved');
+    expect(hook.get().streamedText).toBe('Partial output saved');
+    expect(mockReduxIsGenerating).toBe(false);
+
+    hook.unmount();
+  });
 });

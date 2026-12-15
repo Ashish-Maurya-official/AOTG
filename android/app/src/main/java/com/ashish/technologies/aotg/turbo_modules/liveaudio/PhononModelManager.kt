@@ -177,6 +177,28 @@ internal class PhononModelManager(private val context: Context) {
             minValidBytes = MIN_VOICE_BYTES,
         )
         val totalBytes = artifacts.sumOf { it.expectedBytes }
+        val remainingBytes = artifacts.sumOf { artifact ->
+            val f = File(modelRootDir, artifact.relativePath)
+            if (isArtifactValid(f, artifact.minValidBytes)) 0L else artifact.expectedBytes
+        }
+        val availableDiskBytes = com.ashish.technologies.aotg.MemoryModule.readAvailableDiskBytes(modelRootDir)
+        if (remainingBytes > 0L && !com.ashish.technologies.aotg.services.ModelDownloadHelpers.hasEnoughDiskSpace(availableDiskBytes, remainingBytes)) {
+            val msg = com.ashish.technologies.aotg.services.ModelDownloadHelpers.formatInsufficientDiskMessage(
+                availableDiskBytes,
+                remainingBytes
+            )
+            onProgress(
+                DownloadProgress(
+                    status = "error",
+                    percent = 0,
+                    downloadedBytes = 0L,
+                    totalBytes = totalBytes,
+                    error = msg,
+                ),
+            )
+            downloadInProgress.set(false)
+            return@withContext false
+        }
 
         var completedBeforeCurrent = 0L
         var lastEmitMs = 0L

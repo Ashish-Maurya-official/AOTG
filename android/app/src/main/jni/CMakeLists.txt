@@ -26,3 +26,16 @@ target_link_libraries(aotg_live_audio
     android
     log
 )
+
+add_library(aotg_memory SHARED
+    native_memory.cpp
+)
+
+target_compile_features(aotg_memory PUBLIC cxx_std_17)
+target_link_options(aotg_memory PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,-z,common-page-size=16384")
+
+target_link_libraries(aotg_memory
+    dl
+    android
+    log
+)

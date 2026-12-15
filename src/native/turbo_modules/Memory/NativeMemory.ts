@@ -9,8 +9,16 @@ export interface MemoryInfoResult {
   isLowMemory: boolean;
 }
 
+export interface PurgeAllocatorResult {
+  purged: boolean;
+  nativeHeapBeforeBytes: number;
+  nativeHeapAfterBytes: number;
+}
+
 export interface Spec extends TurboModule {
   getMemoryInfo(): Promise<MemoryInfoResult>;
+  purgeNativeAllocator?(): Promise<PurgeAllocatorResult>;
+  getFreeDiskBytes?(path?: string): Promise<number>;
 }
 
 export default TurboModuleRegistry.get<Spec>('DeviceMemory');

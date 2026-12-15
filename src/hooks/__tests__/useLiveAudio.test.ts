@@ -246,4 +246,89 @@ describe('useLiveAudio real-time STT and session synchronization', () => {
     });
     expect((mockServiceListeners.onTranscriptDelta || []).length).toBe(0);
   });
+
+  it('propagates isIncognitoRef when persisting live voice turns in empty incognito chats', async () => {
+    const testStore = configureStore({
+      reducer: {
+        liveTalk: liveTalkReducer,
+        llm: () => ({
+          selectedModelId: AVAILABLE_MODELS[0]?.id || 'qwen3_1_7b',
+          customModels: [],
+          modelStatuses: {},
+          preferredBackend: 'GPU',
+          activeBackend: 'GPU',
+          isGenerating: false,
+          inferencePrefs: {},
+        }),
+      },
+    });
+    mockUseDispatch.mockReturnValue(testStore.dispatch);
+    mockUseSelector.mockImplementation((sel) => sel(testStore.getState()));
+    mockGetSessionSnapshot.mockResolvedValue({
+      assistantMode: 'ACTIVE_CONVERSATION',
+      isActive: true,
+      standbyPaused: false,
+      launchTrigger: 'ui',
+      state: 'LISTENING',
+      vadBackend: 'silero_onnx',
+      ttsBackend: 'android_tts',
+      voiceId: 'easton',
+      activeRoute: 'speaker',
+      activeModelName: 'Qwen3-1.7B',
+      activeBackend: 'GPU',
+      aecEnabled: true,
+      isMuted: false,
+      vadSpeechActive: false,
+      language: 'auto',
+      activeTurnId: '',
+      activeTurnUserText: '',
+      activeTurnAssistantText: '',
+      sessionTurns: [],
+      pendingBackgroundTurns: [],
+      openRequested: false,
+    });
+
+    const Harness = () => {
+      const activeSessionIdRef = React.useRef<string | null>(null);
+      const isIncognitoRef = React.useRef<boolean>(true);
+      const messagesRef = React.useRef([]);
+      useLiveAudio({
+        activeSessionIdRef,
+        isIncognitoRef,
+        messagesRef,
+        onOpenModelSelector: jest.fn(),
+        onSessionTurnsPersisted: jest.fn(),
+      });
+      return null;
+    };
+
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(React.createElement(Harness));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      emit('onTurnCommitted', {
+        turnId: 'turn_incog_1',
+        userText: 'Secret question',
+        assistantText: 'Secret answer',
+        wasInterrupted: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockPersistLiveTurnToStorage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId: null,
+        isIncognito: true,
+      }),
+    );
+
+    act(() => {
+      tree.unmount();
+    });
+  });
 });

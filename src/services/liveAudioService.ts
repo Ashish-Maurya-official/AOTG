@@ -27,6 +27,7 @@ import type {
 import {
   ChatMessage,
   createSession,
+  isIncognitoSessionId,
   loadSessionById,
   saveActiveSessionId,
   saveSession,
@@ -142,6 +143,7 @@ export interface PersistLiveTurnParams {
   assistantText: string;
   modelName: string;
   backend: string;
+  isIncognito?: boolean;
 }
 
 export interface PersistLiveTurnResult {
@@ -323,8 +325,9 @@ class LiveAudioServiceImpl {
     const { systemInstruction, toolsEnabled = false, prefs, ...options } = config;
     return NativeLiveAudio.startSession({
       ...options,
+      toolsEnabled,
       spokenInstructions: this.buildSpokenInstructions(toolsEnabled, systemInstruction, prefs),
-    });
+    } as LiveAudioSessionConfig & { toolsEnabled: boolean });
   }
 
   public async getSessionSnapshot(): Promise<LiveSessionSnapshot | null> {
@@ -539,10 +542,14 @@ class LiveAudioServiceImpl {
 
       const combinedMessages = [...currentMessages, ...addedMessages];
       const firstMsg = combinedMessages[0];
-      const created = createSession(firstMsg, modelName, backend);
+      const created = createSession(firstMsg, modelName, backend, {
+        incognito: params.isIncognito ?? isIncognitoSessionId(sessionId),
+      });
       created.messages = combinedMessages;
       await saveSession(created);
-      await saveActiveSessionId(created.id);
+      if (!created.incognito) {
+        await saveActiveSessionId(created.id);
+      }
       return { sessionId: created.id, addedMessages };
     });
 

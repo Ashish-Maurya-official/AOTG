@@ -141,6 +141,7 @@ function useStrokeTraceProps(
   idleOpacity = 1,
 ) {
   return useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return {
         strokeDashoffset: 0,
@@ -169,6 +170,7 @@ function useOpacityPulseProps(
   idleOpacity = 1,
 ) {
   return useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { strokeOpacity: idleOpacity };
     }
@@ -269,6 +271,7 @@ export const RoutingStageIcon = memo(({
   const { clock, active } = useStageClock(animated, 2200);
 
   const originProps = useSafeAnimatedProps<CircleProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { strokeOpacity: 1 };
     }
@@ -276,17 +279,22 @@ export const RoutingStageIcon = memo(({
   });
 
   const destProps = useSafeAnimatedProps<CircleProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { strokeOpacity: 1 };
     }
     return { strokeOpacity: 0.42 + 0.58 * windowPulse(clock.value, 0.5, 0.98) };
   });
 
-  const baseTrackProps = useSafeAnimatedProps<PathProps>(() => ({
-    strokeOpacity: active.value === 0 ? 0.95 : 0.26,
-  }));
+  const baseTrackProps = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
+    return {
+      strokeOpacity: active.value === 0 ? 0.95 : 0.26,
+    };
+  });
 
   const signalProps = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { strokeDashoffset: 0, strokeOpacity: 0 };
     }
@@ -729,17 +737,26 @@ export const RecallSourcesStageIcon = memo(({
 }: StageIconProps) => {
   const { clock, active } = useStageClock(animated, 2100);
 
-  const botProps = useSafeAnimatedProps<PathProps>(() => ({
-    strokeOpacity: active.value === 0 ? 1 : 0.34 + 0.66 * windowPulse(clock.value, 0.0, 0.56),
-  }));
+  const botProps = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
+    return {
+      strokeOpacity: active.value === 0 ? 1 : 0.34 + 0.66 * windowPulse(clock.value, 0.0, 0.56),
+    };
+  });
 
-  const midProps = useSafeAnimatedProps<PathProps>(() => ({
-    strokeOpacity: active.value === 0 ? 1 : 0.34 + 0.66 * windowPulse(clock.value, 0.18, 0.74),
-  }));
+  const midProps = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
+    return {
+      strokeOpacity: active.value === 0 ? 1 : 0.34 + 0.66 * windowPulse(clock.value, 0.18, 0.74),
+    };
+  });
 
-  const topProps = useSafeAnimatedProps<PathProps>(() => ({
-    strokeOpacity: active.value === 0 ? 1 : 0.34 + 0.66 * windowPulse(clock.value, 0.38, 0.94),
-  }));
+  const topProps = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
+    return {
+      strokeOpacity: active.value === 0 ? 1 : 0.34 + 0.66 * windowPulse(clock.value, 0.38, 0.94),
+    };
+  });
 
   return (
     <StageIconFrame size={size}>
@@ -854,9 +871,12 @@ export const AnalyzeMediaStageIcon = memo(({
   const { clock, active } = useStageClock(animated, 2200);
   const unit = size / VIEWBOX_SIZE;
 
-  const sunProps = useSafeAnimatedProps<CircleProps>(() => ({
-    fillOpacity: active.value === 0 ? 1 : 0.55 + 0.45 * smoothWave(clock.value),
-  }));
+  const sunProps = useSafeAnimatedProps<CircleProps>(() => {
+    'worklet';
+    return {
+      fillOpacity: active.value === 0 ? 1 : 0.55 + 0.45 * smoothWave(clock.value),
+    };
+  });
 
   const scanStyle = useAnimatedStyle(() => {
     if (active.value === 0) {
@@ -921,13 +941,19 @@ export const AnalyzeAudioStageIcon = memo(({
 
   const headbandProps = useOpacityPulseProps(clock, active, 0.78, 1, 0, 1);
 
-  const leftCupProps = useSafeAnimatedProps<RectProps>(() => ({
-    strokeOpacity: active.value === 0 ? 1 : 0.45 + 0.55 * (1 - smoothWave(clock.value)),
-  }));
+  const leftCupProps = useSafeAnimatedProps<RectProps>(() => {
+    'worklet';
+    return {
+      strokeOpacity: active.value === 0 ? 1 : 0.45 + 0.55 * (1 - smoothWave(clock.value)),
+    };
+  });
 
-  const rightCupProps = useSafeAnimatedProps<RectProps>(() => ({
-    strokeOpacity: active.value === 0 ? 1 : 0.45 + 0.55 * smoothWave(clock.value),
-  }));
+  const rightCupProps = useSafeAnimatedProps<RectProps>(() => {
+    'worklet';
+    return {
+      strokeOpacity: active.value === 0 ? 1 : 0.45 + 0.55 * smoothWave(clock.value),
+    };
+  });
 
   // Pivot subtle sound ripple around its center (12, 15.6).
   const waveStyle = useAnimatedStyle(() => {
@@ -1044,6 +1070,7 @@ export const ThinkingStageIcon = memo(({
   });
 
   const dotProps = useSafeAnimatedProps<CircleProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { r: 1, fillOpacity: 1 };
     }
@@ -1112,6 +1139,7 @@ export const SummarizingStageIcon = memo(({
   });
 
   const line1Props = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { strokeOpacity: 1 };
     }
@@ -1119,6 +1147,7 @@ export const SummarizingStageIcon = memo(({
   });
 
   const line2Props = useSafeAnimatedProps<PathProps>(() => {
+    'worklet';
     if (active.value === 0) {
       return { strokeOpacity: 1 };
     }

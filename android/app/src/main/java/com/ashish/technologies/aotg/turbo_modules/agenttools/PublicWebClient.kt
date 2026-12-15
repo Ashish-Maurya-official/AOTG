@@ -2,6 +2,7 @@ package com.ashish.technologies.aotg.turbo_modules.agenttools
 
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -623,6 +624,8 @@ internal class PublicWebClient {
                     var referer: String? = null
                     val requestClient = client.newBuilder().cookieJar(EphemeralCookieJar()).build()
                     val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+                    val isDdgEndpoint = url.host == "html.duckduckgo.com" || url.host == "lite.duckduckgo.com"
+                    var transientDdgRetried = false
                     repeat(6) { redirect ->
                         currentCoroutineContext().ensureActive()
                         check(!cancelled.contains(id) && System.nanoTime() < deadline) { "Request cancelled or timed out" }
@@ -653,6 +656,17 @@ internal class PublicWebClient {
                                     referer = if (target.host == url.host) url.toString() else null
                                     url = target
                                     return@repeat
+                                }
+                                if (isDdgEndpoint && !transientDdgRetried && response.code in listOf(202, 429, 503)) {
+                                    transientDdgRetried = true
+                                    val backoffMs = 220L + (Math.random() * 180.0).toLong()
+                                    if (System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(backoffMs + 500L) < deadline) {
+                                        if (url.host == "html.duckduckgo.com") {
+                                            url = url.newBuilder().host("lite.duckduckgo.com").encodedPath("/lite/").build()
+                                        }
+                                        delay(backoffMs)
+                                        return@repeat
+                                    }
                                 }
                                 require(response.isSuccessful) { "Source unavailable (${response.code})" }
                                 val body = response.body ?: error("Empty response")

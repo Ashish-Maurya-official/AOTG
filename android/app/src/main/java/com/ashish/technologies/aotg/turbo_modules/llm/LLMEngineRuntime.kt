@@ -11,6 +11,7 @@ import android.os.Debug
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.ashish.technologies.aotg.MemoryModule
 import com.ashish.technologies.aotg.services.ModelDownloadService
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolBridge
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsRuntime
@@ -26,9 +27,15 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingConfig
+import com.google.ai.edge.litertlm.SpeculativeDecodingMode
 import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.ai.edge.litertlm.ToolCall
+import com.google.ai.edge.litertlm.benchmark
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -54,6 +61,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Process-lifetime singleton owning the LiteRT-LM [Engine], [Conversation],
@@ -150,6 +158,10 @@ internal object LLMEngineRuntime {
     private var conversationCatalog: AgentToolBridge.Catalog? = null
     @Volatile private var activeLiveConversationSpec: LiveConversationSpec? = null
     @Volatile private var isLiveSpecActive: Boolean = false
+    private val conversationGenerationEpoch = AtomicLong(1L)
+    @Volatile private var lastKnownTokenCount: Int = 0
+    @Volatile private var activeModelMetadata: ModelTemplateProbe.InspectedModelMetadata? = null
+    @Volatile private var detectedToolDialect: ToolDialect.Syntax = ToolDialect.Syntax.NATIVE_OPENAPI
 
     @Volatile private var isLoaded: Boolean = false
     @Volatile private var currentModelPath: String? = null
@@ -507,13 +519,16 @@ internal object LLMEngineRuntime {
 
     internal fun getLiveContextTokenCount(): Int {
         val conv = conversation
-        if (conv == null || !conv.isAlive || isGenerationActive()) return 0
+        if (conv == null || !conv.isAlive) return 0
+        if (isGenerationActive()) return lastKnownTokenCount
         return try {
-            conv.getTokenCount()
+            conv.getTokenCount().also { lastKnownTokenCount = it }
         } catch (_: Throwable) {
-            0
+            lastKnownTokenCount
         }
     }
+
+    internal fun getConversationEpoch(): Long = conversationGenerationEpoch.get()
 
     private fun isGenerationActive(): Boolean {
         val s = currentSession ?: return false
@@ -537,6 +552,10 @@ internal object LLMEngineRuntime {
     private fun closeConversationSafely() {
         val conv = conversation
         conversation = null
+        lastKnownTokenCount = 0
+        if (conv != null) {
+            conversationGenerationEpoch.incrementAndGet()
+        }
         if (conv == null) return
         try {
             if (conv.isAlive) conv.close()
@@ -578,9 +597,14 @@ internal object LLMEngineRuntime {
         conversationNeedsReset = false
         activeLiveConversationSpec = null
         isLiveSpecActive = false
+        activeModelMetadata = null
+        detectedToolDialect = ToolDialect.Syntax.NATIVE_OPENAPI
+        lastKnownTokenCount = 0
+        conversationGenerationEpoch.incrementAndGet()
         engineLoadedByAssistant = false
         currentSession = null
         appContext?.let { AppCacheManager.scheduleDeferredCleanup(it) }
+        MemoryModule.purgeAllocatorSafely()
         val after = Debug.getNativeHeapAllocatedSize()
         Log.i(TAG, "Engine released ($unloadReason). Native heap: ${before / 1048576} MB -> ${after / 1048576} MB")
         if (wasLoaded && prevModelPath != null && unloadReason != "manual" && unloadReason != "replace") {
@@ -658,8 +682,11 @@ internal object LLMEngineRuntime {
                 else -> Message.user(cleanText)
             }
         }
-        val temp = (spec?.temperature ?: 0.7).coerceIn(0.0, 2.0)
-        val sampler = SamplerConfig(topK = 40, topP = 0.95, temperature = temp)
+        val meta = activeModelMetadata
+        val temp = (spec?.temperature ?: meta?.defaultTemperature ?: 0.7).coerceIn(0.0, 2.0)
+        val topK = meta?.defaultTopK ?: 40
+        val topP = meta?.defaultTopP ?: 0.95
+        val sampler = SamplerConfig(topK = topK, topP = topP, temperature = temp)
         fun buildConfig(includeTools: Boolean, includeThinking: Boolean): ConversationConfig {
             val combinedSystem = listOfNotNull(
                 spec?.systemInstruction?.trim()?.takeIf { it.isNotEmpty() },
@@ -706,7 +733,14 @@ internal object LLMEngineRuntime {
             } else {
                 throw t
             }
-        }.also { conversationCatalog = effectiveCatalog }
+        }.also { conv ->
+            conversationCatalog = effectiveCatalog
+            detectedToolDialect = if (providers.isNotEmpty()) {
+                ModelTemplateProbe.probeConversationDialect(conv)
+            } else {
+                ToolDialect.Syntax.NATIVE_OPENAPI
+            }
+        }
     }
 
     private suspend fun awaitSessionAndRecreateLocked(
@@ -806,30 +840,69 @@ internal object LLMEngineRuntime {
         useVision: Boolean,
         useAudio: Boolean,
         effectiveMaxTokens: Int,
-        cacheDirPath: String
+        cacheDirPath: String,
+        inspectedMeta: ModelTemplateProbe.InspectedModelMetadata?
     ): Pair<EngineInitOutcome?, Throwable?> {
         var lastError: Throwable? = null
         for (targetBackend in backendChain) {
-            var eng: Engine? = null
-            try {
-                Log.d(TAG, "Attempting LiteRT-LM init (backend=$targetBackend, vision=$useVision, audio=$useAudio, maxTokens=$effectiveMaxTokens, cacheDir=$cacheDirPath)...")
-                val config = EngineConfig(
-                    modelPath = file.absolutePath,
-                    backend = createBackend(targetBackend),
-                    visionBackend = if (useVision) createBackend(targetBackend) else null,
-                    audioBackend = if (useAudio) Backend.CPU() else null,
-                    maxNumTokens = effectiveMaxTokens,
-                    maxNumImages = if (useVision) 1 else null,
-                    cacheDir = cacheDirPath
-                )
-                eng = Engine(config)
-                eng.initialize()
-                Log.i(TAG, "Initialized LiteRT-LM on $targetBackend (vision=$useVision, audio=$useAudio, maxTokens=$effectiveMaxTokens)")
-                return Pair(EngineInitOutcome(eng, targetBackend, useVision, useAudio, effectiveMaxTokens), null)
-            } catch (t: Throwable) {
-                Log.e(TAG, "Backend $targetBackend (vision=$useVision, audio=$useAudio, maxTokens=$effectiveMaxTokens) failed: ${t.message}", t)
-                lastError = t
-                closeEngineSafely(eng)
+            // Decouple vision backend when text backend falls back to CPU so GPU vision projector
+            // can still run, falling back smoothly to targetBackend if GPU vision fails.
+            val visionBackendChain = if (!useVision) {
+                listOf<String?>(null)
+            } else if (targetBackend.equals("CPU", ignoreCase = true) &&
+                (inspectedMeta?.supportedVisionBackends.isNullOrEmpty() ||
+                    inspectedMeta?.supportedVisionBackends?.contains("GPU") == true)
+            ) {
+                listOf("GPU", targetBackend)
+            } else {
+                listOf(targetBackend)
+            }
+            val speculativeModes = if (inspectedMeta?.hasSpeculativeDecoding == true) {
+                listOf(true, false)
+            } else {
+                listOf(false)
+            }
+
+            for (visionTarget in visionBackendChain) {
+                for (useSpeculative in speculativeModes) {
+                    var eng: Engine? = null
+                    try {
+                        Log.d(
+                            TAG,
+                            "Attempting LiteRT-LM init (backend=$targetBackend, vision=$visionTarget, audio=$useAudio, maxTokens=$effectiveMaxTokens, spec=$useSpeculative, cacheDir=$cacheDirPath)..."
+                        )
+                        val speculativeCfg = if (useSpeculative) {
+                            SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+                        } else {
+                            null
+                        }
+                        val config = EngineConfig(
+                            modelPath = file.absolutePath,
+                            backend = createBackend(targetBackend),
+                            visionBackend = visionTarget?.let { createBackend(it) },
+                            audioBackend = if (useAudio) Backend.CPU() else null,
+                            maxNumTokens = effectiveMaxTokens,
+                            maxNumImages = if (useVision) 1 else null,
+                            cacheDir = cacheDirPath,
+                            speculativeDecodingConfig = speculativeCfg
+                        )
+                        eng = Engine(config)
+                        eng.initialize()
+                        Log.i(
+                            TAG,
+                            "Initialized LiteRT-LM on $targetBackend (vision=${visionTarget ?: "none"}, audio=$useAudio, maxTokens=$effectiveMaxTokens, spec=$useSpeculative)"
+                        )
+                        return Pair(EngineInitOutcome(eng, targetBackend, useVision, useAudio, effectiveMaxTokens), null)
+                    } catch (t: Throwable) {
+                        Log.e(
+                            TAG,
+                            "Backend $targetBackend (vision=$visionTarget, audio=$useAudio, maxTokens=$effectiveMaxTokens, spec=$useSpeculative) failed: ${t.message}",
+                            t
+                        )
+                        lastError = t
+                        closeEngineSafely(eng)
+                    }
+                }
             }
         }
         return Pair(null, lastError)
@@ -844,6 +917,8 @@ internal object LLMEngineRuntime {
         convSpec: LiveConversationSpec?
     ): EngineInitOutcome {
         val ctx = requireAppContext()
+        val inspectedMeta = ModelTemplateProbe.inspectModel(file.absolutePath)
+        activeModelMetadata = inspectedMeta
         val nextCacheKey = AppCacheManager.computeModelCacheKey(file.absolutePath)
         val prevCacheKey = activeModelCacheKey
         if (prevCacheKey != null && prevCacheKey != nextCacheKey) {
@@ -860,7 +935,7 @@ internal object LLMEngineRuntime {
         for (candidateMaxTokens in contextCandidates) {
             fellBackWithoutAudio = false
             val initial = tryInitEnginePass(
-                file, backendChain, wantVision, wantAudio, candidateMaxTokens, cacheDirPath
+                file, backendChain, wantVision, wantAudio, candidateMaxTokens, cacheDirPath, inspectedMeta
             )
             outcome = initial.first
             lastError = initial.second
@@ -868,14 +943,14 @@ internal object LLMEngineRuntime {
             if (outcome == null && wantAudio) {
                 Log.w(TAG, "Initialization failed with audioBackend=CPU (maxTokens=$candidateMaxTokens). Retrying with audioBackend=null...")
                 fellBackWithoutAudio = true
-                val retry = tryInitEnginePass(file, backendChain, wantVision, false, candidateMaxTokens, cacheDirPath)
+                val retry = tryInitEnginePass(file, backendChain, wantVision, false, candidateMaxTokens, cacheDirPath, inspectedMeta)
                 outcome = retry.first
                 if (retry.second != null) lastError = retry.second
             }
 
             if (outcome == null && wantVision) {
                 Log.w(TAG, "Initialization failed with visionBackend enabled (maxTokens=$candidateMaxTokens). Retrying in text-only mode...")
-                val retry = tryInitEnginePass(file, backendChain, false, false, candidateMaxTokens, cacheDirPath)
+                val retry = tryInitEnginePass(file, backendChain, false, false, candidateMaxTokens, cacheDirPath, inspectedMeta)
                 outcome = retry.first
                 if (retry.second != null) lastError = retry.second
             }
@@ -1162,6 +1237,11 @@ internal object LLMEngineRuntime {
                 }
 
                 if (!session.stop.get()) {
+                    runCatching {
+                        if (activeConv.isAlive) {
+                            lastKnownTokenCount = activeConv.getTokenCount()
+                        }
+                    }
                     eventSink?.emitGenerationComplete(session.requestId, session.text.toString(), sources)
                 }
             } catch (e: CancellationException) {
@@ -1300,19 +1380,138 @@ internal object LLMEngineRuntime {
 
     fun getContextUsage(promise: Promise) {
         val conv = conversation
-        var tokenCount = 0
-        if (conv != null && conv.isAlive && !isGenerationActive()) {
+        val tokenCount = if (conv == null || !conv.isAlive) {
+            0
+        } else if (isGenerationActive()) {
+            lastKnownTokenCount
+        } else {
             try {
-                tokenCount = conv.getTokenCount()
+                conv.getTokenCount().also { lastKnownTokenCount = it }
             } catch (t: Throwable) {
                 Log.w(TAG, "getTokenCount failed: ${t.message}")
+                lastKnownTokenCount
             }
         }
         promise.resolve(Arguments.createMap().apply {
             putInt("tokenCount", tokenCount)
             putInt("maxTokens", activeMaxTokens)
             putBoolean("isLoaded", isLoaded && conv != null)
+            putDouble("epoch", conversationGenerationEpoch.get().toDouble())
         })
+    }
+
+    fun getModelMetadata(modelPath: String, promise: Promise) {
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val ctx = requireAppContext()
+                val targetPath = when {
+                    modelPath.isBlank() -> currentModelPath.orEmpty()
+                    modelPath.startsWith("/") || modelPath.startsWith("file:") -> modelPath.removePrefix("file://")
+                    else -> File(getModelsDir(ctx), modelPath).absolutePath
+                }
+                val meta = if (targetPath.isNotBlank() && targetPath == currentModelPath && activeModelMetadata != null) {
+                    activeModelMetadata
+                } else if (targetPath.isNotBlank() && File(targetPath).exists()) {
+                    ModelTemplateProbe.inspectModel(targetPath)
+                } else {
+                    null
+                }
+                if (meta == null) {
+                    promise.resolve(null)
+                    return@launch
+                }
+                promise.resolve(Arguments.createMap().apply {
+                    putString("modelType", meta.modelType)
+                    putInt("maxContextTokens", meta.maxContextTokens)
+                    putBoolean("isDynamicContext", meta.isDynamicContext)
+                    putBoolean("supportsVision", meta.supportsVision)
+                    putBoolean("supportsAudio", meta.supportsAudio)
+                    putBoolean("supportsThinking", meta.supportsThinking)
+                    putBoolean("supportsFunctionCalling", meta.supportsFunctionCalling)
+                    putBoolean("hasSpeculativeDecoding", meta.hasSpeculativeDecoding)
+                    putDouble("defaultTemperature", meta.defaultTemperature)
+                    putInt("defaultTopK", meta.defaultTopK)
+                    putDouble("defaultTopP", meta.defaultTopP)
+                    putArray("supportedTextBackends", Arguments.createArray().apply {
+                        meta.supportedTextBackends.forEach { pushString(it) }
+                    })
+                    putArray("supportedVisionBackends", Arguments.createArray().apply {
+                        meta.supportedVisionBackends.forEach { pushString(it) }
+                    })
+                    meta.npuBrand?.let { putString("npuBrand", it) }
+                    meta.socName?.let { putString("socName", it) }
+                })
+            } catch (t: Throwable) {
+                Log.w(TAG, "getModelMetadata failed: ${t.message}")
+                promise.resolve(null)
+            }
+        }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    fun runBenchmark(configJson: String, promise: Promise) {
+        if (LiveTalkCoordinator.isActiveConversationOrLoading() || isGenerationBusy() || isInitializing.get()) {
+            promise.reject("ERR_BUSY", "Stop active generation or Live Talk before benchmarking.")
+            return
+        }
+        coroutineScope.launch(actorDispatcher) {
+            try {
+                lifecycleMutex.withLock {
+                    val obj = if (configJson.isBlank()) JSONObject() else JSONObject(configJson)
+                    val rawPath = obj.optString("modelPath", currentModelPath.orEmpty()).removePrefix("file://").trim()
+                    val ctx = requireAppContext()
+                    val file = if (rawPath.startsWith("/")) File(rawPath) else File(getModelsDir(ctx), rawPath)
+                    if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                        promise.reject("ERR_NOT_FOUND", "Benchmark model file not found.")
+                        return@withLock
+                    }
+                    val rawBackend = obj.optString("backend", activeBackend).ifBlank { "CPU" }.uppercase()
+                    val prefill = obj.optInt("prefillTokens", 128).coerceIn(16, 1024)
+                    val decode = obj.optInt("decodeTokens", 64).coerceIn(16, 512)
+                    val maxTokens = obj.optInt("maxTokens", 2048).coerceIn(512, MAX_NUM_TOKENS)
+                    val inspectedMeta = ModelTemplateProbe.inspectModel(file.absolutePath)
+                    val reqBackend = if (rawBackend == "AUTO") {
+                        inspectedMeta?.supportedTextBackends?.firstOrNull { it != "NPU" }
+                            ?: inspectedMeta?.supportedTextBackends?.firstOrNull()
+                            ?: "CPU"
+                    } else {
+                        rawBackend
+                    }
+                    if (isLoaded) {
+                        awaitSessionAndRecreateLocked(currentSession, clearSpecToDefault = true)
+                        releaseEngineResources("benchmark")
+                    }
+                    val cacheDirPath = AppCacheManager.getOrCreateModelCacheDir(ctx, file.absolutePath).absolutePath
+                    val prevBenchmarkFlag = ExperimentalFlags.enableBenchmark
+                    ExperimentalFlags.enableBenchmark = true
+                    val info = try {
+                        benchmark(
+                            modelPath = file.absolutePath,
+                            backend = createBackend(reqBackend),
+                            prefillTokens = prefill,
+                            decodeTokens = decode,
+                            cacheDir = cacheDirPath,
+                            maxNumTokens = maxTokens,
+                        )
+                    } finally {
+                        ExperimentalFlags.enableBenchmark = prevBenchmarkFlag
+                    }
+                    promise.resolve(Arguments.createMap().apply {
+                        putDouble("initTimeInSecond", info.initTimeInSecond)
+                        putDouble("timeToFirstTokenInSecond", info.timeToFirstTokenInSecond)
+                        putInt("lastPrefillTokenCount", info.lastPrefillTokenCount)
+                        putInt("lastDecodeTokenCount", info.lastDecodeTokenCount)
+                        putDouble("lastPrefillTokensPerSecond", info.lastPrefillTokensPerSecond)
+                        putDouble("lastDecodeTokensPerSecond", info.lastDecodeTokensPerSecond)
+                        putInt("maxNumTokens", info.maxNumTokens)
+                        putString("backend", reqBackend)
+                    })
+                }
+            } catch (t: Throwable) {
+                Log.e(TAG, "runBenchmark failed: ${t.message}", t)
+                promise.reject("ERR_BENCHMARK", t.message ?: "Benchmark failed", t)
+            }
+        }
     }
 
     fun resetConversation(promise: Promise) {
@@ -2072,22 +2271,60 @@ internal object LLMEngineRuntime {
         val started = System.nanoTime()
         val mode = if (session.isLiveTurn) "live" else "chat"
         AgentToolsRuntime.beginTurn(session.requestId, mode)
+        val allowedToolNames = conversationCatalog?.toolNames().orEmpty()
         while (!session.stop.get()) {
-            val requested = mutableListOf<com.google.ai.edge.litertlm.ToolCall>()
+            val requested = mutableListOf<ToolCall>()
             var emittedInIteration = false
+            val iterationBuf = StringBuilder()
+            val heldBuf = StringBuilder()
+
+            fun flushVisible(fragment: String) {
+                if (fragment.isEmpty()) return
+                if (iteration > 0 && !emittedInIteration && lastChar != null && !lastChar!!.isWhitespace()) {
+                    onChunk("\n\n")
+                }
+                emittedInIteration = true
+                lastChar = fragment.last()
+                onChunk(fragment)
+            }
+
             conv.sendMessageAsync(message).collect { part ->
                 if (!session.stop.get()) {
                     requested.addAll(part.toolCalls)
                     val text = part.toString()
                     if (text.isNotEmpty()) {
-                        if (iteration > 0 && !emittedInIteration && lastChar != null && !lastChar!!.isWhitespace()) {
-                            onChunk("\n\n")
+                        iterationBuf.append(text)
+                        if (allowedToolNames.isEmpty()) {
+                            flushVisible(text)
+                        } else {
+                            heldBuf.append(text)
+                            if (!ToolDialect.mayStartToolMarkup(heldBuf.toString())) {
+                                val out = heldBuf.toString()
+                                heldBuf.setLength(0)
+                                flushVisible(out)
+                            }
                         }
-                        emittedInIteration = true
-                        lastChar = text.last()
-                        onChunk(text)
                     }
                 }
+            }
+            if (!session.stop.get() && requested.isEmpty() && allowedToolNames.isNotEmpty()) {
+                val fallbackCalls = ToolDialect.extractFallbackToolCalls(
+                    iterationBuf.toString(),
+                    allowedToolNames
+                )
+                if (fallbackCalls.isNotEmpty()) {
+                    fallbackCalls.forEach { parsed ->
+                        requested.add(ToolCall(parsed.name, parsed.arguments))
+                    }
+                    val cleanedVisible = ToolDialect.stripToolMarkup(heldBuf.toString())
+                    heldBuf.setLength(0)
+                    flushVisible(cleanedVisible)
+                }
+            }
+            if (heldBuf.isNotEmpty() && !session.stop.get()) {
+                val trailing = heldBuf.toString()
+                heldBuf.setLength(0)
+                flushVisible(trailing)
             }
             if (session.stop.get() || requested.isEmpty()) break
             iteration++

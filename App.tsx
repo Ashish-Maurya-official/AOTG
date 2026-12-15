@@ -4,10 +4,11 @@
  */
 
 import React, {useState, useCallback, useEffect} from 'react';
-import {Platform, StatusBar, useColorScheme} from 'react-native';
+import {Platform, StatusBar, View, useColorScheme} from 'react-native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {Provider} from 'react-redux';
 import {store} from './src/store/store';
+import {hydratePals, loadPersistedPalsState} from './src/store/slices/palSlice';
 import {ThemeProvider} from './src/theme/ThemeProvider';
 import HomePage from './src/screens/HomePage/HomePage';
 import SettingsPage, { type SettingsCategoryId } from './src/screens/SettingsPage/SettingsPage';
@@ -20,6 +21,14 @@ function App() {
   const isDarkMode = useColorScheme() === 'dark';
   const [currentScreen, setCurrentScreen] = useState<Screen>('home');
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategoryId | undefined>(undefined);
+
+  useEffect(() => {
+    loadPersistedPalsState()
+      .then((persisted) => {
+        store.dispatch(hydratePals(persisted));
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -49,17 +58,24 @@ function App() {
           <StatusBar
             barStyle={isDarkMode ? 'light-content' : 'dark-content'}
           />
-          {currentScreen === 'home' ? (
+          <View
+            style={{flex: 1, display: currentScreen === 'home' ? 'flex' : 'none'}}
+            pointerEvents={currentScreen === 'home' ? 'auto' : 'none'}
+            accessibilityElementsHidden={currentScreen !== 'home'}
+            importantForAccessibility={
+              currentScreen === 'home' ? 'yes' : 'no-hide-descendants'
+            }>
             <HomePage
               onOpenSettings={navigateToSettings}
               onOpenPersonalization={navigateToPersonalization}
             />
-          ) : (
+          </View>
+          {currentScreen === 'settings' ? (
             <SettingsPage
               onBack={navigateToHome}
               initialCategory={settingsInitialCategory}
             />
-          )}
+          ) : null}
           <FrostedNotificationHost />
         </SafeAreaProvider>
       </ThemeProvider>

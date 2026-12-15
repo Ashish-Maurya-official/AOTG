@@ -18,6 +18,7 @@ import android.view.View
 import android.widget.RemoteViews
 import com.ashish.technologies.aotg.MainActivity
 import com.ashish.technologies.aotg.R
+import com.ashish.technologies.aotg.turbo_modules.memory.SecureTokenStore
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -233,6 +234,12 @@ class ModelDownloadService : Service() {
             val requestBuilder = Request.Builder()
                 .url(initialEntry.url)
                 .header("User-Agent", USER_AGENT)
+            if (initialEntry.url.startsWith("https://huggingface.co/", ignoreCase = true)) {
+                val hfToken = SecureTokenStore.getToken(this, "hf_pat")
+                if (hfToken.isNotBlank()) {
+                    requestBuilder.header("Authorization", "Bearer $hfToken")
+                }
+            }
             if (requestedOffset > 0L) {
                 requestBuilder.header("Range", "bytes=$requestedOffset-")
                 if (!initialEntry.eTag.isNullOrBlank()) {
@@ -268,6 +275,15 @@ class ModelDownloadService : Service() {
                 }
 
                 val appendMode = decision.action == RangeResponseAction.APPEND
+                val remainingBytes = if (decision.totalBytes > 0L) {
+                    (decision.totalBytes - decision.startingBytes).coerceAtLeast(0L)
+                } else {
+                    -1L
+                }
+                val availableDiskBytes = com.ashish.technologies.aotg.MemoryModule.readAvailableDiskBytes(modelsDir)
+                if (remainingBytes > 0L && !ModelDownloadHelpers.hasEnoughDiskSpace(availableDiskBytes, remainingBytes)) {
+                    throw IOException(ModelDownloadHelpers.formatInsufficientDiskMessage(availableDiskBytes, remainingBytes))
+                }
                 if (!appendMode && tempFile.exists()) {
                     tempFile.delete()
                 }

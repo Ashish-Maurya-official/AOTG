@@ -1851,6 +1851,20 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
 
     const handleMinimizePress = onMinimize || onClose;
 
+    const swipeMinimizePanResponder = useMemo(
+      () =>
+        PanResponder.create({
+          onMoveShouldSetPanResponder: (_evt, gesture) =>
+            gesture.dy > 16 && Math.abs(gesture.dy) > Math.abs(gesture.dx) * 1.5,
+          onPanResponderRelease: (_evt, gesture) => {
+            if (gesture.dy > 70 || gesture.vy > 0.35) {
+              handleMinimizePress();
+            }
+          },
+        }),
+      [handleMinimizePress]
+    );
+
     const routeText = getRouteLabel(liveTalk.activeRoute, liveTalk.preferredRoute);
     const statusTitle = getStateTitle(liveTalk);
     const isUsingNeural = liveTalk.ttsBackend !== 'android_tts' && activeBackendModel != null;
@@ -1952,7 +1966,9 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         animationType="slide"
         transparent={false}
         onRequestClose={handleMinimizePress}>
-        <View style={[styles.container, dynamicStyles.rootBackground]}>
+        <View
+          style={[styles.container, dynamicStyles.rootBackground]}
+          {...swipeMinimizePanResponder.panHandlers}>
           {/* Subtle Reactive Monochrome Edge Glow */}
           <Reanimated.View pointerEvents="none" style={[styles.auroraWrap, bottomAuroraAnimStyle]}>
             <LinearGradient

@@ -87,6 +87,95 @@ class ChatMemoryStorageModule(context: ReactApplicationContext) :
         ChatMemoryDatabase.get(reactApplicationContext).exportAllSessionsJson()
     }
 
+    override fun configureEmbeddingModel(modelPath: String, promise: Promise) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).configureEmbeddingModel(modelPath)
+    }
+
+    override fun indexSessionDocumentJson(
+        sessionId: String,
+        docId: String,
+        fileName: String,
+        mimeType: String,
+        sourceUri: String,
+        text: String,
+        pageCount: Double,
+        isIncognito: Boolean,
+        promise: Promise,
+    ) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).indexSessionDocumentJson(
+            sessionId = sessionId,
+            docId = docId,
+            fileName = fileName,
+            mimeType = mimeType,
+            sourceUri = sourceUri,
+            text = text,
+            pageCount = pageCount.toInt(),
+            isIncognito = isIncognito,
+        )
+    }
+
+    override fun listSessionDocumentsJson(sessionId: String, promise: Promise) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).listSessionDocumentsJson(sessionId)
+    }
+
+    override fun deleteSessionDocument(docId: String, promise: Promise) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).deleteSessionDocument(docId)
+    }
+
+    override fun querySessionRagJson(
+        sessionId: String,
+        query: String,
+        maxChars: Double,
+        docIdsJson: String,
+        promise: Promise,
+    ) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).querySessionRagJson(
+            sessionId = sessionId,
+            query = query,
+            maxChars = maxChars.toInt(),
+            docIdsJson = docIdsJson,
+        )
+    }
+
+    override fun cacheWebPage(
+        sessionId: String,
+        url: String,
+        title: String,
+        content: String,
+        ttlMs: Double,
+        isIncognito: Boolean,
+        promise: Promise,
+    ) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).cacheWebPage(
+            sessionId = sessionId,
+            url = url,
+            title = title,
+            content = content,
+            ttlMs = ttlMs.toLong(),
+            isIncognito = isIncognito,
+        )
+    }
+
+    override fun getCachedWebPageJson(url: String, promise: Promise) = runDb(promise) {
+        ChatMemoryDatabase.get(reactApplicationContext).getCachedWebPageJson(url)
+    }
+
+    override fun saveSecureToken(key: String, value: String, promise: Promise) = runDb(promise) {
+        SecureTokenStore.saveToken(reactApplicationContext, key, value)
+    }
+
+    override fun getSecureToken(key: String, promise: Promise) = runDb(promise) {
+        SecureTokenStore.getToken(reactApplicationContext, key)
+    }
+
+    override fun hasSecureToken(key: String, promise: Promise) = runDb(promise) {
+        SecureTokenStore.hasToken(reactApplicationContext, key)
+    }
+
+    override fun deleteSecureToken(key: String, promise: Promise) = runDb(promise) {
+        SecureTokenStore.deleteToken(reactApplicationContext, key)
+    }
+
     override fun invalidate() {
         executor.shutdown()
         super.invalidate()

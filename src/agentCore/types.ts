@@ -78,6 +78,10 @@ export interface ToolContext {
   generationId: string;
   signal: AbortSignal;
   maxResultBytes: number;
+  mode?: 'chat' | 'live';
+  sessionId?: string;
+  isIncognito?: boolean;
+  deepResearch?: boolean;
   onProgress?: (update: ToolProgressUpdate) => void;
 }
 

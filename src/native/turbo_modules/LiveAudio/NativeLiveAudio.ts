@@ -26,6 +26,9 @@ export interface LiveAudioSessionConfig {
   ttsEngine?: string;
   voiceId?: string;
   language?: string;
+  sessionId?: string;
+  isIncognito?: boolean;
+  holdFirstChunkMs?: number;
 }
 
 export interface LiveAudioStartResult {

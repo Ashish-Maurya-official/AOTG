@@ -36,8 +36,6 @@
 	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>AOTG uses the camera to capture photos and videos for your conversations.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string></string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>AOTG uses the microphone for live voice conversations and video recording.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

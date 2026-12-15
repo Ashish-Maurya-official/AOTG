@@ -165,6 +165,23 @@ object ModelDownloadHelpers {
         }
     }
 
+    const val DISK_PREFLIGHT_MULTIPLIER = 1.2
+
+    fun requiredDiskBytesWithBuffer(remainingBytes: Long): Long {
+        if (remainingBytes <= 0L) return 0L
+        return kotlin.math.ceil(remainingBytes.toDouble() * DISK_PREFLIGHT_MULTIPLIER).toLong()
+    }
+
+    fun hasEnoughDiskSpace(availableBytes: Long, remainingBytes: Long): Boolean {
+        if (availableBytes < 0L || remainingBytes <= 0L) return true
+        return availableBytes >= requiredDiskBytesWithBuffer(remainingBytes)
+    }
+
+    fun formatInsufficientDiskMessage(availableBytes: Long, remainingBytes: Long): String {
+        val neededWithBuffer = requiredDiskBytesWithBuffer(remainingBytes)
+        return "Not enough storage space. Need ${formatByteCount(neededWithBuffer)} free (including 20% safety headroom), only ${formatByteCount(availableBytes.coerceAtLeast(0L))} available."
+    }
+
     fun formatSpeed(bytesPerSec: Long): String {
         if (bytesPerSec <= 0L) return ""
         val kb = 1024.0

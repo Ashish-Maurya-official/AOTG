@@ -766,6 +766,12 @@ class LLMModule(
     override fun getThermalStatus(promise: Promise) =
         LLMEngineRuntime.getThermalStatus(promise)
 
+    override fun getModelMetadata(modelPath: String, promise: Promise) =
+        LLMEngineRuntime.getModelMetadata(modelPath, promise)
+
+    override fun runBenchmark(configJson: String, promise: Promise) =
+        LLMEngineRuntime.runBenchmark(configJson, promise)
+
     override fun addListener(eventName: String) {
         listenerCount++
     }

@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
 import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
+import HtmlPreviewCard from './HtmlPreviewCard';
 import { CodeTokenKind, getCodePalette, tokenizeCode } from './codeSyntaxHighlighter';
 
 interface CodeBlockProps {
@@ -60,19 +61,30 @@ const WRAP_TOGGLE_OPTIONS = [
     { key: 'wrap', label: 'Wrap' },
 ];
 
+const HTML_TOGGLE_OPTIONS = [
+    { key: 'preview', label: 'Preview' },
+    { key: 'scroll', label: 'Scroll' },
+    { key: 'wrap', label: 'Wrap' },
+];
+
 const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) => {
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
     const { copied, copy } = useCopiedState();
-    const [viewMode, setViewMode] = useState<'scroll' | 'wrap'>('scroll');
+    const isHtml = (language || '').toLowerCase() === 'html' || (language || '').toLowerCase() === 'htm';
+    const [viewMode, setViewMode] = useState<'preview' | 'scroll' | 'wrap'>('scroll');
 
     const handleCopy = useCallback(() => {
         copy(content);
     }, [content, copy]);
 
     const handleSelectToggle = useCallback((key: string) => {
+        if (key === 'preview' && isHtml) {
+            setViewMode('preview');
+            return;
+        }
         setViewMode(key === 'wrap' ? 'wrap' : 'scroll');
-    }, []);
+    }, [isHtml]);
 
     const headerLabel = useMemo(() => {
         const langLabel = getLanguageLabel(language || '');
@@ -138,11 +150,13 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
                 surface={isDark ? 'dark' : 'light'}
                 copied={copied}
                 onCopy={handleCopy}
-                toggleOptions={WRAP_TOGGLE_OPTIONS}
+                toggleOptions={isHtml ? HTML_TOGGLE_OPTIONS : WRAP_TOGGLE_OPTIONS}
                 selectedToggle={viewMode}
                 onSelectToggle={handleSelectToggle}
             />
-            {viewMode === 'scroll' ? (
+            {viewMode === 'preview' && isHtml ? (
+                <HtmlPreviewCard html={content} isDark={isDark} textColor={colors.text} />
+            ) : viewMode === 'scroll' ? (
                 <ScrollView
                     horizontal
                     nestedScrollEnabled

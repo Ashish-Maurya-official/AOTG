@@ -6,6 +6,7 @@ import {
     Linking,
     Pressable,
     ScrollView,
+    Share,
     StyleSheet,
     Text,
     useWindowDimensions,
@@ -63,6 +64,8 @@ import LLMService, { ThermalStatusInfo } from '../../services/llmService';
 import {
     clearAllSessions,
     deleteSession,
+    exportAllSessionsArchiveJson,
+    importSessionsArchiveJson,
     loadSessionIndex,
     loadSessions,
     subscribeSessionChanges,
@@ -924,6 +927,50 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         );
     }, [dispatch, personalization, syncAssistantInstructions]);
 
+    const handleExportBackupJson = useCallback(async () => {
+        if (typeof exportAllSessionsArchiveJson !== 'function') {
+            notifyAlert('Unavailable', 'Backup export is unavailable in this environment.');
+            return;
+        }
+        try {
+            const payload = await exportAllSessionsArchiveJson();
+            await Share.share({
+                title: 'AOTG Chat Backup (JSON)',
+                message: payload,
+            });
+        } catch (err: any) {
+            notifyAlert('Backup Export Failed', err?.message || 'Could not export backup JSON.');
+        }
+    }, []);
+
+    const handleImportBackupJson = useCallback(async () => {
+        if (typeof importSessionsArchiveJson !== 'function') {
+            notifyAlert('Unavailable', 'Backup import is unavailable in this environment.');
+            return;
+        }
+        try {
+            const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
+            const pickedList = await picker.pick({
+                type: [picker.types.allFiles],
+                allowMultiSelection: false,
+            });
+            const file = pickedList?.[0];
+            if (!file?.uri) return;
+            const response = await fetch(file.uri);
+            const rawJson = await response.text();
+            const res = await importSessionsArchiveJson(rawJson);
+            const updatedIndex = await loadSessionIndex();
+            setSavedChatCount(updatedIndex.length);
+            notifyAlert(
+                'Backup Imported',
+                `Restored ${res.importedCount} conversation${res.importedCount === 1 ? '' : 's'}${res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''}.`,
+            );
+        } catch (err: any) {
+            if (err?.code === 'OPERATION_CANCELED') return;
+            notifyAlert('Backup Import Failed', err?.message || 'Invalid backup file.');
+        }
+    }, []);
+
     const ambientColors = useMemo(
         () =>
             isDark
@@ -1434,6 +1481,26 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                                 <CopyIcon color={copiedPath ? iconInk : mutedInk} />
                             </Pressable>
                         </View>
+
+                        <Pressable
+                            onPress={handleExportBackupJson}
+                            accessibilityRole="button"
+                            accessibilityLabel="Export Chats Backup JSON"
+                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                Export Chats Backup (JSON)
+                            </Text>
+                        </Pressable>
+
+                        <Pressable
+                            onPress={handleImportBackupJson}
+                            accessibilityRole="button"
+                            accessibilityLabel="Import Chats Backup JSON"
+                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                Import Chats Backup (JSON)
+                            </Text>
+                        </Pressable>
 
                         <Pressable
                             onPress={handleClearCache}

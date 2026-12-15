@@ -8,6 +8,7 @@ export interface DocumentResult {
   pageCount: number;
   charCount: number;
   warnings: string[];
+  renderedPagePaths?: string[];
   errorCode?: string;
   errorMessage?: string;
 }

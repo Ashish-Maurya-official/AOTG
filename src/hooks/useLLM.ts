@@ -36,16 +36,63 @@ export const useLLM = (): UseLLMReturn => {
   const cleanupRef = useRef<(() => void) | null>(null);
   const activeCallSeqRef = useRef(0);
   const isMountedRef = useRef(true);
+  const pendingStreamTextRef = useRef('');
+  const streamFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastStreamFlushAtRef = useRef(0);
+
+  const clearStreamThrottle = useCallback(() => {
+    if (streamFlushTimerRef.current) {
+      clearTimeout(streamFlushTimerRef.current);
+      streamFlushTimerRef.current = null;
+    }
+    lastStreamFlushAtRef.current = 0;
+    pendingStreamTextRef.current = '';
+  }, []);
+
+  const flushStreamThrottleNow = useCallback(
+    (finalText: string) => {
+      clearStreamThrottle();
+      setStreamedText(finalText);
+    },
+    [clearStreamThrottle],
+  );
+
+  const scheduleStreamedText = useCallback(
+    (nextText: string, callSeq: number) => {
+      pendingStreamTextRef.current = nextText;
+      const now = Date.now();
+      const elapsed = now - lastStreamFlushAtRef.current;
+      if (elapsed >= 30) {
+        if (streamFlushTimerRef.current) {
+          clearTimeout(streamFlushTimerRef.current);
+          streamFlushTimerRef.current = null;
+        }
+        lastStreamFlushAtRef.current = now;
+        setStreamedText(nextText);
+        return;
+      }
+      if (!streamFlushTimerRef.current) {
+        streamFlushTimerRef.current = setTimeout(() => {
+          streamFlushTimerRef.current = null;
+          if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
+          lastStreamFlushAtRef.current = Date.now();
+          setStreamedText(pendingStreamTextRef.current);
+        }, Math.max(1, 30 - elapsed));
+      }
+    },
+    [],
+  );
 
   const resetStreamedText = useCallback(() => {
     activeCallSeqRef.current += 1;
+    clearStreamThrottle();
     if (cleanupRef.current) {
       cleanupRef.current();
       cleanupRef.current = null;
     }
     setStreamedText('');
     setError(null);
-  }, []);
+  }, [clearStreamThrottle]);
 
   // Sync loaded state on mount
   useEffect(() => {
@@ -61,12 +108,13 @@ export const useLLM = (): UseLLMReturn => {
     return () => {
       isMountedRef.current = false;
       activeCallSeqRef.current += 1;
+      clearStreamThrottle();
       if (cleanupRef.current) {
         cleanupRef.current();
         cleanupRef.current = null;
       }
     };
-  }, []);
+  }, [clearStreamThrottle]);
 
   const loadModel = useCallback(
     async (
@@ -105,6 +153,7 @@ export const useLLM = (): UseLLMReturn => {
   const generate = useCallback(
     async (prompt: string, onToken?: (token: string) => void): Promise<string> => {
       const callSeq = ++activeCallSeqRef.current;
+      clearStreamThrottle();
       if (cleanupRef.current) {
         cleanupRef.current();
         cleanupRef.current = null;
@@ -121,7 +170,7 @@ export const useLLM = (): UseLLMReturn => {
             prompt,
             (event: TokenEvent) => {
               if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
-              setStreamedText(event.text);
+              scheduleStreamedText(event.text, callSeq);
               if (onToken) {
                 onToken(event.token);
               }
@@ -134,7 +183,7 @@ export const useLLM = (): UseLLMReturn => {
               }
               if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
                 setIsGenerating(false);
-                setStreamedText(completeEvent.fullText);
+                flushStreamThrottleNow(completeEvent.fullText);
               }
               resolve(completeEvent.fullText);
             },
@@ -145,6 +194,7 @@ export const useLLM = (): UseLLMReturn => {
                 localUnsub();
               }
               if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+                clearStreamThrottle();
                 setIsGenerating(false);
                 setError(errorEvent.error);
               }
@@ -159,6 +209,7 @@ export const useLLM = (): UseLLMReturn => {
           }
       } catch (err: any) {
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          clearStreamThrottle();
           setIsGenerating(false);
           setError(err?.message || 'Failed to start generation');
         }
@@ -166,7 +217,7 @@ export const useLLM = (): UseLLMReturn => {
       }
       });
     },
-    [setIsGenerating]
+    [clearStreamThrottle, flushStreamThrottleNow, scheduleStreamedText, setIsGenerating]
   );
 
   const generateWithVision = useCallback(
@@ -176,6 +227,7 @@ export const useLLM = (): UseLLMReturn => {
       onToken?: (token: string) => void
     ): Promise<string> => {
       const callSeq = ++activeCallSeqRef.current;
+      clearStreamThrottle();
       setError(null);
       setIsGenerating(true);
       setStreamedText('');
@@ -188,7 +240,7 @@ export const useLLM = (): UseLLMReturn => {
           (chunk: string) => {
             if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
             accumulated += chunk;
-            setStreamedText(accumulated);
+            scheduleStreamedText(accumulated, callSeq);
             if (onToken) {
               onToken(chunk);
             }
@@ -196,18 +248,19 @@ export const useLLM = (): UseLLMReturn => {
         );
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
           setIsGenerating(false);
-          setStreamedText(result);
+          flushStreamThrottleNow(result);
         }
         return result;
       } catch (err: any) {
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          clearStreamThrottle();
           setIsGenerating(false);
           setError(err?.message || 'Failed to generate with vision');
         }
         throw err;
       }
     },
-    [setIsGenerating]
+    [clearStreamThrottle, flushStreamThrottleNow, scheduleStreamedText, setIsGenerating]
   );
 
   const generateWithAudio = useCallback(
@@ -217,6 +270,7 @@ export const useLLM = (): UseLLMReturn => {
       onToken?: (token: string) => void
     ): Promise<string> => {
       const callSeq = ++activeCallSeqRef.current;
+      clearStreamThrottle();
       setError(null);
       setIsGenerating(true);
       setStreamedText('');
@@ -229,7 +283,7 @@ export const useLLM = (): UseLLMReturn => {
           (chunk: string) => {
             if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
             accumulated += chunk;
-            setStreamedText(accumulated);
+            scheduleStreamedText(accumulated, callSeq);
             if (onToken) {
               onToken(chunk);
             }
@@ -237,29 +291,29 @@ export const useLLM = (): UseLLMReturn => {
         );
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
           setIsGenerating(false);
-          setStreamedText(result);
+          flushStreamThrottleNow(result);
         }
         return result;
       } catch (err: any) {
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
+          clearStreamThrottle();
           setIsGenerating(false);
           setError(err?.message || 'Failed to generate with audio');
         }
         throw err;
       }
     },
-    [setIsGenerating]
+    [clearStreamThrottle, flushStreamThrottleNow, scheduleStreamedText, setIsGenerating]
   );
 
   const stopGeneration = useCallback(async () => {
-    const callSeq = ++activeCallSeqRef.current;
+    const seqAtStop = activeCallSeqRef.current;
     const stopped = await LLMService.stopGeneration();
-    // NOTE: we intentionally do NOT remove the token/complete listeners here.
-    // The native side emits a final onGenerationComplete (with the partial
-    // text) when stopped, which resolves the pending generate() promise and
-    // runs its own cleanup. Removing listeners now would drop that event and
-    // leave the awaiting caller hanging forever.
-    if (stopped && isMountedRef.current && activeCallSeqRef.current === callSeq) {
+    // NOTE: we intentionally do NOT remove the token/complete listeners or bump
+    // activeCallSeqRef here. The native side emits a final onGenerationComplete
+    // (with the partial text) when stopped, which resolves the pending generate()
+    // promise, flushes pending throttled text, and runs its own cleanup.
+    if (stopped && isMountedRef.current && activeCallSeqRef.current === seqAtStop) {
       setIsGenerating(false);
     }
     return stopped;

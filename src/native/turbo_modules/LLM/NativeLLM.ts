@@ -21,6 +21,37 @@ export interface ContextUsage {
   /** Hard cap configured on the engine. */
   maxTokens: number;
   isLoaded: boolean;
+  /** Monotonic native KV epoch bumped whenever conversation is recreated/reset. */
+  epoch?: number;
+}
+
+export interface ModelMetadataResult {
+  modelType: string;
+  maxContextTokens: number;
+  isDynamicContext: boolean;
+  supportsVision: boolean;
+  supportsAudio: boolean;
+  supportsThinking: boolean;
+  supportsFunctionCalling: boolean;
+  hasSpeculativeDecoding: boolean;
+  defaultTemperature: number;
+  defaultTopK: number;
+  defaultTopP: number;
+  supportedTextBackends: string[];
+  supportedVisionBackends: string[];
+  npuBrand?: string;
+  socName?: string;
+}
+
+export interface BenchmarkResult {
+  initTimeInSecond: number;
+  timeToFirstTokenInSecond: number;
+  lastPrefillTokenCount: number;
+  lastDecodeTokenCount: number;
+  lastPrefillTokensPerSecond: number;
+  lastDecodeTokensPerSecond: number;
+  maxNumTokens: number;
+  backend: string;
 }
 
 export interface ThermalStatusInfo {
@@ -71,6 +102,8 @@ export interface Spec extends TurboModule {
   unloadModel(): Promise<boolean>;
   setLifecycleConfig(idleMinutes: number, unloadInBackground: boolean, thermalGuard: boolean): Promise<boolean>;
   getThermalStatus(): Promise<ThermalStatusInfo>;
+  getModelMetadata?(modelPath: string): Promise<ModelMetadataResult | null>;
+  runBenchmark?(configJson: string): Promise<BenchmarkResult>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

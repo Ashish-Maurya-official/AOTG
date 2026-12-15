@@ -37,6 +37,15 @@ let turn = {};
 let enabled = false;
 let modelSupportsTools = false;
 let assistantToolsAllowed = false;
+let activeTurnContext: { sessionId?: string; isIncognito?: boolean; deepResearch?: boolean } = {};
+
+export const OFFLINE_LOCAL_TOOLS = new Set(['calculate', 'datetime', 'search_files', 'render_html']);
+
+export function setActiveTurnContext(
+  ctx: { sessionId?: string; isIncognito?: boolean; deepResearch?: boolean } | null,
+): void {
+  activeTurnContext = ctx ? { ...ctx } : {};
+}
 
 interface ToolRequest {
   requestId: string;
@@ -106,9 +115,16 @@ async function handleRequest(
       event.mode === 'live'
         ? bypassCapabilityCheck || modelSupportsTools || assistantToolsAllowed
         : modelSupportsTools;
-    if (!enabled || !canRunForEvent) throw new Error('Online tools are disabled');
+    const isOfflineTool = OFFLINE_LOCAL_TOOLS.has(event.name);
+    if ((!enabled && !isOfflineTool) || !canRunForEvent) {
+      throw new Error(enabled ? 'Model does not support tool calls' : 'Online tools are disabled');
+    }
     const result = await Promise.race([registry.execute(event.name, JSON.parse(event.argumentsJson), {
       requestId: event.requestId, generationId: event.generationId, turn,
+      mode: event.mode === 'live' ? 'live' : 'chat',
+      sessionId: activeTurnContext.sessionId,
+      isIncognito: activeTurnContext.isIncognito,
+      deepResearch: activeTurnContext.deepResearch,
       signal: controller.signal, maxResultBytes: Math.max(256, Math.min(20000, event.maxResultBytes)),
       onProgress: update => {
         if (controller.signal.aborted) return;
@@ -291,21 +307,25 @@ export function getModelSupportsTools(): boolean {
 export async function prepareModelTools(supported: boolean): Promise<void> {
   const registry = await initializeTools();
   modelSupportsTools = supported;
-  const definitions = enabled && supported ? registry.descriptions() : [];
+  const definitions = supported
+    ? registry.descriptions().filter(d => enabled || OFFLINE_LOCAL_TOOLS.has(d.name))
+    : [];
   await NativeAgentTools?.configure(JSON.stringify(definitions), '');
 }
 
 export async function syncAssistantToolCatalog(allowAssistantTools: boolean): Promise<void> {
   const registry = await initializeTools();
   assistantToolsAllowed = allowAssistantTools;
-  const definitions = enabled && allowAssistantTools ? registry.descriptions() : [];
+  const definitions = allowAssistantTools
+    ? registry.descriptions().filter(d => enabled || OFFLINE_LOCAL_TOOLS.has(d.name))
+    : [];
   await getNativeLiveAudio()?.syncAssistantToolCatalog(JSON.stringify(definitions), '');
 }
 
 export async function executeHeadlessToolCall(rawEvent: unknown): Promise<void> {
   if (!isToolRequest(rawEvent)) return;
   const registry = await initializeTools();
-  if (!enabled) {
+  if (!enabled && !OFFLINE_LOCAL_TOOLS.has(rawEvent.name)) {
     await NativeAgentTools?.resolveTool(
       rawEvent.requestId,
       JSON.stringify({

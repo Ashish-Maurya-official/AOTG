@@ -36,6 +36,7 @@ export interface ChatSessionSummary {
   updatedAt: number;
   pinned?: boolean;
   archived?: boolean;
+  incognito?: boolean;
   messageCount: number;
   lastPreview: string;
   modelName?: string;
@@ -51,6 +52,7 @@ export interface ChatSession {
   updatedAt: number;
   pinned?: boolean;
   archived?: boolean;
+  incognito?: boolean;
   messageCount?: number;
   lastPreview?: string;
   rollingSummary?: string;
@@ -89,8 +91,19 @@ export function subscribeSessionChanges(listener: SessionChangeListener): () => 
 /**
  * Reset in-memory storage (used for unit tests).
  */
+const incognitoSessionsMap = new Map<string, ChatSession>();
+
+export function isIncognitoSessionId(sessionId: string | null | undefined): boolean {
+  return Boolean(sessionId && incognitoSessionsMap.has(sessionId));
+}
+
+export function clearIncognitoSessions(): void {
+  incognitoSessionsMap.clear();
+}
+
 export function resetMemoryStoreForTesting(): void {
   memorySessionMap.clear();
+  incognitoSessionsMap.clear();
   memoryActiveSessionId = null;
   asyncStorageUnavailable = false;
   hasLoggedStorageWarning = false;
@@ -347,6 +360,9 @@ export function loadSessionIndex(): Promise<ChatSessionSummary[]> {
 export function loadSessionById(sessionId: string): Promise<ChatSession | null> {
   return enqueueStorage(async () => {
     if (!sessionId) return null;
+    if (incognitoSessionsMap.has(sessionId)) {
+      return incognitoSessionsMap.get(sessionId) ?? null;
+    }
     if (hasNativeDb()) {
       try {
         await ensureLegacyMigratedToSqlite();
@@ -401,6 +417,18 @@ export function loadSessions(): Promise<ChatSession[]> {
  */
 export function saveSession(session: ChatSession): Promise<void> {
   return enqueueStorage(async () => {
+    if (session.incognito) {
+      const sanitized: ChatSession = {
+        ...session,
+        incognito: true,
+        messages: Array.isArray(session.messages) ? session.messages : [],
+        messageCount: Array.isArray(session.messages) ? session.messages.length : 0,
+        lastPreview: session.lastPreview ?? deriveLastPreview(session.messages || []),
+      };
+      incognitoSessionsMap.set(sanitized.id, sanitized);
+      emitSessionChanges();
+      return;
+    }
     if (hasNativeDb()) {
       try {
         await ensureLegacyMigratedToSqlite();
@@ -585,6 +613,13 @@ export function formatSessionAsMarkdown(session: ChatSession): string {
  */
 export function deleteSession(sessionId: string): Promise<void> {
   return enqueueStorage(async () => {
+    if (incognitoSessionsMap.delete(sessionId)) {
+      if (memoryActiveSessionId === sessionId) {
+        memoryActiveSessionId = null;
+      }
+      emitSessionChanges();
+      return;
+    }
     if (hasNativeDb()) {
       try {
         await ensureLegacyMigratedToSqlite();
@@ -694,6 +729,9 @@ export function loadActiveSessionId(): Promise<string | null> {
 export function saveActiveSessionId(sessionId: string | null): Promise<void> {
   return enqueueStorage(async () => {
     memoryActiveSessionId = sessionId;
+    if (sessionId && incognitoSessionsMap.has(sessionId)) {
+      return;
+    }
     if (hasNativeDb()) {
       try {
         await ensureLegacyMigratedToSqlite();
@@ -725,22 +763,78 @@ export function createSession(
   initialMessage?: ChatMessage,
   modelName?: string,
   backend?: string,
+  options?: { incognito?: boolean },
 ): ChatSession {
   const now = Date.now();
   const messages = initialMessage ? [initialMessage] : [];
-  const title = deriveSessionTitle(initialMessage?.text, initialMessage?.attachment?.name);
+  const title = options?.incognito
+    ? 'Incognito Chat'
+    : deriveSessionTitle(initialMessage?.text, initialMessage?.attachment?.name);
 
   return {
-    id: `${now}-${Math.random().toString(36).substring(2, 9)}`,
+    id: `${options?.incognito ? 'incog-' : ''}${now}-${Math.random().toString(36).substring(2, 9)}`,
     title,
     createdAt: now,
     updatedAt: now,
     pinned: false,
     archived: false,
+    ...(options?.incognito ? { incognito: true } : {}),
     messageCount: messages.length,
     lastPreview: deriveLastPreview(messages),
     messages,
     modelName,
     backend,
   };
+}
+
+export async function exportAllSessionsArchiveJson(): Promise<string> {
+  const sessions = (await loadSessions()).filter((s) => !s.incognito);
+  return JSON.stringify(
+    {
+      format: 'aotg_backup_v1',
+      exportedAt: Date.now(),
+      sessionCount: sessions.length,
+      sessions,
+    },
+    null,
+    2,
+  );
+}
+
+export async function importSessionsArchiveJson(
+  rawJson: string,
+): Promise<{ importedCount: number; skippedCount: number }> {
+  const parsed = JSON.parse(rawJson);
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.sessions)
+      ? parsed.sessions
+      : null;
+  if (!rawList) {
+    throw new Error('Invalid AOTG backup JSON: expected a sessions array.');
+  }
+  let importedCount = 0;
+  let skippedCount = 0;
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !Array.isArray(item.messages)) {
+      skippedCount++;
+      continue;
+    }
+    const clean: ChatSession = {
+      id: item.id,
+      title: typeof item.title === 'string' && item.title.trim() ? item.title : 'Imported Chat',
+      titleLocked: Boolean(item.titleLocked),
+      createdAt: Number(item.createdAt) || Date.now(),
+      updatedAt: Number(item.updatedAt) || Date.now(),
+      pinned: Boolean(item.pinned),
+      archived: Boolean(item.archived),
+      rollingSummary: typeof item.rollingSummary === 'string' ? item.rollingSummary : '',
+      messages: item.messages,
+      modelName: typeof item.modelName === 'string' ? item.modelName : undefined,
+      backend: typeof item.backend === 'string' ? item.backend : undefined,
+    };
+    await saveSession(clean);
+    importedCount++;
+  }
+  return { importedCount, skippedCount };
 }

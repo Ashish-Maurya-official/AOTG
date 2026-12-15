@@ -47,6 +47,9 @@ export interface RouteInput {
   messages: ChatMessage[];
   excludeMessageId?: string;
   toolsEnabled: boolean;
+  canUseTools?: boolean;
+  deepResearch?: boolean;
+  hasIndexedSessionDocs?: boolean;
   hasImage?: boolean;
   hasAudio?: boolean;
   hasDocument?: boolean;
@@ -616,6 +619,12 @@ export function tryFastRoute(input: RouteInput): RouteDecision | null {
   if (input.hasDocument) {
     return { route: 'doc_rag', query, subject: '', url: '', stage: 'stage0' };
   }
+  if (
+    input.hasIndexedSessionDocs &&
+    /\b(?:document|pdf|file|attached|uploaded|page\s*\d+|section\s*\d+|clause|table\s+in|report|resume|invoice|contract|these\s+files|from\s+the\s+file|in\s+the\s+file)\b/i.test(query)
+  ) {
+    return { route: 'doc_rag', query, subject: '', url: '', stage: 'stage0' };
+  }
   if (!input.toolsEnabled) {
     return { route: 'direct', query, subject: '', url: '', stage: 'stage0' };
   }
@@ -627,6 +636,20 @@ export function tryFastRoute(input: RouteInput): RouteDecision | null {
     .replace(/[!.,]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
+  if (input.deepResearch && normalized) {
+    return finalizeSearchDecision(
+      {
+        route: 'search',
+        query: sanitizeSearchQuery(normalized, normalized),
+        subject: '',
+        url: '',
+        stage: 'stage0',
+      },
+      query,
+      input.messages,
+      input.timestamp,
+    );
+  }
   const wordCount = normalized ? normalized.split(' ').length : 0;
   if (wordCount > 0 && wordCount <= 3 && !query.includes('?') && GREETING_RE.test(normalized)) {
     return { route: 'direct', query, subject: '', url: '', stage: 'stage0' };
@@ -908,7 +931,30 @@ export async function routeWithSameLLM(input: RouteInput): Promise<RouteDecision
 }
 
 export async function routeUserTurn(input: RouteInput): Promise<RouteDecision> {
-  return tryFastRoute(input) ?? routeWithSameLLM(input);
+  const fast = tryFastRoute(input);
+  if (fast) return fast;
+  if (input.canUseTools) {
+    // Model supports native function calling: avoid second router prefill/reset on normal turns.
+    const lexical = lexicalRouteFallback(input.query, input.messages);
+    if (lexical.route === 'recall') {
+      return { ...lexical, stage: 'stage0' };
+    }
+    const normalizedQuery = normalizeNoisyQueryForSearch(input.query);
+    if (
+      lexical.route === 'search' &&
+      !isCodeMathOrCreativeQuery(input.query) &&
+      LIVE_FACT_MARKER_RE.test(normalizedQuery)
+    ) {
+      return finalizeSearchDecision(
+        { ...lexical, stage: 'stage0' },
+        input.query,
+        input.messages,
+        input.timestamp,
+      );
+    }
+    return { route: 'direct', query: input.query.trim(), subject: '', url: '', stage: 'stage0' };
+  }
+  return routeWithSameLLM(input);
 }
 
 function resolveSearchYear(timestamp?: string): string {
@@ -1516,8 +1562,17 @@ export interface ExecuteWebSearchLoopInput {
   signal: AbortSignal;
   timestamp?: string;
   maxRetries?: number;
+  deepResearch?: boolean;
+  mode?: 'chat' | 'live';
   executeSearch: (
-    args: { query: string; subject?: string; related_queries?: string[]; max_sites?: number },
+    args: {
+      query: string;
+      subject?: string;
+      related_queries?: string[];
+      max_sites?: number;
+      deep_research?: boolean;
+      mode?: 'fast' | 'deep_research' | 'live';
+    },
     turnState: object,
     attemptInfo: { attempt: number; maxAttempts: number; previousSources: EvidenceSource[] }
   ) => Promise<ToolResult>;
@@ -1571,7 +1626,14 @@ function alignSourcesWithResultContent(
 export async function executeWebSearchWithRetries(
   input: ExecuteWebSearchLoopInput
 ): Promise<ExecuteWebSearchLoopResult> {
-  const maxRetries = Math.max(0, Math.min(MAX_SEARCH_RETRIES, input.maxRetries ?? MAX_SEARCH_RETRIES));
+  const isDeepResearch = input.mode !== 'live' && input.deepResearch === true;
+  const defaultRetries =
+    input.mode === 'live'
+      ? 0
+      : input.deepResearch === false
+        ? 1
+        : MAX_SEARCH_RETRIES;
+  const maxRetries = Math.max(0, Math.min(MAX_SEARCH_RETRIES, input.maxRetries ?? defaultRetries));
   const maxAttempts = 1 + maxRetries;
   const searchTurnState = {};
   const triedQueries: string[] = [];
@@ -1623,11 +1685,22 @@ export async function executeWebSearchWithRetries(
       });
     }
 
-    const toolArgs: { query: string; subject?: string; related_queries?: string[]; max_sites: number } = {
+    const toolArgs: {
+      query: string;
+      subject?: string;
+      related_queries?: string[];
+      max_sites: number;
+      deep_research?: boolean;
+      mode?: 'fast' | 'deep_research' | 'live';
+    } = {
       query: currentQuery,
-      max_sites: 30,
+      max_sites: isDeepResearch ? 100 : input.mode === 'live' ? 4 : 5,
+      deep_research: isDeepResearch,
+      mode: input.mode === 'live' ? 'live' : isDeepResearch ? 'deep_research' : 'fast',
       ...(currentSubject ? { subject: currentSubject } : {}),
-      ...(currentRelated.length ? { related_queries: [currentQuery, ...currentRelated].slice(0, 10) } : {}),
+      ...(isDeepResearch && currentRelated.length
+        ? { related_queries: [currentQuery, ...currentRelated].slice(0, 10) }
+        : {}),
     };
 
     const result = await input.executeSearch(toolArgs, searchTurnState, {

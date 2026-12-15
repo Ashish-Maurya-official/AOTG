@@ -18,7 +18,7 @@ export type LiveTalkState =
   | 'SPEAKING'
   | 'INTERRUPTED';
 
-export type LiveInputMode = 'device_stt';
+export type LiveInputMode = 'device_stt' | 'offline_stt';
 export type LiveVadBackend = 'silero_onnx' | 'dsp_fallback';
 export type LiveOutputRoute = 'auto' | 'speaker' | 'earpiece' | 'bluetooth' | 'wired';
 export type LiveTtsBackend = SpeechModelId | 'android_tts';

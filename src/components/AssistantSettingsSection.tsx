@@ -1,10 +1,7 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AppState,
-  Linking,
   Modal,
-  PermissionsAndroid,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,6 +10,10 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import {
+  openAppPermissionSettings,
+  requestPermission,
+} from '../services/permissionService';
 import Reanimated, {
   interpolate,
   useAnimatedStyle,
@@ -456,43 +457,37 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   );
 
   const ensurePermissions = useCallback(async (): Promise<boolean> => {
-    if (Platform.OS !== 'android') return true;
-    const micGranted = await PermissionsAndroid.check(
-      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-    );
-    if (!micGranted) {
-      const micResult = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-      );
-      if (micResult !== PermissionsAndroid.RESULTS.GRANTED) {
-        if (micResult === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
-          notifyAlert(
-            'Microphone Permission Required',
-            'Allow Microphone permission in Android Settings to use hands-free Assistant Mode.',
-            [
-              { text: 'Cancel', style: 'cancel' },
-              { text: 'Open Settings', onPress: () => Linking.openSettings() },
-            ],
-          );
-        }
-        return false;
+    const micState = await requestPermission('microphone');
+    if (micState !== 'granted') {
+      if (micState === 'blocked') {
+        notifyAlert(
+          'Microphone Permission Required',
+          'Allow Microphone permission in System Settings to use hands-free Assistant Mode.',
+          [
+            { text: 'Cancel', style: 'cancel' },
+            { text: 'Open Settings', onPress: () => openAppPermissionSettings() },
+          ],
+        );
       }
+      return false;
     }
 
-    if (Number(Platform.Version) >= 33 && PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS) {
-      const result = await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS,
-      ).catch(() => {});
-      if (result !== PermissionsAndroid.RESULTS.GRANTED) {
-        notifyAlert('Notifications required', 'Enable notifications to see when AOTG is listening and stop it at any time.');
-        return false;
-      }
+    const notifState = await requestPermission('notifications');
+    if (notifState !== 'granted') {
+      notifyAlert(
+        'Notifications required',
+        'Enable notifications to see when AOTG is listening and stop it at any time.',
+        notifState === 'blocked'
+          ? [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => openAppPermissionSettings() },
+            ]
+          : undefined,
+      );
+      return false;
     }
-    if (Number(Platform.Version) >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
-      await PermissionsAndroid.request(
-        PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
-      ).catch(() => {});
-    }
+
+    await requestPermission('bluetooth').catch(() => {});
     return true;
   }, []);
 

@@ -5,7 +5,6 @@ import {
     FlatList,
     Modal,
     PanResponder,
-    PermissionsAndroid,
     Platform,
     Pressable,
     ScrollView,
@@ -15,6 +14,7 @@ import {
     useWindowDimensions,
 } from 'react-native';
 import { notifyAlert } from '../services/appNotificationService';
+import { ensureNotificationPermissionOnce } from '../services/permissionService';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, saveDocuments } from '@react-native-documents/picker';
 import { useSelector, useDispatch } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -66,10 +66,34 @@ import {
     removeCustomModel,
 } from '../store/slices/llmSlice';
 import CustomModelConfigModal from './CustomModelConfigModal';
+import HfHubBrowserModal from './HfHubBrowserModal';
 import LLMService, {
     DownloadErrorEvent,
     resolveBackendChain,
 } from '../services/llmService';
+
+function safeConfigureEmbeddingModel(modelPath: string): void {
+    import('../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage')
+        .then(mod => {
+            const memStorage = mod?.default;
+            if (typeof memStorage?.configureEmbeddingModel === 'function') {
+                return memStorage.configureEmbeddingModel(modelPath);
+            }
+            return undefined;
+        })
+        .catch(() => {});
+}
+import {
+    assessModelMemoryFit,
+    evaluateModelFitFromSnapshot,
+    readDeviceMemorySnapshot,
+    recordModelLoadOom,
+    recordModelLoadSuccess,
+    type DeviceMemorySnapshot,
+    type MemoryFitLevel,
+} from '../services/memory/memoryBudget';
+import type { BenchmarkResult } from '../native/turbo_modules/LLM/NativeLLM';
+import type { HfModelFileEntry } from '../services/hfHubService';
 import {
     loadExternalModelPaths,
     saveExternalModelPath,
@@ -258,6 +282,10 @@ interface ModelItemProps {
     onDelete: (model: ModelInfo) => void;
     onExport: (model: ModelInfo) => void;
     onConfigure: (model: ModelInfo) => void;
+    onBenchmark?: (model: ModelInfo) => void;
+    benchmarkingModelId?: string | null;
+    benchmarkResult?: { modelId: string; res: BenchmarkResult } | null;
+    ramFitLevel?: MemoryFitLevel;
     preferredBackend: string;
     loadingBackend: BackendType | null;
     isUnloading: boolean;
@@ -287,6 +315,10 @@ const ModelItem = memo(
         onDelete,
         onExport,
         onConfigure,
+        onBenchmark,
+        benchmarkingModelId = null,
+        benchmarkResult = null,
+        ramFitLevel = 'unknown',
         preferredBackend,
         loadingBackend,
         isUnloading,
@@ -545,6 +577,26 @@ const ModelItem = memo(
                                 <View style={[styles.statusBadge, themeStyles.pillSubtle]}>
                                     <Text style={[styles.statusBadgeText, themeStyles.secondaryText]}>
                                         {model.badge}
+                                    </Text>
+                                </View>
+                            ) : null}
+
+                            {ramFitLevel && ramFitLevel !== 'unknown' ? (
+                                <View style={[styles.statusBadge, themeStyles.pillSubtle]}>
+                                    <Text
+                                        style={[
+                                            styles.statusBadgeText,
+                                            ramFitLevel === 'wont_fit'
+                                                ? { color: isDark ? '#FF6961' : '#D70015' }
+                                                : ramFitLevel === 'tight'
+                                                    ? { color: isDark ? '#FFD60A' : '#B25000' }
+                                                    : themeStyles.secondaryText,
+                                        ]}>
+                                        {ramFitLevel === 'fits'
+                                            ? 'RAM FIT'
+                                            : ramFitLevel === 'tight'
+                                                ? 'TIGHT RAM'
+                                                : 'MAY OOM'}
                                     </Text>
                                 </View>
                             ) : null}
@@ -874,6 +926,25 @@ const ModelItem = memo(
                                     </Text>
                                 </Pressable>
                             ) : null}
+
+                            {!isUnloading && onBenchmark ? (
+                                <Pressable
+                                    onPress={() => onBenchmark(model)}
+                                    disabled={benchmarkingModelId === model.id || isOtherLoading}
+                                    style={getOutlineBtnStyle}>
+                                    <Text numberOfLines={1} style={[styles.outlineActionText, themeStyles.primaryText]}>
+                                        {benchmarkingModelId === model.id ? 'Benchmarking...' : 'Run Native Benchmark'}
+                                    </Text>
+                                </Pressable>
+                            ) : null}
+
+                            {benchmarkResult && benchmarkResult.modelId === model.id ? (
+                                <View style={[styles.lifecycleProgressBox, themeStyles.pillSubtle]}>
+                                    <Text style={[styles.lifecycleMetaText, themeStyles.primaryText]}>
+                                        Prefill: {benchmarkResult.res.lastPrefillTokensPerSecond.toFixed(1)} tok/s · Decode: {benchmarkResult.res.lastDecodeTokensPerSecond.toFixed(1)} tok/s · TTFT: {Math.round(benchmarkResult.res.timeToFirstTokenInSecond * 1000)}ms
+                                    </Text>
+                                </View>
+                            ) : null}
                         </View>
                     ) : null}
 
@@ -961,13 +1032,25 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         handleSelectCategory('all');
     }, [handleSelectCategory]);
 
+    const openAnimRef = useRef<Animated.CompositeAnimation | null>(null);
+    const isMountedRef = useRef(true);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+            openAnimRef.current?.stop();
+        };
+    }, []);
+
     const openModal = useCallback(() => {
         const startOffset = isTablet ? -28 : Math.max(heightRef.current, 600);
+        openAnimRef.current?.stop();
         setIsOpenSettled(false);
         backdropOpacity.setValue(0);
         translateY.setValue(startOffset);
         sheetScale.setValue(0.95);
-        Animated.parallel([
+        const anim = Animated.parallel([
             Animated.timing(backdropOpacity, {
                 toValue: 1,
                 duration: 240,
@@ -985,13 +1068,18 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 damping: 20,
                 stiffness: 260,
             }),
-        ]).start(() => {
-            setIsOpenSettled(true);
+        ]);
+        openAnimRef.current = anim;
+        anim.start(({ finished }) => {
+            if (finished && isMountedRef.current) {
+                setIsOpenSettled(true);
+            }
         });
     }, [backdropOpacity, isTablet, sheetScale, translateY]);
 
     const closeModal = useCallback(() => {
         const exitOffset = isTablet ? 24 : Math.max(heightRef.current, 600);
+        openAnimRef.current?.stop();
         setIsOpenSettled(false);
         Animated.parallel([
             Animated.timing(backdropOpacity, {
@@ -1044,6 +1132,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         if (visible) {
             openModal();
         }
+        return () => {
+            openAnimRef.current?.stop();
+        };
     }, [visible, openModal]);
 
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
@@ -1218,6 +1309,18 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                             syncDownloadedIfNeeded(model.id, check.localPath);
                         } else {
                             const cur = modelStatusesRef.current[model.id];
+                            const concurrentExternalPath =
+                                cur?.externalPath ||
+                                (cur?.status === 'downloaded' && cur.localPath && cur.localPath !== check.localPath
+                                    ? cur.localPath
+                                    : '');
+                            if (concurrentExternalPath) {
+                                const concurrentExists = await LLMService.checkFileExists(concurrentExternalPath);
+                                if (isCancelled) return;
+                                if (concurrentExists) {
+                                    continue;
+                                }
+                            }
                             if (
                                 !cur ||
                                 (cur.status !== 'downloading' &&
@@ -1300,6 +1403,17 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const [exportState, setExportState] = useState<{ modelId: string; progress: number } | null>(null);
     const [unloadingModelId, setUnloadingModelId] = useState<string | null>(null);
     const [configuringModel, setConfiguringModel] = useState<ModelInfo | null>(null);
+    const [hfModalVisible, setHfModalVisible] = useState(false);
+    const [ramSnapshot, setRamSnapshot] = useState<DeviceMemorySnapshot | null>(null);
+    const [benchmarkingModelId, setBenchmarkingModelId] = useState<string | null>(null);
+    const [benchmarkResult, setBenchmarkResult] = useState<{ modelId: string; res: BenchmarkResult } | null>(null);
+
+    useEffect(() => {
+        if (!visible) return;
+        readDeviceMemorySnapshot()
+            .then(setRamSnapshot)
+            .catch(() => {});
+    }, [visible]);
 
     const allModels = useMemo(() => [...AVAILABLE_MODELS, ...customModels], [customModels]);
 
@@ -1355,19 +1469,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     }, [dispatch]);
 
     const ensureNotificationPermission = useCallback(async () => {
-        if (Platform.OS !== 'android') return;
-        const apiLevel =
-            typeof Platform.Version === 'number'
-                ? Platform.Version
-                : parseInt(String(Platform.Version), 10);
-        if (Number.isNaN(apiLevel) || apiLevel < 33) return;
-        const perm = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
-        if (!perm || typeof PermissionsAndroid.check !== 'function') return;
         try {
-            const granted = await PermissionsAndroid.check(perm);
-            if (!granted && typeof PermissionsAndroid.request === 'function') {
-                await PermissionsAndroid.request(perm);
-            }
+            await ensureNotificationPermissionOnce();
         } catch (err) {
             console.warn('[ModelSelector] Notification permission request skipped:', err);
         }
@@ -1443,6 +1546,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 dispatch(setDownloaded({ modelId: matchedModel.id, localPath }));
                 dispatch(setExternalPath({ modelId: matchedModel.id, externalPath: localPath }));
                 await saveExternalModelPath(matchedModel.id, localPath);
+                if (matchedModel.isEmbedding) {
+                    safeConfigureEmbeddingModel(localPath);
+                }
 
                 const staleCustom = customModels.find(
                     (cm) =>
@@ -1506,6 +1612,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 dispatch(setExternalPath({ modelId: customId, externalPath: localPath }));
                 await saveExternalModelPath(customId, localPath);
                 await saveCustomModel(customModel);
+                if (customModel.isEmbedding) {
+                    safeConfigureEmbeddingModel(localPath);
+                }
 
                 setConfiguringModel(customModel);
             }
@@ -1532,7 +1641,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             return;
         }
         if (Platform.OS !== 'android') {
-            void handleGlobalImport();
+            handleGlobalImport().catch(() => {});
             return;
         }
         notifyAlert('Import model', 'AOTG will copy the selected file into private app storage. Keep enough free space for one copy. Your original file stays unchanged.', [
@@ -1709,6 +1818,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                 } else {
                                     dispatch(deleteModel(model.id));
                                 }
+                                if (model.isEmbedding) {
+                                    safeConfigureEmbeddingModel('');
+                                }
                             } catch (err) {
                                 console.error('Failed to delete model:', err);
                             } finally {
@@ -1775,6 +1887,33 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         preferredBackend,
                         model.supportedBackends,
                     )[0] || 'CPU';
+                const estFileBytes =
+                    modelStatuses[model.id]?.totalBytes ||
+                    (() => {
+                        const m = model.size.match(/([\d.]+)\s*(gb|mb)/i);
+                        return m
+                            ? Math.round(Number(m[1]) * (m[2].toLowerCase() === 'gb' ? 1024 * 1024 * 1024 : 1024 * 1024))
+                            : 2 * 1024 * 1024 * 1024;
+                    })();
+                const fitCheck = await assessModelMemoryFit({
+                    fileSizeBytes: estFileBytes,
+                    contextLength: contextCap,
+                    isVision: model.supportsVision,
+                    isAudio: model.supportsAudio,
+                }).catch(() => null);
+                if (fitCheck?.fit === 'wont_fit') {
+                    const proceedLowRam = await new Promise<boolean>((resolve) => {
+                        notifyAlert(
+                            'Low RAM Warning',
+                            `${fitCheck.reason || 'This model may exceed available RAM.'} Load anyway?`,
+                            [
+                                { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+                                { text: 'Load Anyway', style: 'destructive', onPress: () => resolve(true) },
+                            ],
+                        );
+                    });
+                    if (!proceedLowRam) return;
+                }
                 dispatch(startLoadingModel({ modelId: model.id, backend: targetBackend }));
                 try {
                     const result = await LLMService.initialize(
@@ -1787,6 +1926,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         model.supportsFunctionCalling,
                         contextCap,
                     );
+                    await recordModelLoadSuccess(estFileBytes).catch(() => {});
                     dispatch(
                         setLoadedModel({
                             modelId: model.id,
@@ -1806,6 +1946,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     const message =
                         err?.message ||
                         'Could not initialize LiteRT-LM model. Please ensure the model file is completely downloaded.';
+                    if (/oom|out of memory|alloc|memory/i.test(message)) {
+                        await recordModelLoadOom(estFileBytes).catch(() => {});
+                    }
                     notifyAlert('Load Failed', message);
                     dispatch(setModelLoadFailed({ modelId: model.id, error: message }));
                 }
@@ -1878,6 +2021,91 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const handleCloseConfigModal = useCallback(() => {
         setConfiguringModel(null);
     }, []);
+
+    const handleRunBenchmark = useCallback(
+        async (model: ModelInfo) => {
+            if (benchmarkingModelId || lifecycleBusyRef.current) return;
+            const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
+            const concreteBackend =
+                resolveBackendChain(
+                    modelPath,
+                    ((loadedModelId === model.id ? activeBackend : null) || preferredBackend) as BackendType,
+                    model.supportedBackends,
+                )[0] || 'CPU';
+            setBenchmarkingModelId(model.id);
+            try {
+                if (loadedModelId) {
+                    const proceed = await confirmInterruptGeneration('Benchmarking');
+                    if (!proceed) return;
+                    await stopAndUnload();
+                }
+                const res = await LLMService.runBenchmark({
+                    modelPath,
+                    backend: concreteBackend,
+                    prefillTokens: 64,
+                    decodeTokens: 64,
+                    maxTokens: Math.min(contextCap, model.maxContextLength || contextCap),
+                });
+                setBenchmarkResult({ modelId: model.id, res });
+            } catch (err: any) {
+                notifyAlert('Benchmark Failed', err?.message || 'Native benchmark unavailable on this model.');
+            } finally {
+                setBenchmarkingModelId(null);
+            }
+        },
+        [
+            activeBackend,
+            benchmarkingModelId,
+            confirmInterruptGeneration,
+            contextCap,
+            loadedModelId,
+            modelStatuses,
+            preferredBackend,
+            stopAndUnload,
+        ],
+    );
+
+    const handleDownloadHfFile = useCallback(
+        async ({ repoId, file }: { repoId: string; file: HfModelFileEntry }) => {
+            const baseFile = file.filename.split('/').pop() || file.filename;
+            const existing = allModels.find(
+                (m) => m.fileName.toLowerCase() === baseFile.toLowerCase() || m.url === file.downloadUrl,
+            );
+            if (existing) {
+                await handleDownload(existing);
+                return;
+            }
+            const inferred = inferModelCapabilities(baseFile);
+            const sizeMb = Math.max(1, Math.round(file.sizeBytes / (1024 * 1024)));
+            const sizeLabel = sizeMb >= 1024 ? `${(sizeMb / 1024).toFixed(2)} GB` : `${sizeMb} MB`;
+            const customModel: ModelInfo = {
+                id: `hf-${repoId.replace(/[^a-zA-Z0-9]/g, '-')}-${Date.now()}`,
+                name: baseFile.replace(/\.(litertlm|task)$/i, ''),
+                size: sizeLabel,
+                description: `Downloaded from Hugging Face (${repoId}).`,
+                url: file.downloadUrl,
+                fileName: baseFile,
+                badge: 'HF Hub',
+                tag: 'hf-hub',
+                supportsVision: inferred.supportsVision ?? false,
+                supportsAudio: inferred.supportsAudio ?? false,
+                supportsThinking: inferred.supportsThinking ?? false,
+                supportedBackends: inferred.supportedBackends || ['GPU', 'CPU'],
+                maxContextLength: inferred.maxContextLength || 4096,
+                quantization: undefined,
+                isEmbedding: inferred.isEmbedding ?? false,
+                isCoder: inferred.isCoder ?? false,
+                isInstruct: inferred.isInstruct ?? true,
+                supportsFunctionCalling: inferred.supportsFunctionCalling ?? false,
+                isDraftModel: false,
+                isASR: inferred.isASR ?? false,
+            };
+            dispatch(addCustomModel(customModel));
+            await saveCustomModel(customModel);
+            await handleDownload(customModel);
+        },
+        [allModels, dispatch, handleDownload],
+    );
 
     const handleSelectBackend = useCallback(
         (backend: BackendType) => {
@@ -2097,6 +2325,22 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 status: 'not_downloaded',
                 progress: 0,
             };
+            const estBytes =
+                modelState.totalBytes ||
+                (() => {
+                    const m = item.size.match(/([\d.]+)\s*(gb|mb)/i);
+                    return m
+                        ? Math.round(Number(m[1]) * (m[2].toLowerCase() === 'gb' ? 1024 * 1024 * 1024 : 1024 * 1024))
+                        : 2 * 1024 * 1024 * 1024;
+                })();
+            const ramFitLevel: MemoryFitLevel = ramSnapshot
+                ? evaluateModelFitFromSnapshot(ramSnapshot, {
+                    fileSizeBytes: estBytes,
+                    contextLength: contextCap,
+                    isVision: item.supportsVision,
+                    isAudio: item.supportsAudio,
+                }).fit
+                : 'unknown';
 
             return (
                 <ModelItem
@@ -2112,6 +2356,10 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     onDelete={handleDelete}
                     onExport={handleExportModel}
                     onConfigure={setConfiguringModel}
+                    onBenchmark={handleRunBenchmark}
+                    benchmarkingModelId={benchmarkingModelId}
+                    benchmarkResult={benchmarkResult}
+                    ramFitLevel={ramFitLevel}
                     preferredBackend={preferredBackend}
                     loadingBackend={item.id === loadingModelId ? loadingBackend : null}
                     isUnloading={unloadingModelId === item.id}
@@ -2154,6 +2402,11 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             mutedInk,
             invertedInk,
             themeStyles,
+            ramSnapshot,
+            contextCap,
+            handleRunBenchmark,
+            benchmarkingModelId,
+            benchmarkResult,
         ],
     );
 
@@ -2269,6 +2522,17 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                             <View style={styles.headerRightControls}>
                                 <Pressable
                                     hitSlop={8}
+                                    onPress={() => setHfModalVisible(true)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Browse Hugging Face Hub"
+                                    style={getImportBtnStyle}>
+                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
+                                        HF Hub
+                                    </Text>
+                                </Pressable>
+
+                                <Pressable
+                                    hitSlop={8}
                                     onPress={handleImportButtonPress}
                                     accessibilityRole="button"
                                     accessibilityLabel={copyingModel ? 'Cancel import' : 'Import Model'}
@@ -2357,6 +2621,12 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 model={configuringModel}
                 onClose={handleCloseConfigModal}
                 onSave={handleSaveModelConfig}
+            />
+
+            <HfHubBrowserModal
+                visible={hfModalVisible}
+                onClose={() => setHfModalVisible(false)}
+                onDownloadHfFile={handleDownloadHfFile}
             />
 
             <FrostedToastOverlay active={visible} />

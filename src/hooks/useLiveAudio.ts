@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Linking, PermissionsAndroid, Platform } from 'react-native';
+import { AppState } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
+import {
+  checkPermission,
+  openAppPermissionSettings,
+  requestPermission,
+  subscribePermissionResumeRecheck,
+} from '../services/permissionService';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 import { RootState } from '../store/store';
 import { clearToolActivity, getToolsEnabled, prepareModelTools } from '../agentCore/toolRuntime';
@@ -51,17 +57,19 @@ import {
   updateRouteOrFocus,
 } from '../store/slices/liveTalkSlice';
 import LLMService from '../services/llmService';
-import { notifyAlert } from '../services/appNotificationService';
+import { notifyAlert, showAppToast } from '../services/appNotificationService';
+import { assessVoiceMemoryFit } from '../services/memory/memoryBudget';
 import {
   removeCustomModelStorage,
   removeExternalModelPath,
 } from '../services/modelStorageService';
 import liveAudioService from '../services/liveAudioService';
 import type { PendingBackgroundTurnPayload } from '../native/turbo_modules/LiveAudio/NativeLiveAudio';
-import { ChatMessage } from '../services/chatStorageService';
+import { ChatMessage, isIncognitoSessionId } from '../services/chatStorageService';
 
 export interface UseLiveAudioOptions {
   activeSessionIdRef: React.MutableRefObject<string | null>;
+  isIncognitoRef?: React.MutableRefObject<boolean>;
   messagesRef: React.MutableRefObject<ChatMessage[]>;
   sessionHydrationPromiseRef?: React.MutableRefObject<Promise<void>>;
   onOpenModelSelector: () => void;
@@ -78,6 +86,7 @@ export interface MicPermissionPromptState {
 export function useLiveAudio(options: UseLiveAudioOptions) {
   const {
     activeSessionIdRef,
+    isIncognitoRef,
     messagesRef,
     sessionHydrationPromiseRef,
     onOpenModelSelector,
@@ -185,6 +194,9 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
             assistantText: params.assistantText,
             modelName: params.modelName || selectedModelRef.current.name,
             backend: params.backend || activeBackendRef.current,
+            isIncognito:
+              Boolean(isIncognitoRef?.current) ||
+              isIncognitoSessionId(activeSessionIdRef.current),
           });
           if (persisted.addedMessages.length > 0 && persisted.sessionId) {
             onSessionTurnsPersisted(persisted.sessionId, persisted.addedMessages);
@@ -195,7 +207,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
           console.warn('[useLiveAudio] Failed to persist live turn:', persistErr);
         });
     },
-    [activeSessionIdRef, messagesRef, onSessionTurnsPersisted, sessionHydrationPromiseRef],
+    [activeSessionIdRef, isIncognitoRef, messagesRef, onSessionTurnsPersisted, sessionHydrationPromiseRef],
   );
 
   const drainPendingBackgroundTurns = useCallback(
@@ -264,7 +276,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         enqueuePersistTurn({
           turnId: ev.turnId,
           userText: ev.userText,
-          assistantText: ev.assistantText,
+          assistantText: ev.assistantText + formatSourceFooter(ev.sourcesJson, ev.assistantText),
         });
       }),
       liveAudioService.onRouteOrFocusChange((ev) => {
@@ -537,35 +549,21 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
   }, [dispatch, hasActiveSpeechDownload, liveTalk.isVisible]);
 
   const checkMicPermission = useCallback(async (): Promise<'granted' | 'prompt' | 'denied'> => {
-    if (Platform.OS !== 'android') {
+    const state = await checkPermission('microphone');
+    if (state === 'granted') {
       return 'granted';
     }
-    const alreadyGranted = await PermissionsAndroid.check(
-      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
-    );
-    if (alreadyGranted) {
-      return 'granted';
-    }
-    return 'prompt';
+    return state === 'blocked' ? 'denied' : 'prompt';
   }, []);
 
   const requestSystemMicPermission = useCallback(async (): Promise<'granted' | 'never_ask_again' | 'denied'> => {
-    if (Platform.OS !== 'android') return 'granted';
-    const result = await PermissionsAndroid.request(
-      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
-    );
-    if (result === PermissionsAndroid.RESULTS.GRANTED) {
+    const state = await requestPermission('microphone');
+    if (state === 'granted') {
       // Request optional Bluetooth connect permission on Android 12+ without blocking session
-      if (Number(Platform.Version) >= 31 && PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT) {
-        try {
-          await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
-        } catch {
-          // Optional for headset routing
-        }
-      }
+      await requestPermission('bluetooth').catch(() => {});
       return 'granted';
     }
-    if (result === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
+    if (state === 'blocked') {
       return 'never_ask_again';
     }
     return 'denied';
@@ -712,6 +710,21 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       const personalizationSummary = formatPersonalizationContext(personalization, 280);
       const liveToolsEnabled = (await getToolsEnabled().catch(() => false)) && !!model.supportsFunctionCalling;
 
+      const currentSessionId = activeSessionIdRef.current ?? '';
+      const currentIsIncognito =
+        Boolean(isIncognitoRef?.current) || isIncognitoSessionId(currentSessionId);
+      const voiceFit = await assessVoiceMemoryFit({ ttsEngine: prefs.ttsEngine }).catch(() => null);
+      let effectiveTtsEngine = prefs.ttsEngine;
+      if (voiceFit?.fit === 'wont_fit' && prefs.ttsEngine !== 'android_tts') {
+        effectiveTtsEngine = 'android_tts';
+        showAppToast({
+          title: 'Low RAM Safeguard',
+          message: 'Switched to Device Voice so Live Talk runs smoothly.',
+          tone: 'warning',
+          durationMs: 3200,
+        });
+      }
+
       const modelPath = modelStatuses[model.id]?.localPath || model.fileName;
       const startRes = await liveAudioService.startSession({
         allowExternalSpeech,
@@ -730,9 +743,12 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
         vadSensitivity: 0.55,
         speakerRoute: liveTalk.preferredRoute,
         disableVision: true,
-        ttsEngine: prefs.ttsEngine,
+        ttsEngine: effectiveTtsEngine,
         voiceId: prefs.voiceId,
         language: languagePrefRef.current,
+        sessionId: currentSessionId,
+        isIncognito: currentIsIncognito,
+        holdFirstChunkMs: 900,
       });
 
       if (sessionAttemptIdRef.current !== attemptId) {
@@ -751,7 +767,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       );
       dispatch(
         sessionStarted({
-          inputMode: 'device_stt',
+          inputMode: startRes.inputMode === 'offline_stt' ? 'offline_stt' : 'device_stt',
           vadBackend: (startRes.vadBackend as LiveVadBackend) || 'dsp_fallback',
           activeRoute: (startRes.activeRoute as LiveOutputRoute) || 'speaker',
           modelName: model.name,
@@ -785,6 +801,8 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     inferencePrefs.contextCap,
     inferencePrefs.responseTone,
     liveTalk.preferredRoute,
+    activeSessionIdRef,
+    isIncognitoRef,
     messagesRef,
     modelStatuses,
     onOpenModelSelector,
@@ -833,7 +851,7 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     if (perm === 'granted') {
       await startNativeLiveSession();
     } else {
-      setMicPermissionState({ visible: true, isPermanentlyDenied: false });
+      setMicPermissionState({ visible: true, isPermanentlyDenied: perm === 'denied' });
     }
   }, [
     checkMicPermission,
@@ -844,10 +862,19 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     startNativeLiveSession,
   ]);
 
+  useEffect(() => {
+    if (!micPermissionState.visible) return undefined;
+    return subscribePermissionResumeRecheck('microphone', (state) => {
+      if (state === 'granted') {
+        setMicPermissionState({ visible: false, isPermanentlyDenied: false });
+      }
+    });
+  }, [micPermissionState.visible]);
+
   const handleGrantMicPermission = useCallback(async () => {
     if (micPermissionState.isPermanentlyDenied) {
       setMicPermissionState({ visible: false, isPermanentlyDenied: false });
-      await Linking.openSettings();
+      await openAppPermissionSettings();
       return;
     }
 

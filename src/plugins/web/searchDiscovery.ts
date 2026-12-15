@@ -648,6 +648,7 @@ export async function discoverSearchLinks(params: {
   maxCandidates?: number;
   excludedUrls?: Set<string>;
   discoveryBudgetMs?: number;
+  fastMode?: boolean;
   startedAt: number;
   transport: DiscoveryTransport;
 }): Promise<{
@@ -664,6 +665,7 @@ export async function discoverSearchLinks(params: {
     maxCandidates = 100,
     excludedUrls,
     discoveryBudgetMs = 40000,
+    fastMode = false,
     startedAt,
     transport,
   } = params;
@@ -743,7 +745,9 @@ export async function discoverSearchLinks(params: {
   }
   if (!isEngineCoolingDown('bing')) {
     round1.push({ id: 'd1-bing1', url: `https://www.bing.com/search?q=${encoded}&first=1`, engine: 'bing' });
-    round1.push({ id: 'd1-bing2', url: `https://www.bing.com/search?q=${encoded}&first=11`, engine: 'bing' });
+    if (!fastMode) {
+      round1.push({ id: 'd1-bing2', url: `https://www.bing.com/search?q=${encoded}&first=11`, engine: 'bing' });
+    }
   }
   if (!isEngineCoolingDown('ddg_lite')) {
     round1.push({ id: 'd1-lite', url: `https://lite.duckduckgo.com/lite/?q=${encoded}`, engine: 'ddg_lite' });
@@ -766,8 +770,20 @@ export async function discoverSearchLinks(params: {
 
   let candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls, query);
 
+  // If primary DDG HTML was rate-limited / returned 0 links while DDG Lite hasn't run, retry DDG Lite with brief jittered backoff.
+  if (candidates.length === 0 && !fastMode && !isEngineCoolingDown('ddg_lite') && discoveryBudgetMs >= 8000 && !transport.isAborted()) {
+    const jitterMs = 150 + Math.floor(Math.random() * 140);
+    await new Promise<void>(resolve => setTimeout(resolve, jitterMs));
+    if (!transport.isAborted()) {
+      await runDiscoveryBatches([
+        { id: 'd1-lite-retry', url: `https://lite.duckduckgo.com/lite/?q=${encoded}`, engine: 'ddg_lite' },
+      ]);
+      candidates = rankAndDiversifyCandidates(rawCollected, terms, subject, maxCandidates, 3, siteDomain, excludedUrls, query);
+    }
+  }
+
   // Round 2: Real DDG POST pagination + Bing/Mojeek next pages when primary pages were multi-result.
-  if (candidates.length < maxCandidates && Date.now() - startedAt < round2CutoffMs) {
+  if (!fastMode && candidates.length < maxCandidates && Date.now() - startedAt < round2CutoffMs) {
     const round2: DiscoveryRequestItem[] = [];
     const formsForRound2 = ddgNextForms.splice(0, 4);
     formsForRound2.forEach((entry, idx) => {
@@ -794,7 +810,7 @@ export async function discoverSearchLinks(params: {
   }
 
   // Round 3: DDG page 3 chaining + Brave & Mojeek failover when < 40 candidates.
-  if (candidates.length < 40 && Date.now() - startedAt < round3CutoffMs) {
+  if (!fastMode && candidates.length < 40 && Date.now() - startedAt < round3CutoffMs) {
     const round3: DiscoveryRequestItem[] = [];
     const formsForRound3 = ddgNextForms.splice(0, 2);
     formsForRound3.forEach((entry, idx) => {

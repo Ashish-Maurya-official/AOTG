@@ -3,6 +3,12 @@ import { NativeEventEmitter, Platform, Pressable, StyleSheet, Text, TextInput, V
 import { useTheme } from '../../theme/ThemeProvider';
 import { notifyAlert } from '../../services/appNotificationService';
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
+import {
+  loadWebSearchSettings,
+  saveWebSearchSettings,
+  type ByokSearchProvider,
+  type WebSearchSettingsState,
+} from './webProviders';
 
 interface SavedSourceItem {
   url: string;
@@ -61,6 +67,20 @@ const WebSettings = memo(() => {
   const [sourceUrl, setSourceUrl] = useState('');
   const [sourceStatus, setSourceStatus] = useState('');
   const [savedSources, setSavedSources] = useState<SavedSourceItem[]>([]);
+  const [webSettings, setWebSettings] = useState<WebSearchSettingsState>({
+    deepResearchEnabled: false,
+    byokProvider: 'none',
+    byokApiKey: '',
+    jinaReaderEnabled: false,
+  });
+
+  useEffect(() => {
+    loadWebSearchSettings().then(setWebSettings).catch(() => {});
+  }, []);
+
+  const updateWebSettings = useCallback((patch: Partial<WebSearchSettingsState>) => {
+    saveWebSearchSettings(patch).then(setWebSettings).catch(() => {});
+  }, []);
   const textStyle = useMemo(
     () => [styles.text, { color: isDark ? '#A1A1AA' : '#52525B' }],
     [isDark]
@@ -212,6 +232,81 @@ const WebSettings = memo(() => {
 
   return (
     <View style={styles.container}>
+      <View style={styles.providerSection}>
+        <Text style={[titleStyle, { marginBottom: 4 }]}>Search Mode & Optional Providers</Text>
+        <View style={styles.toggleRow}>
+          <View style={styles.sourceMetaCol}>
+            <Text style={titleStyle}>Deep Research by default</Text>
+            <Text style={metaStyle}>Off: fast 5-site search (~2-5s). On: multi-query 100-site crawl.</Text>
+          </View>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: webSettings.deepResearchEnabled }}
+            accessibilityLabel="Deep Research by default"
+            onPress={() => updateWebSettings({ deepResearchEnabled: !webSettings.deepResearchEnabled })}
+            style={[
+              secondaryActionRowStyle,
+              webSettings.deepResearchEnabled && { borderColor: isDark ? '#FFFFFF' : '#111111' },
+            ]}>
+            <Text style={[secondaryActionTextStyle, webSettings.deepResearchEnabled && { fontWeight: '800' }]}>
+              {webSettings.deepResearchEnabled ? 'On' : 'Off'}
+            </Text>
+          </Pressable>
+        </View>
+        <View style={styles.toggleRow}>
+          <View style={styles.sourceMetaCol}>
+            <Text style={titleStyle}>r.jina.ai Clean Reader fallback</Text>
+            <Text style={metaStyle}>Fallback markdown extraction if a page blocks direct scraping.</Text>
+          </View>
+          <Pressable
+            accessibilityRole="switch"
+            accessibilityState={{ checked: webSettings.jinaReaderEnabled }}
+            accessibilityLabel="r.jina.ai Clean Reader fallback"
+            onPress={() => updateWebSettings({ jinaReaderEnabled: !webSettings.jinaReaderEnabled })}
+            style={[
+              secondaryActionRowStyle,
+              webSettings.jinaReaderEnabled && { borderColor: isDark ? '#FFFFFF' : '#111111' },
+            ]}>
+            <Text style={[secondaryActionTextStyle, webSettings.jinaReaderEnabled && { fontWeight: '800' }]}>
+              {webSettings.jinaReaderEnabled ? 'On' : 'Off'}
+            </Text>
+          </Pressable>
+        </View>
+        <Text style={metaStyle}>Optional BYOK Search API (local key, used only for web search):</Text>
+        <View style={styles.actionLinksRow}>
+          {(['none', 'tavily', 'brave', 'exa'] as ByokSearchProvider[]).map(provider => {
+            const active = webSettings.byokProvider === provider;
+            return (
+              <Pressable
+                key={provider}
+                accessibilityRole="button"
+                onPress={() => updateWebSettings({ byokProvider: provider })}
+                style={[
+                  secondaryActionRowStyle,
+                  active && { borderColor: isDark ? '#FFFFFF' : '#111111' },
+                ]}>
+                <Text style={[secondaryActionTextStyle, active && { fontWeight: '800' }]}>
+                  {provider === 'none' ? 'Built-in' : provider.toUpperCase()}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+        {webSettings.byokProvider !== 'none' ? (
+          <TextInput
+            accessibilityLabel={`${webSettings.byokProvider} API key`}
+            value={webSettings.byokApiKey}
+            onChangeText={text => updateWebSettings({ byokApiKey: text })}
+            placeholder={`Enter ${webSettings.byokProvider.toUpperCase()} API key`}
+            placeholderTextColor={isDark ? '#71717A' : '#9CA3AF'}
+            autoCapitalize="none"
+            autoCorrect={false}
+            secureTextEntry
+            style={inputStyle}
+          />
+        ) : null}
+      </View>
+
       <Text style={textStyle}>Web search reads public search-result pages without an API. Websites may block automated requests. You can also give the assistant a direct HTTPS page to read.</Text>
       <Text style={textStyle}>Save a public page for later questions. Android fetches it when connected. Your phone keeps up to 32 sources.</Text>
       <TextInput
@@ -259,6 +354,8 @@ const WebSettings = memo(() => {
 
 const styles = StyleSheet.create({
   container: { gap: 10 },
+  providerSection: { gap: 8, paddingBottom: 6 },
+  toggleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   text: { fontSize: 12, lineHeight: 18 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13 },
   button: { paddingVertical: 11, paddingHorizontal: 14, borderRadius: 999, alignItems: 'center' },

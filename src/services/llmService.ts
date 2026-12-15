@@ -4,6 +4,8 @@ import NativeLLM, {
   InitializeResult,
   ContextUsage,
   ThermalStatusInfo,
+  ModelMetadataResult,
+  BenchmarkResult,
 } from '../native/turbo_modules/LLM/NativeLLM';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
 import {
@@ -13,7 +15,7 @@ import {
 } from '../prompts/contextBuilders';
 import type { ChatMessage } from './chatStorageService';
 
-export type { ContextUsage, ThermalStatusInfo };
+export type { ContextUsage, ThermalStatusInfo, ModelMetadataResult, BenchmarkResult };
 
 export interface ModelUnloadedEvent {
   modelPath: string;
@@ -1022,6 +1024,33 @@ class LLMServiceImpl {
     } catch {
       return { status: 0, label: 'Cool', headroom: -1, isThrottling: false, isSevere: false };
     }
+  }
+
+  public async getModelMetadata(modelPath: string): Promise<ModelMetadataResult | null> {
+    if (typeof NativeLLM?.getModelMetadata !== 'function') return null;
+    try {
+      return await NativeLLM.getModelMetadata(uriToLocalFilePath(modelPath));
+    } catch {
+      return null;
+    }
+  }
+
+  public async runBenchmark(opts: {
+    modelPath: string;
+    backend?: string;
+    prefillTokens?: number;
+    decodeTokens?: number;
+    maxTokens?: number;
+  }): Promise<BenchmarkResult> {
+    if (typeof NativeLLM?.runBenchmark !== 'function') {
+      throw new Error('Native LiteRT-LM benchmark is unavailable on this build.');
+    }
+    return NativeLLM.runBenchmark(
+      JSON.stringify({
+        ...opts,
+        modelPath: uriToLocalFilePath(opts.modelPath),
+      }),
+    );
   }
 
   public onModelUnloaded(cb: (event: ModelUnloadedEvent) => void): () => void {

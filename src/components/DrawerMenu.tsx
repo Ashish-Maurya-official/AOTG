@@ -237,6 +237,7 @@ export interface DrawerMenuProps {
     onOpenSettings?: () => void;
     onOpenPersonalization?: () => void;
     onNewChat?: () => void;
+    onNewIncognitoChat?: () => void;
     onOpenModelSelector?: () => void;
     activeSessionId?: string | null;
     onSelectSession?: (sessionId: string) => void;
@@ -250,6 +251,7 @@ interface RealMemoryTelemetry {
     usedPercentage: number;
     isLowMemory: boolean;
     isFromNative: boolean;
+    freeDiskGB: number | null;
     tokenCount: number;
     maxTokens: number;
 }
@@ -341,12 +343,13 @@ const DrawerTelemetryFooter = memo(
         onOpenPersonalization,
     }: DrawerTelemetryFooterProps) => {
         const [telemetry, setTelemetry] = useState<RealMemoryTelemetry>({
-            totalGB: 8.0,
-            usedGB: 3.2,
-            availGB: 4.8,
-            usedPercentage: 40,
+            totalGB: 0,
+            usedGB: 0,
+            availGB: 0,
+            usedPercentage: 0,
             isLowMemory: false,
             isFromNative: false,
+            freeDiskGB: null,
             tokenCount: 0,
             maxTokens: 4096,
         });
@@ -391,6 +394,22 @@ const DrawerTelemetryFooter = memo(
                     // Engine not loaded
                 }
 
+                let freeDiskBytes: number | null = null;
+                try {
+                    const rawDisk = NativeMemory?.getFreeDiskBytes
+                        ? await NativeMemory.getFreeDiskBytes()
+                        : await NativeModules.DeviceMemory?.getFreeDiskBytes?.();
+                    if (typeof rawDisk === 'number' && Number.isFinite(rawDisk) && rawDisk >= 0) {
+                        freeDiskBytes = rawDisk;
+                    }
+                } catch {
+                    // Disk space metric optional
+                }
+                const freeDiskGB =
+                    freeDiskBytes != null
+                        ? Math.round((freeDiskBytes / (1024 * 1024 * 1024)) * 10) / 10
+                        : null;
+
                 if (isCancelled) return;
 
                 if (fromNative && totalMemBytes > 0) {
@@ -406,27 +425,19 @@ const DrawerTelemetryFooter = memo(
                         usedPercentage: Math.round(usedPct),
                         isLowMemory: isLowMem,
                         isFromNative: true,
+                        freeDiskGB,
                         tokenCount,
                         maxTokens,
                     });
                 } else {
-                    const parsedModelSizeMatch = activeDisplayModelSize?.match(/([\d.]+)\s*GB/i);
-                    const modelSizeGB = parsedModelSizeMatch
-                        ? parseFloat(parsedModelSizeMatch[1])
-                        : 2.4;
-                    const baseOsGB = 1.8;
-                    const totalEstimatedGB = 8.0;
-                    const usedGB = isModelActiveInMemory ? baseOsGB + modelSizeGB : baseOsGB;
-                    const availGB = Math.max(0.5, totalEstimatedGB - usedGB);
-                    const usedPct = Math.min(100, (usedGB / totalEstimatedGB) * 100);
-
                     setTelemetry({
-                        totalGB: totalEstimatedGB,
-                        usedGB: Math.round(usedGB * 10) / 10,
-                        availGB: Math.round(availGB * 10) / 10,
-                        usedPercentage: Math.round(usedPct),
+                        totalGB: 0,
+                        usedGB: 0,
+                        availGB: 0,
+                        usedPercentage: 0,
                         isLowMemory: false,
                         isFromNative: false,
+                        freeDiskGB,
                         tokenCount,
                         maxTokens,
                     });
@@ -461,12 +472,20 @@ const DrawerTelemetryFooter = memo(
                         <View style={styles.telemetryRamGroup}>
                             <AnalyticsIcon color={primaryInk} size={14} />
                             <Text numberOfLines={1} style={[styles.telemetryRamText, themeStyles.primaryText]}>
-                                RAM: {telemetry.usedGB.toFixed(1)} / {telemetry.totalGB.toFixed(1)} GB
+                                {telemetry.isFromNative
+                                    ? `RAM: ${telemetry.usedGB.toFixed(1)} / ${telemetry.totalGB.toFixed(1)} GB`
+                                    : 'RAM: Unavailable'}
                             </Text>
                         </View>
                         <View style={[styles.availBadgePill, themeStyles.pillSubtle]}>
                             <Text numberOfLines={1} style={[styles.telemetryAvailText, themeStyles.primaryText]}>
-                                Free: {telemetry.availGB.toFixed(1)} GB
+                                {telemetry.isFromNative
+                                    ? (telemetry.freeDiskGB != null
+                                        ? `Free: ${telemetry.availGB.toFixed(1)}G · Disk ${telemetry.freeDiskGB.toFixed(1)}G`
+                                        : `Free: ${telemetry.availGB.toFixed(1)} GB`)
+                                    : (telemetry.freeDiskGB != null
+                                        ? `Disk: ${telemetry.freeDiskGB.toFixed(1)} GB`
+                                        : 'RAM: --')}
                             </Text>
                         </View>
                     </View>
@@ -715,6 +734,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     onOpenSettings,
     onOpenPersonalization,
     onNewChat,
+    onNewIncognitoChat,
     onOpenModelSelector,
     activeSessionId,
     onSelectSession,
@@ -990,6 +1010,12 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             onNewChat?.();
         });
     }, [closeDrawer, onNewChat]);
+
+    const handleNewIncognitoPress = useCallback(() => {
+        closeDrawer(() => {
+            onNewIncognitoChat?.();
+        });
+    }, [closeDrawer, onNewIncognitoChat]);
 
     const handleModelSelectorPress = useCallback(() => {
         closeDrawer(() => {
@@ -1608,6 +1634,21 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                 </Text>
                             </View>
                         </Pressable>
+
+                        {onNewIncognitoChat ? (
+                            <Pressable style={getNavLinkStyle} onPress={handleNewIncognitoPress}>
+                                <View style={styles.navLinkLeft}>
+                                    <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
+                                        Incognito Chat
+                                    </Text>
+                                </View>
+                                <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
+                                    <Text numberOfLines={1} style={[styles.navBadgeText, themeStyles.secondaryText]}>
+                                        Zero Disk
+                                    </Text>
+                                </View>
+                            </Pressable>
+                        ) : null}
                     </View>
 
                     {/* History Search & Filter Strip */}

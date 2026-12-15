@@ -1,6 +1,7 @@
 package com.ashish.technologies.aotg.turbo_modules.liveaudio
 
 import android.Manifest
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -30,6 +31,7 @@ import androidx.core.content.ContextCompat
 import com.ashish.technologies.aotg.services.LiveTalkForegroundService
 import com.ashish.technologies.aotg.turbo_modules.agenttools.AgentToolsRuntime
 import com.ashish.technologies.aotg.turbo_modules.llm.LLMEngineRuntime
+import com.ashish.technologies.aotg.turbo_modules.memory.ChatMemoryDatabase
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReadableMap
@@ -149,6 +151,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     private lateinit var indicTinyHindiTtsEngine: IndicTinyHindiStreamingTtsEngine
     private lateinit var sherpaTtsEngine: SherpaStreamingTtsEngine
     private lateinit var deviceSttEngine: DeviceSttEngine
+    private lateinit var offlineSttEngine: OfflineSttEngine
 
     @Volatile private var eventSink: EventSink? = null
     private val coordinatorScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -171,6 +174,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     private val currentStateRef = AtomicReference("IDLE")
     private val uiModalVisible = AtomicBoolean(false)
     private val standbyPausedForCall = AtomicBoolean(false)
+    private val pausedByAudioFocus = AtomicBoolean(false)
     @Volatile private var nativeAudioEngineStarted: Boolean = false
 
     @Volatile private var launchTrigger: String = "ui"
@@ -184,6 +188,15 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     @Volatile private var effectiveSystemInstruction: String = ""
     @Volatile private var activeToolsEnabled: Boolean = true
     @Volatile private var activeUseAssistantCatalog: Boolean = false
+    @Volatile private var activeSessionId: String = ""
+    @Volatile private var activeSessionIsIncognito: Boolean = false
+    @Volatile private var liveRollingSummary: String = ""
+    @Volatile private var holdFirstChunkMs: Long = 900L
+    @Volatile private var usingOfflineSttForSession: Boolean = false
+    @Volatile private var heldClauseZero: QueuedClause? = null
+    @Volatile private var heldClauseZeroJob: Job? = null
+    private val silentMicAccumMs = AtomicInteger(0)
+    @Volatile private var lastWatchdogRecoveryMs: Long = 0L
 
     @Volatile private var activeTurnId: String = ""
     @Volatile private var currentTurnUserText: String = ""
@@ -277,15 +290,21 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         if (coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) return@OnAudioFocusChangeListener
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS -> {
+                pausedByAudioFocus.set(false)
                 performInterrupt("audio_focus_lost", terminateAfter = true)
                 eventSink?.onRouteOrFocusChange(activeOutputRoute, "focus_lost", aecActive)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                pausedByAudioFocus.set(true)
+                LiveAudioNativeBridge.nativeSetMuted(true)
                 performInterrupt("audio_focus_lost", terminateAfter = false)
                 eventSink?.onRouteOrFocusChange(activeOutputRoute, "focus_lost", aecActive)
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
+                if (pausedByAudioFocus.compareAndSet(true, false)) {
+                    LiveAudioNativeBridge.nativeSetMuted(isMuted.get())
+                }
                 eventSink?.onRouteOrFocusChange(activeOutputRoute, "focus_gained", aecActive)
             }
         }
@@ -320,6 +339,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             }
             sherpaTtsEngine = SherpaStreamingTtsEngine(speechModelManager)
             deviceSttEngine = DeviceSttEngine(ctx)
+            offlineSttEngine = OfflineSttEngine(ctx)
             activeTtsEngine = androidTtsEngine
 
             val savedConfig = LiveAssistantConfigStore.loadConfig(ctx)
@@ -390,10 +410,14 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             return
         }
         val allowExternal = config.hasKey("allowExternalSpeech") && config.getBoolean("allowExternalSpeech")
-        if (!deviceSttEngine.hasLocalStreaming() && !(allowExternal && deviceSttEngine.isPipeStreamingSupported())) {
+        val hasOfflineAsr = offlineSttEngine.detectInstalledModelDir() != null
+        if (!hasOfflineAsr &&
+            !deviceSttEngine.hasLocalStreaming() &&
+            !(allowExternal && deviceSttEngine.isPipeStreamingSupported())
+        ) {
             promise.reject(
                 "ERR_DEVICE_STT_UNAVAILABLE",
-                "On-device streaming speech recognition requires Android 13 or newer."
+                "On-device streaming speech recognition requires Android 13 or newer, or an offline ASR model."
             )
             return
         }
@@ -437,9 +461,37 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                     launchTrigger = "ui"
                     startedFromUiChat = true
                     externalSpeechConsent = allowExternal
+                    pausedByAudioFocus.set(false)
                     uiModalVisible.set(true)
-                    activeToolsEnabled = true
+                    val requestedToolsEnabled = if (config.hasKey("toolsEnabled")) {
+                        config.getBoolean("toolsEnabled")
+                    } else {
+                        false
+                    }
+                    activeToolsEnabled = requestedToolsEnabled
                     activeUseAssistantCatalog = false
+                    activeSessionId = if (config.hasKey("sessionId")) {
+                        config.getString("sessionId")?.trim().orEmpty()
+                    } else {
+                        ""
+                    }
+                    activeSessionIsIncognito = config.hasKey("isIncognito") && config.getBoolean("isIncognito")
+                    holdFirstChunkMs = if (config.hasKey("holdFirstChunkMs")) {
+                        config.getDouble("holdFirstChunkMs").toLong().coerceIn(0L, 1500L)
+                    } else {
+                        900L
+                    }
+                    liveRollingSummary = ""
+                    silentMicAccumMs.set(0)
+                    lastWatchdogRecoveryMs = 0L
+                    heldClauseZeroJob?.cancel()
+                    heldClauseZeroJob = null
+                    heldClauseZero = null
+                    val requestedLang = normalizeLanguagePref(
+                        if (config.hasKey("language")) config.getString("language") else null
+                    )
+                    offlineSttEngine.preferredLanguage = requestedLang
+                    usingOfflineSttForSession = offlineSttEngine.initializeIfInstalled()
                     lastStandbyModelName = if (config.hasKey("modelName")) {
                         config.getString("modelName")?.trim().orEmpty()
                     } else {
@@ -451,9 +503,6 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                     val vadSensitivity = if (config.hasKey("vadSensitivity")) config.getDouble("vadSensitivity").toFloat() else 0.5f
                     val speakerRoute = if (config.hasKey("speakerRoute")) config.getString("speakerRoute") ?: "auto" else "auto"
                     val instructionsMap = config.getMap("spokenInstructions")
-                    val requestedLang = normalizeLanguagePref(
-                        if (config.hasKey("language")) config.getString("language") else null
-                    )
                     activeLanguagePref = requestedLang
                     spokenInstructions = if (instructionsMap != null) {
                         val defaults = LiveAssistantConfigStore.defaultSpokenInstructions()
@@ -500,7 +549,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                         seedHistory = committedShadowHistory.toList(),
                         disableVision = true,
                         disableAudio = true,
-                        enableTools = true
+                        enableTools = requestedToolsEnabled
                     )
                     if (startSessionCancelRequested) {
                         val cfg = LiveAssistantConfigStore.loadConfig(appContext)
@@ -566,7 +615,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
                     val res = Arguments.createMap().apply {
                         putBoolean("success", true)
-                        putString("inputMode", "device_stt")
+                        putString("inputMode", if (usingOfflineSttForSession) "offline_stt" else "device_stt")
                         putString("vadBackend", if (vadEngine.isAvailable) "silero_onnx" else "dsp_fallback")
                         putString("ttsBackend", activeTtsEngine?.name ?: ENGINE_ANDROID_TTS)
                         putString("voiceId", selectedVoiceId)
@@ -810,6 +859,10 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         val normalized = normalizeLanguagePref(language)
         activeLanguagePref = normalized
         deviceSttEngine.preferredLanguage = normalized
+        offlineSttEngine.preferredLanguage = normalized
+        if (usingOfflineSttForSession && coordinatorMode.get() == MODE_ACTIVE_CONVERSATION) {
+            usingOfflineSttForSession = offlineSttEngine.initializeIfInstalled()
+        }
         androidTtsEngine.setPreferredLanguage(normalized)
         effectiveSystemInstruction = spokenInstructions[normalized]
             ?: spokenInstructions["auto"].orEmpty()
@@ -1144,8 +1197,8 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         return Arguments.createMap().apply {
             putBoolean("hasSileroModel", vadEngine.hasBundledOrLocalModel())
             putBoolean("hasDeviceAsr", deviceSttEngine.isAnySttSupported())
-            putBoolean("canStreamPipeStt", deviceSttEngine.isPipeStreamingSupported())
-            putBoolean("localSpeechAvailable", deviceSttEngine.hasLocalStreaming())
+            putBoolean("canStreamPipeStt", deviceSttEngine.isPipeStreamingSupported() || offlineSttEngine.detectInstalledModelDir() != null)
+            putBoolean("localSpeechAvailable", deviceSttEngine.hasLocalStreaming() || offlineSttEngine.detectInstalledModelDir() != null)
             putBoolean("hasTtsEngine", true)
             putBoolean("hasAcousticEchoCanceler", AcousticEchoCanceler.isAvailable())
             putBoolean("hasNoiseSuppressor", NoiseSuppressor.isAvailable())
@@ -1196,13 +1249,14 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         val resolvedModelName = lastStandbyModelName.ifBlank {
             LLMEngineRuntime.getCurrentModelPath()?.let { File(it).nameWithoutExtension }.orEmpty()
         }
+        val resolvedInputMode = if (usingOfflineSttForSession) "offline_stt" else "device_stt"
         return Arguments.createMap().apply {
             putString("assistantMode", m)
             putBoolean("isActive", m == MODE_ACTIVE_CONVERSATION || m == MODE_LOADING_MODEL)
             putBoolean("standbyPaused", standbyPausedForCall.get())
             putString("launchTrigger", launchTrigger)
             putString("state", currentStateRef.get())
-            putString("inputMode", "device_stt")
+            putString("inputMode", resolvedInputMode)
             putString("vadBackend", if (vadEngine.isAvailable) "silero_onnx" else "dsp_fallback")
             putString("ttsBackend", activeTtsEngine?.name ?: ENGINE_ANDROID_TTS)
             putString("voiceId", selectedVoiceId)
@@ -1242,6 +1296,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         val m = coordinatorMode.get()
         if (m != MODE_ACTIVE_CONVERSATION && m != MODE_WAKE_LISTENING) return
         if (speaking) {
+            silentMicAccumMs.set(0)
             val epoch = LiveAudioNativeBridge.nativeGetTurnEpoch()
             activeTurnEpoch.set(epoch)
             if (m == MODE_ACTIVE_CONVERSATION) {
@@ -1252,9 +1307,17 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
                 currentTurnFullSanitized = ""
                 currentTurnSources = ""
             }
-            deviceSttEngine.beginUtterance(epoch, m == MODE_ACTIVE_CONVERSATION && startedFromUiChat && externalSpeechConsent)
+            if (m == MODE_ACTIVE_CONVERSATION && usingOfflineSttForSession) {
+                offlineSttEngine.beginUtterance(epoch)
+            } else {
+                deviceSttEngine.beginUtterance(epoch, m == MODE_ACTIVE_CONVERSATION && startedFromUiChat && externalSpeechConsent)
+            }
         } else if (currentStateRef.get() == "LISTENING") {
-            deviceSttEngine.cancelCurrent()
+            if (m == MODE_ACTIVE_CONVERSATION && usingOfflineSttForSession) {
+                offlineSttEngine.cancelCurrent()
+            } else {
+                deviceSttEngine.cancelCurrent()
+            }
             if (m == MODE_ACTIVE_CONVERSATION) {
                 clearAbortedUserUtteranceIfNeeded(activeTurnEpoch.get())
                 resetAutoSleepTimerIfNeeded()
@@ -1265,7 +1328,40 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     override fun onNativeAsrPcmFrame(pcmBytes: ByteArray) {
         val m = coordinatorMode.get()
         if (m == MODE_ACTIVE_CONVERSATION || m == MODE_WAKE_LISTENING) {
-            deviceSttEngine.feedPcmFrame(pcmBytes)
+            if (m == MODE_ACTIVE_CONVERSATION && usingOfflineSttForSession) {
+                offlineSttEngine.feedPcmFrame(pcmBytes)
+            } else {
+                deviceSttEngine.feedPcmFrame(pcmBytes)
+            }
+            if (m == MODE_ACTIVE_CONVERSATION && currentStateRef.get() == "LISTENING" && !isMuted.get() && pcmBytes.size >= 4) {
+                var peak = 0
+                var i = 0
+                while (i + 1 < pcmBytes.size) {
+                    val sample = ((pcmBytes[i + 1].toInt() shl 8) or (pcmBytes[i].toInt() and 0xFF)).toShort().toInt()
+                    val abs = if (sample < 0) -sample else sample
+                    if (abs > peak) peak = abs
+                    i += 16
+                }
+                if (peak <= 2) {
+                    val frameMs = ((pcmBytes.size / 2) * 1000 / 16000).coerceAtLeast(16)
+                    val totalSilent = silentMicAccumMs.addAndGet(frameMs)
+                    val now = SystemClock.elapsedRealtime()
+                    if (totalSilent >= 3000 && now - lastWatchdogRecoveryMs > 15_000L) {
+                        lastWatchdogRecoveryMs = now
+                        silentMicAccumMs.set(0)
+                        Log.w(TAG, "Silent microphone watchdog triggered after 3000ms of zero frames; refreshing audio route")
+                        mainHandler.post {
+                            if (coordinatorMode.get() == MODE_ACTIVE_CONVERSATION) {
+                                val nextRoute = applyOutputRouteInternal(activeRoutePref)
+                                LiveAudioNativeBridge.nativeNotifyRouteChanged()
+                                eventSink?.onRouteOrFocusChange(nextRoute, "watchdog_route_refresh", aecActive)
+                            }
+                        }
+                    }
+                } else {
+                    silentMicAccumMs.set(0)
+                }
+            }
         }
     }
 
@@ -1316,9 +1412,17 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         activeTurnEpoch.set(newTurnEpoch)
         val nextUtt = ensureActiveUserUtterance(newTurnEpoch)
         activeTurnId = nextUtt.turnId
+        heldClauseZeroJob?.cancel()
+        heldClauseZeroJob = null
+        heldClauseZero = null
         stopAllTtsEngines()
-        deviceSttEngine.cancelCurrent()
-        deviceSttEngine.beginUtterance(newTurnEpoch, coordinatorMode.get() == MODE_ACTIVE_CONVERSATION && startedFromUiChat && externalSpeechConsent)
+        if (usingOfflineSttForSession) {
+            offlineSttEngine.cancelCurrent()
+            offlineSttEngine.beginUtterance(newTurnEpoch)
+        } else {
+            deviceSttEngine.cancelCurrent()
+            deviceSttEngine.beginUtterance(newTurnEpoch, coordinatorMode.get() == MODE_ACTIVE_CONVERSATION && startedFromUiChat && externalSpeechConsent)
+        }
         LLMEngineRuntime.cancelLiveGenerationNow()
         activeLlmJob = null
         flushTranscriptDeltaImmediate(oldTurnId, "assistant", fullSanitizedSnapshot)
@@ -1561,7 +1665,11 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     }
 
     private suspend fun handleStandbyUtterance(turnEpoch: Int) {
-        val recognized = deviceSttEngine.finishUtteranceAndAwaitText(turnEpoch)
+        val recognized = if (usingOfflineSttForSession) {
+            offlineSttEngine.finishUtteranceAndDecode(turnEpoch)
+        } else {
+            deviceSttEngine.finishUtteranceAndAwaitText(turnEpoch)
+        }
         val cfg = LiveAssistantConfigStore.loadConfig(appContext)
         if (!cfg.enabled || coordinatorMode.get() != MODE_WAKE_LISTENING) return
 
@@ -1635,12 +1743,19 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             effectiveSystemInstruction = spokenInstructions[normalizedLang]
                 ?: spokenInstructions["auto"].orEmpty()
             deviceSttEngine.preferredLanguage = normalizedLang
+            offlineSttEngine.preferredLanguage = normalizedLang
             androidTtsEngine.setPreferredLanguage(normalizedLang)
             ttsEnginePref = normalizeTtsPref(cfg.ttsEngine)
             selectedVoiceId = resolveVoiceForPref(ttsEnginePref, cfg.voiceId)
             pendingDirectiveRefresh = false
             activeUseAssistantCatalog = true
             activeToolsEnabled = cfg.toolsEnabledInBackground && cfg.defaultSupportsFunctionCalling
+            activeSessionId = ""
+            activeSessionIsIncognito = false
+            liveRollingSummary = ""
+            silentMicAccumMs.set(0)
+            lastWatchdogRecoveryMs = 0L
+            usingOfflineSttForSession = offlineSttEngine.initializeIfInstalled()
             lastStandbyModelName = cfg.defaultModelName
 
             LiveTalkForegroundService.startOrUpdate(
@@ -1754,7 +1869,11 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
 
         if (turnEpoch != activeTurnEpoch.get() || coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) return
 
-        val recognized = deviceSttEngine.finishUtteranceAndAwaitText(turnEpoch)
+        val recognized = if (usingOfflineSttForSession) {
+            offlineSttEngine.finishUtteranceAndDecode(turnEpoch)
+        } else {
+            deviceSttEngine.finishUtteranceAndAwaitText(turnEpoch)
+        }
         if (turnEpoch != activeTurnEpoch.get() || coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) {
             clearAbortedUserUtteranceIfNeeded(turnEpoch)
             return
@@ -1812,14 +1931,31 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         val maxTokens = maxOf(512, LLMEngineRuntime.getActiveMaxTokens())
         val compactHistory = usedTokens > (maxTokens * 0.75).toInt() && committedShadowHistory.size > 4
         if (compactHistory) {
+            val dropped = committedShadowHistory.dropLast(4)
+            val digest = dropped.takeLast(6).joinToString(" | ") { msg ->
+                val clean = msg.text.replace(Regex("""\s+"""), " ").trim().take(72)
+                "${if (msg.role == "user") "U" else "A"}: $clean"
+            }
+            if (digest.isNotBlank()) {
+                liveRollingSummary = if (liveRollingSummary.isBlank()) {
+                    digest.take(400)
+                } else {
+                    "$liveRollingSummary; $digest".takeLast(400)
+                }
+            }
             val compacted = committedShadowHistory.takeLast(4)
             committedShadowHistory.clear()
             committedShadowHistory.addAll(compacted)
         }
+        val systemWithSummary = if (liveRollingSummary.isNotBlank()) {
+            "$effectiveSystemInstruction\n\nEarlier Live Session Summary: $liveRollingSummary"
+        } else {
+            effectiveSystemInstruction
+        }
         if (compactHistory || pendingDirectiveRefresh) {
             pendingDirectiveRefresh = false
             LLMEngineRuntime.stopAndRebuildLiveConversation(
-                systemInstruction = effectiveSystemInstruction,
+                systemInstruction = systemWithSummary,
                 committedHistory = committedShadowHistory.toList(),
                 disableThinking = true,
                 enableTools = activeToolsEnabled,
@@ -1905,7 +2041,35 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             override fun onCancelled(partialText: String) = Unit
         }
 
-        activeLlmJob = LLMEngineRuntime.sendLiveTextAsync(userText, listener)
+        val turnPromptText = if (activeSessionId.isNotBlank()) {
+            runCatching {
+                val rawRag = ChatMemoryDatabase.get(appContext).querySessionRagJson(
+                    sessionId = activeSessionId,
+                    query = userText,
+                    maxChars = 1600,
+                    docIdsJson = "",
+                )
+                val ctxText = org.json.JSONObject(rawRag).optString("contextText", "").trim()
+                if (ctxText.isNotBlank()) {
+                    "[Session Documents Context]\n$ctxText\n\nUser Question: $userText"
+                } else {
+                    userText
+                }
+            }.getOrDefault(userText)
+        } else {
+            userText
+        }
+        activeLlmJob = LLMEngineRuntime.sendLiveTextAsync(turnPromptText, listener)
+    }
+
+    private fun flushHeldClauseZeroIfMatching(turnEpoch: Int) {
+        val held = heldClauseZero ?: return
+        if (held.turnEpoch == turnEpoch) {
+            heldClauseZero = null
+            heldClauseZeroJob?.cancel()
+            heldClauseZeroJob = null
+            ttsChannel?.trySend(held)
+        }
     }
 
     private fun handleChunkerResult(
@@ -1922,6 +2086,11 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         currentTurnFullSanitized = fullSanitized
         enqueueTranscriptDelta(turnId, "assistant", delta, fullSanitized, isFinal)
 
+        val memInfo = ActivityManager.MemoryInfo()
+        runCatching { (appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memInfo) }
+        val isLowRamTier = memInfo.totalMem in 1L..4_500_000_000L
+        val holdWindowMs = if (isLowRamTier) minOf(holdFirstChunkMs, 800L) else holdFirstChunkMs
+
         var idx = 3
         for (i in 0 until clauseCount) {
             if (idx + 3 >= parsed.size) break
@@ -1929,11 +2098,33 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             val charStart = parsed[idx++].toIntOrNull() ?: 0
             val charEnd = parsed[idx++].toIntOrNull() ?: fullSanitized.length
             val text = parsed[idx++]
-            if (text.isNotBlank()) {
-                ttsChannel?.trySend(
-                    QueuedClause(turnEpoch, clauseId, charStart, charEnd, text, isSentinelDone = false)
-                )
+            if (text.isBlank()) continue
+            val clause = QueuedClause(turnEpoch, clauseId, charStart, charEnd, text, isSentinelDone = false)
+            if (clauseId == 0 && !isFinal && holdWindowMs >= 400L && text.trim().split(Regex("\\s+")).size <= 5) {
+                heldClauseZero = clause
+                heldClauseZeroJob?.cancel()
+                heldClauseZeroJob = coordinatorScope.launch {
+                    delay(holdWindowMs)
+                    flushHeldClauseZeroIfMatching(turnEpoch)
+                }
+            } else {
+                val pendingZero = heldClauseZero
+                if (pendingZero != null && pendingZero.turnEpoch == turnEpoch) {
+                    heldClauseZero = null
+                    heldClauseZeroJob?.cancel()
+                    heldClauseZeroJob = null
+                    val merged = pendingZero.copy(
+                        charEndOffset = clause.charEndOffset,
+                        text = "${pendingZero.text.trim()} ${clause.text.trim()}".trim(),
+                    )
+                    ttsChannel?.trySend(merged)
+                } else {
+                    ttsChannel?.trySend(clause)
+                }
             }
+        }
+        if (isFinal) {
+            flushHeldClauseZeroIfMatching(turnEpoch)
         }
     }
 
@@ -2013,14 +2204,16 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             timestampMs = System.currentTimeMillis()
         )
         activeSessionTranscript.add(pendingTurn)
-        LiveAssistantConfigStore.appendPendingTurn(appContext, pendingTurn)
+        if (!activeSessionIsIncognito) {
+            LiveAssistantConfigStore.appendPendingTurn(appContext, pendingTurn)
+        }
         eventSink?.onTurnCommitted(
             turnId = turnId,
             userText = userText,
             assistantText = assistantText,
             sourcesJson = sourcesJson,
             wasInterrupted = wasInterrupted,
-            inputMode = "device_stt"
+            inputMode = if (usingOfflineSttForSession) "offline_stt" else "device_stt"
         )
     }
 
@@ -2085,7 +2278,10 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         activeTurnEpoch.set(newEpoch)
 
         stopAllTtsEngines()
-        deviceSttEngine.cancelCurrent()
+        heldClauseZeroJob?.cancel()
+        heldClauseZeroJob = null
+        heldClauseZero = null
+        if (usingOfflineSttForSession) offlineSttEngine.cancelCurrent() else deviceSttEngine.cancelCurrent()
         LLMEngineRuntime.cancelLiveGenerationNow()
         activeLlmJob = null
         LiveAudioNativeBridge.nativeSetState(STATE_INTERRUPTED)
@@ -2247,6 +2443,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         indicTinyHindiTtsEngine.shutdown()
         sherpaTtsEngine.shutdown()
         activeTtsEngine = androidTtsEngine
+        com.ashish.technologies.aotg.MemoryModule.purgeAllocatorSafely()
     }
 
     private fun scheduleIdleTtsRelease() {
@@ -2273,7 +2470,15 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         currentTurnFullSanitized = ""
         currentTurnSources = ""
         stopAllTtsEngines()
+        heldClauseZeroJob?.cancel()
+        heldClauseZeroJob = null
+        heldClauseZero = null
         deviceSttEngine.cancelCurrent()
+        offlineSttEngine.release()
+        usingOfflineSttForSession = false
+        activeSessionId = ""
+        activeSessionIsIncognito = false
+        silentMicAccumMs.set(0)
         LLMEngineRuntime.cancelLiveGenerationNow()
         activeLlmJob = null
         pendingRecoveryGate?.complete(Unit)

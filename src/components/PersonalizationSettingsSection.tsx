@@ -21,6 +21,13 @@ import {
   upsertMemory,
 } from '../store/slices/personalizationSlice';
 import {
+  deleteCustomPal,
+  getAllPals,
+  selectPal,
+  upsertCustomPal,
+  type PalPreset,
+} from '../store/slices/palSlice';
+import {
   DEFAULT_PERSONALIZATION_STATE,
   MAX_CUSTOM_INSTRUCTIONS_CHARS,
   MAX_DISPLAY_NAME_CHARS,
@@ -302,6 +309,51 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         ],
       );
     }, [dispatch]);
+
+    const palState = useSelector((state: RootState) => state.pal) ?? {
+      activePalId: 'pal_default',
+      customPals: [] as PalPreset[],
+      hydrated: false,
+    };
+    const allPals = useMemo(() => getAllPals(palState.customPals), [palState.customPals]);
+    const [palModalVisible, setPalModalVisible] = useState(false);
+    const [palNameDraft, setPalNameDraft] = useState('');
+    const [palPromptDraft, setPalPromptDraft] = useState('');
+    const [palDescDraft, setPalDescDraft] = useState('');
+
+    const handleSelectPal = useCallback(
+      (id: string) => {
+        dispatch(selectPal(id));
+      },
+      [dispatch],
+    );
+
+    const handleCreatePal = useCallback(() => {
+      const cleanName = palNameDraft.trim();
+      const cleanPrompt = palPromptDraft.trim();
+      if (!cleanName || !cleanPrompt) {
+        notifyAlert('Missing Details', 'Provide a persona name and system instruction.');
+        return;
+      }
+      dispatch(
+        upsertCustomPal({
+          name: cleanName,
+          description: palDescDraft.trim() || 'Custom persona',
+          systemPrompt: cleanPrompt,
+        }),
+      );
+      setPalNameDraft('');
+      setPalDescDraft('');
+      setPalPromptDraft('');
+      setPalModalVisible(false);
+    }, [dispatch, palDescDraft, palNameDraft, palPromptDraft]);
+
+    const handleDeleteCustomPal = useCallback(
+      (palId: string) => {
+        dispatch(deleteCustomPal(palId));
+      },
+      [dispatch],
+    );
 
     const palette = useMemo(
       () => ({
@@ -635,6 +687,183 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   <Text style={[styles.modalActionText, { color: palette.activePillText }]}>
                     Save
                   </Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
+        <View style={[styles.divider, { backgroundColor: palette.divider }]} />
+
+        {/* Personas / Pals */}
+        <View style={styles.memoriesHeader}>
+          <View style={styles.toggleTextCol}>
+            <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
+              Personas &amp; Pals
+            </Text>
+            <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
+              Switch behavioral presets or author custom on-device personas
+            </Text>
+          </View>
+          <Pressable
+            onPress={() => setPalModalVisible(true)}
+            accessibilityRole="button"
+            accessibilityLabel="New Persona"
+            style={[
+              styles.addMemoryPill,
+              {
+                backgroundColor: palette.activePillBg,
+                borderColor: palette.activePillBg,
+              },
+            ]}>
+            <Text style={[styles.addMemoryText, { color: palette.activePillText }]}>
+              + New Pal
+            </Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.memoriesList}>
+          {allPals.map((pal) => {
+            const isSelected = pal.id === palState.activePalId;
+            return (
+              <View
+                key={pal.id}
+                style={[
+                  styles.memoryRow,
+                  {
+                    backgroundColor: isSelected ? palette.pillBg : palette.subSurface,
+                    borderColor: isSelected ? palette.activePillBg : palette.border,
+                  },
+                ]}>
+                <Pressable
+                  onPress={() => handleSelectPal(pal.id)}
+                  style={styles.memoryMainCol}>
+                  <View style={styles.memoryBadgeRow}>
+                    <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
+                      {pal.name}
+                    </Text>
+                    {isSelected ? (
+                      <View
+                        style={[
+                          styles.categoryBadge,
+                          {
+                            backgroundColor: palette.activePillBg,
+                            borderColor: palette.activePillBg,
+                          },
+                        ]}>
+                        <Text style={[styles.categoryBadgeText, { color: palette.activePillText }]}>
+                          ACTIVE
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
+                    {pal.description}
+                  </Text>
+                </Pressable>
+                {!pal.isBuiltIn ? (
+                  <Pressable
+                    onPress={() => handleDeleteCustomPal(pal.id)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Delete ${pal.name}`}
+                    style={[
+                      styles.iconActionBtn,
+                      { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
+                    ]}>
+                    <DeleteIcon color={palette.secondaryText} size={13} />
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+
+        <Modal
+          visible={palModalVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setPalModalVisible(false)}>
+          <View style={[styles.modalBackdrop, { backgroundColor: palette.backdropBg }]}>
+            <View
+              style={[
+                styles.modalCard,
+                isTablet ? styles.modalCardTablet : null,
+                { backgroundColor: palette.modalBg, borderColor: palette.border },
+              ]}>
+              <View style={styles.modalHeader}>
+                <Text style={[styles.modalTitle, { color: palette.primaryText }]}>
+                  New Custom Persona
+                </Text>
+                <Pressable
+                  onPress={() => setPalModalVisible(false)}
+                  style={[
+                    styles.modalCloseBtn,
+                    { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
+                  ]}>
+                  <CloseIcon color={palette.primaryText} size={14} />
+                </Pressable>
+              </View>
+              <TextInput
+                value={palNameDraft}
+                onChangeText={setPalNameDraft}
+                placeholder="Persona name (e.g. Kotlin Reviewer)"
+                placeholderTextColor={palette.secondaryText}
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: palette.subSurface,
+                    borderColor: palette.border,
+                    color: palette.primaryText,
+                  },
+                ]}
+              />
+              <TextInput
+                value={palDescDraft}
+                onChangeText={setPalDescDraft}
+                placeholder="Short description"
+                placeholderTextColor={palette.secondaryText}
+                style={[
+                  styles.textInput,
+                  {
+                    backgroundColor: palette.subSurface,
+                    borderColor: palette.border,
+                    color: palette.primaryText,
+                  },
+                ]}
+              />
+              <TextInput
+                value={palPromptDraft}
+                onChangeText={setPalPromptDraft}
+                placeholder="System instruction..."
+                placeholderTextColor={palette.secondaryText}
+                multiline
+                style={[
+                  styles.textInput,
+                  styles.modalInput,
+                  {
+                    backgroundColor: palette.subSurface,
+                    borderColor: palette.border,
+                    color: palette.primaryText,
+                  },
+                ]}
+              />
+              <View style={styles.modalButtonsRow}>
+                <Pressable
+                  onPress={() => setPalModalVisible(false)}
+                  style={[
+                    styles.modalActionBtn,
+                    { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
+                  ]}>
+                  <Text style={[styles.modalActionText, { color: palette.primaryText }]}>Cancel</Text>
+                </Pressable>
+                <Pressable
+                  onPress={handleCreatePal}
+                  style={[
+                    styles.modalActionBtn,
+                    { backgroundColor: palette.activePillBg, borderColor: palette.activePillBg },
+                  ]}>
+                  <Text style={[styles.modalActionText, { color: palette.activePillText }]}>Save Pal</Text>
                 </Pressable>
               </View>
             </View>
