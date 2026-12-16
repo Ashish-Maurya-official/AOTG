@@ -1290,17 +1290,34 @@ const HomePage = ({
 
     const scrollViewRef = useRef<FlatList<ChatMessage>>(null);
     const isAutoScrollEnabled = useRef(true);
+    const lastScrollYRef = useRef(0);
+    const lastAutoScrollAtRef = useRef(0);
 
     const handleScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         const { layoutMeasurement, contentOffset, contentSize } = event.nativeEvent;
         const paddingToBottom = 50;
         const isNearBottom = layoutMeasurement.height + contentOffset.y >= contentSize.height - paddingToBottom;
-        isAutoScrollEnabled.current = isNearBottom;
+        const prevY = lastScrollYRef.current;
+        lastScrollYRef.current = contentOffset.y;
+        if (isNearBottom) {
+            isAutoScrollEnabled.current = true;
+        } else if (contentOffset.y < prevY || Date.now() - lastAutoScrollAtRef.current > 400) {
+            isAutoScrollEnabled.current = false;
+        }
     }, []);
 
     const handleContentSizeChange = useCallback(() => {
         if (isAutoScrollEnabled.current) {
-            scrollViewRef.current?.scrollToEnd({ animated: true });
+            lastAutoScrollAtRef.current = Date.now();
+            const scrollResponder = scrollViewRef.current?.getScrollResponder?.() as unknown as
+                | { scrollToEnd?: (options?: { animated?: boolean }) => void }
+                | null
+                | undefined;
+            if (scrollResponder?.scrollToEnd) {
+                scrollResponder.scrollToEnd({ animated: true });
+            } else {
+                scrollViewRef.current?.scrollToEnd({ animated: true });
+            }
         }
     }, []);
 
@@ -3704,7 +3721,6 @@ const HomePage = ({
                                 initialNumToRender={12}
                                 maxToRenderPerBatch={8}
                                 windowSize={9}
-                                maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
                             />
                             <LinearGradient
                                 colors={[
