@@ -291,4 +291,17 @@ describe('promptRegistry', () => {
     expect(sufficiency.systemInstruction).toContain('generic definition');
     expect(sufficiency.userPrompt).toContain('Recent chat: U1: Tell me about OpenAI');
   });
+
+  it('strips <thought> and <|channel>thought blocks without altering fenced or inline code examples', () => {
+    expect(stripThinkingTags('<thought>hidden</thought>\nVisible reply.')).toBe('Visible reply.');
+    expect(stripThinkingTags('<|channel>thought\nplanning<channel|>Clean output.')).toBe('Clean output.');
+    expect(stripThinkingTags('<|channel|>thought\ndraft<|end|>Done.')).toBe('Done.');
+    expect(stripThinkingTags('<thought>streaming unclosed')).toBe('');
+
+    const codeSample = 'Use `<think>example</think>` or:\n```xml\n<thought>demo</thought>\n```';
+    expect(stripThinkingTags(codeSample)).toBe(codeSample);
+    expect(sanitizeAssistantHistoryText('<thought>internal</thought>\n\nAnswer\nSources checked:\n- foo')).toBe(
+      'Answer'
+    );
+  });
 });

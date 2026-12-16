@@ -20,7 +20,9 @@ interface ParsedDiagram {
 
 const cleanNodeToken = (raw: string): { id: string; label?: string } => {
     const t = raw.trim();
-    const shapeMatch = t.match(/^([A-Za-z0-9_.-]+)\s*(?:\(\[([^\]]+)\]\)|\(\(([^)]+)\)\)|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})$/);
+    const shapeMatch = t.match(
+        /^([A-Za-z0-9_.-]+)\s*(?:\(\[([^\]]+)\]\)|\(\(([^)]+)\)\)|\[\(([^)]+)\)\]|\{\{([^}]+)\}\}|\[\/([^\]/]+)(?:\/|\\)\]|\[\\([^\]\\]+)(?:\/|\\)\]|\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})$/,
+    );
     if (shapeMatch) {
         const label = (
             shapeMatch[2] ||
@@ -28,6 +30,10 @@ const cleanNodeToken = (raw: string): { id: string; label?: string } => {
             shapeMatch[4] ||
             shapeMatch[5] ||
             shapeMatch[6] ||
+            shapeMatch[7] ||
+            shapeMatch[8] ||
+            shapeMatch[9] ||
+            shapeMatch[10] ||
             ''
         )
             .replace(/^["']|["']$/g, '')
@@ -69,12 +75,18 @@ const parseMermaidContent = (raw: string): ParsedDiagram => {
         ) {
             continue;
         }
-        if (/^(?:subgraph|end|style|classDef|class|linkStyle|click|participant|actor)\b/i.test(line)) {
+        if (
+            /^(?:subgraph|end|style|classDef|class|linkStyle|click|participant|actor|note|alt|else|opt|loop|par|rect|activate|deactivate|direction|title)\b/i.test(
+                line,
+            )
+        ) {
             continue;
         }
 
         // Sequence diagram: A ->> B: message
-        const seqMatch = line.match(/^([^:\-\n]+?)\s*(?:-->>|->>|->|-->)\s*([^:\n]+?)\s*:\s*(.+)$/);
+        const seqMatch =
+            (diagramType === 'SEQUENCE' || !line.includes('|')) &&
+            line.match(/^([^:\-\n]+?)\s*(?:-->>|->>|->|-->)\s*([^:\n]+?)\s*:\s*(.+)$/);
         if (seqMatch) {
             const from = registerToken(seqMatch[1]);
             const to = registerToken(seqMatch[2]);
@@ -87,8 +99,9 @@ const parseMermaidContent = (raw: string): ParsedDiagram => {
             continue;
         }
 
-        // Flowchart chain with optional edge arrows: A --> B -->|label| C
-        const edgeRegex = /\s*(?:--+\|([^|]+)\|-->|--+\s+([^-\n]+?)\s+-->|-->|-.->|==>|<-->|---)\s*/g;
+        // Flowchart chain with optional edge arrows: A --> B, A -->|label| C, A -.->|label| D
+        const edgeRegex =
+            /\s*(?:(?:-\.->|-->|==>)\s*\|([^|]+)\||--+\|([^|]+)\|-->|--+\s+([^-\n]+?)\s+-->|-\.\s+([^.\n]+?)\s+\.->|==+\s+([^=\n]+?)\s+==>|<-->|<==>|-.->|-->|==>|---)\s*/g;
         if (edgeRegex.test(line)) {
             edgeRegex.lastIndex = 0;
             const chainNodes: Array<{ id: string; label: string; edgeLabel?: string }> = [];
@@ -103,7 +116,7 @@ const parseMermaidContent = (raw: string): ParsedDiagram => {
                     chainNodes[chainNodes.length - 1].edgeLabel = pendingEdgeLabel;
                 }
                 chainNodes.push({ id: node.id, label: node.label });
-                pendingEdgeLabel = (match[1] || match[2] || '').trim() || undefined;
+                pendingEdgeLabel = (match[1] || match[2] || match[3] || match[4] || match[5] || '').trim() || undefined;
                 lastPos = match.index + match[0].length;
             }
 

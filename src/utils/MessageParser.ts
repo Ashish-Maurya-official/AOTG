@@ -1,3 +1,15 @@
+import {
+    CHANNEL_THOUGHT_CLOSE_RE,
+    CHANNEL_THOUGHT_OPEN_RE,
+    THINK_TAG_NAMES_RE,
+    closesFence,
+    findRegexOutsideInlineCode,
+    openingFence,
+    splitTableRow,
+    stripFenceContainerPrefix,
+    type FenceInfo,
+} from './codeFenceAndBreak';
+
 export type BlockType =
     | 'text'
     | 'code'
@@ -38,9 +50,18 @@ const TERMINAL_LANGUAGES = new Set([
     'ps1',
     'fish',
     'terminal',
+    'console',
+    'pwsh',
+    'bat',
+    'batch',
+    'dos',
+    'shellscript',
+    'sh-session',
+    'shell-session',
+    'term',
 ]);
 
-const DIFF_LANGUAGES = new Set(['diff', 'patch']);
+const DIFF_LANGUAGES = new Set(['diff', 'patch', 'gitdiff', 'udiff']);
 
 // --- JSON Detection (conservative) ---
 
@@ -52,18 +73,47 @@ const isStandaloneJson = (text: string): boolean => {
     if (trimmed === '{}' || trimmed === '[]') return false;
     try {
         const parsed = JSON.parse(trimmed);
-        return typeof parsed === 'object' && parsed !== null;
+        if (typeof parsed !== 'object' || parsed === null) return false;
+        if (
+            Array.isArray(parsed) &&
+            !trimmed.includes('\n') &&
+            parsed.every((item) => typeof item === 'number')
+        ) {
+            return false;
+        }
+        return true;
     } catch {
         return false;
     }
 };
 
-// --- Diff & Fence Helpers ---
+// --- Diff, Mermaid, HTML & Fence Helpers ---
 
 const looksLikeDiff = (content: string): boolean => {
     const hasHeaders = /^---\s+\S+/m.test(content) && /^\+\+\+\s+\S+/m.test(content);
     const hasHunk = /^@@\s+-\d+(?:,\d+)?\s+\+\d+(?:,\d+)?\s+@@/m.test(content);
-    return hasHeaders || hasHunk;
+    const hasGitDiff =
+        /^diff --git\s+\S+\s+\S+/m.test(content) &&
+        /^(?:index\s+|new file mode|deleted file mode|---\s+|@@\s+)/m.test(content);
+    return hasHeaders || hasHunk || hasGitDiff;
+};
+
+const looksLikeMermaid = (content: string): boolean => {
+    const lines = content
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith('%%'));
+    if (lines.length < 2) return false;
+    if (!/^(?:flowchart|graph|sequencediagram|statediagram(?:-v2)?|classdiagram|erdiagram)\b/i.test(lines[0])) {
+        return false;
+    }
+    const body = lines.slice(1).join('\n');
+    return /(?:-->|-.->|==>|---|--|<<|->>|-->>|\|\|--|o\{|participant\b|state\b|class\b)/.test(body);
+};
+
+const looksLikeHtml = (content: string): boolean => {
+    const trimmed = content.trim();
+    return /^<!doctype\s+html\b/i.test(trimmed) || /^<html(?:\s+[^>]*)?>/i.test(trimmed);
 };
 
 const extractDiffFilename = (content: string): string | undefined => {
@@ -98,6 +148,9 @@ const isTableDelimiterRow = (line: string): boolean => {
     return /^\|?[ \t]*:?-{1,}:?[ \t]*(?:\|[ \t]*:?-{1,}:?[ \t]*)+\|?[ \t]*$/.test(t) ||
         /^\|[ \t]*:?-{1,}:?[ \t]*\|[ \t]*$/.test(t);
 };
+
+const hasUnescapedTablePipe = (line: string): boolean =>
+    /^\s*\|/.test(line) || splitTableRow(line).length > 1;
 
 const TASK_ITEM_REGEX = /^[ \t]*[-*+]\s+\[[ xX]\]\s+.+$/;
 const LIST_ITEM_REGEX = /^[ \t]*(?:[-*+]|\d+\.)\s+.+$/;
@@ -304,16 +357,50 @@ const parsePlainSegment = (
             continue;
         }
 
-        // 2. Markdown Table (header row with | followed by delimiter row)
+        const beginEnvMatch = trimmed.match(/^\\begin\{(equation|align|aligned|gather|gathered|cases)(\*?)\}/);
+        if (beginEnvMatch) {
+            const envFull = `${beginEnvMatch[1]}${beginEnvMatch[2]}`;
+            const endToken = `\\end{${envFull}}`;
+            flushText();
+            if (trimmed.endsWith(endToken) && trimmed.length > beginEnvMatch[0].length + endToken.length) {
+                blocks.push({
+                    id: `block-${counter.value++}`,
+                    type: 'math',
+                    content: trimmed,
+                });
+                i++;
+                continue;
+            }
+            const mathLines: string[] = [line];
+            let j = i + 1;
+            while (j < lines.length) {
+                mathLines.push(lines[j]);
+                if (lines[j].includes(endToken)) {
+                    j++;
+                    break;
+                }
+                j++;
+            }
+            blocks.push({
+                id: `block-${counter.value++}`,
+                type: 'math',
+                content: mathLines.join('\n').trim(),
+            });
+            i = j;
+            continue;
+        }
+
+        // 2. Markdown Table (header row with unescaped | matching delimiter column count)
         if (
-            line.includes('|') &&
+            hasUnescapedTablePipe(line) &&
             i + 1 < lines.length &&
-            isTableDelimiterRow(lines[i + 1])
+            isTableDelimiterRow(lines[i + 1]) &&
+            splitTableRow(line).length === splitTableRow(lines[i + 1]).length
         ) {
             flushText();
             const tableLines = [line, lines[i + 1]];
             let j = i + 2;
-            while (j < lines.length && lines[j].trim() !== '' && lines[j].includes('|')) {
+            while (j < lines.length && lines[j].trim() !== '' && hasUnescapedTablePipe(lines[j])) {
                 tableLines.push(lines[j]);
                 j++;
             }
@@ -326,7 +413,69 @@ const parsePlainSegment = (
             continue;
         }
 
-        // 3. Horizontal rule
+        // 2b. Standalone single-line or multi-line JSON block inside prose
+        const canStartSingleJson =
+            (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+            (trimmed.startsWith('[') && trimmed.endsWith(']'));
+        if (canStartSingleJson && isStandaloneJson(trimmed)) {
+            flushText();
+            blocks.push({
+                id: `block-${counter.value++}`,
+                type: 'json',
+                content: trimmed,
+            });
+            i++;
+            continue;
+        }
+
+        const canStartMultilineJson =
+            trimmed === '{' ||
+            trimmed === '[' ||
+            /^\{["'][^"'\n]+["']\s*:/.test(trimmed) ||
+            /^\[\s*\{/.test(trimmed);
+        if (canStartMultilineJson && !isStandaloneJson(trimmed)) {
+            const closeChar = trimmed.startsWith('{') ? '}' : ']';
+            const candidateLines: string[] = [trimmed];
+            let matchedSlice: string | null = null;
+            let matchedEnd = i;
+            for (let j = i + 1; j < lines.length && j - i < 200; j++) {
+                candidateLines.push(lines[j]);
+                const endTrim = lines[j].trimEnd();
+                if (endTrim.endsWith(closeChar)) {
+                    const joinedCandidate = candidateLines.join('\n').trim();
+                    if (isStandaloneJson(joinedCandidate)) {
+                        matchedSlice = joinedCandidate;
+                        matchedEnd = j;
+                        break;
+                    }
+                }
+            }
+            if (matchedSlice) {
+                flushText();
+                blocks.push({
+                    id: `block-${counter.value++}`,
+                    type: 'json',
+                    content: matchedSlice,
+                });
+                i = matchedEnd + 1;
+                continue;
+            }
+        }
+
+        // 3. Setext headings (Title\n=== or Subtitle\n--- without preceding blank line) & Horizontal rule
+        if (
+            textBuffer.length > 0 &&
+            textBuffer[textBuffer.length - 1].trim().length > 0 &&
+            !/^\s*#{1,6}\s/.test(textBuffer[textBuffer.length - 1]) &&
+            /^(?:={3,}|-{3,})\s*$/.test(trimmed)
+        ) {
+            const lastIdx = textBuffer.length - 1;
+            const prefix = trimmed.startsWith('=') ? '# ' : '## ';
+            textBuffer[lastIdx] = `${prefix}${textBuffer[lastIdx].trim()}`;
+            i++;
+            continue;
+        }
+
         if (isHorizontalRule(line)) {
             flushText();
             blocks.push({
@@ -455,11 +604,55 @@ const parsePlainSegment = (
     return blocks;
 };
 
-// --- Top-level fence, thinking & details scanner ---
+// --- Top-level fence, thinking, HTML document & details scanner ---
 
-const FIND_THINK_REGEX = /<(think|thinking|reasoning)\b[^>]*>/i;
 const FIND_DETAILS_REGEX = /(?:^|\n)([ \t]*<details(?:\s+[^>]*)?>)/i;
-const FIND_FENCE_REGEX = /(?:^|\n)([ \t]{0,3}(`{3,}|~{3,})[^\n]*)/;
+
+const findNextFenceOpener = (
+    src: string,
+    fromPos: number,
+): { index: number; lineEnd: number; fence: FenceInfo } | null => {
+    let cursor = fromPos;
+    while (cursor < src.length) {
+        const nextNl = src.indexOf('\n', cursor);
+        const lineEnd = nextNl >= 0 ? nextNl : src.length;
+        const line = src.slice(cursor, lineEnd);
+        const fence = openingFence(line);
+        if (fence) {
+            return { index: cursor, lineEnd, fence };
+        }
+        if (nextNl < 0) break;
+        cursor = nextNl + 1;
+    }
+    return null;
+};
+
+const findNextHtmlDocOpener = (
+    src: string,
+    fromPos: number,
+): { index: number; endIdx: number } | null => {
+    let cursor = fromPos;
+    while (cursor < src.length) {
+        const nextNl = src.indexOf('\n', cursor);
+        const lineEnd = nextNl >= 0 ? nextNl : src.length;
+        const line = src.slice(cursor, lineEnd);
+        const trimmed = line.trim();
+        if (/^(?:<!doctype\s+html\b|<html(?:\s+[^>]*)?>)/i.test(trimmed)) {
+            const tail = src.slice(cursor);
+            const closeMatch = /<\/html\s*>/i.exec(tail);
+            if (closeMatch) {
+                return { index: cursor, endIdx: cursor + closeMatch.index + closeMatch[0].length };
+            }
+            const isStandaloneLine = /^(?:<!doctype\s+html[^>]*>|<html\b[^>]*>)$/i.test(trimmed);
+            if (isStandaloneLine && /<(?:head|body|style|div|main|section|script|h1|meta|title)\b/i.test(tail)) {
+                return { index: cursor, endIdx: src.length };
+            }
+        }
+        if (nextNl < 0) break;
+        cursor = nextNl + 1;
+    }
+    return null;
+};
 
 const findClosingDetails = (src: string, fromPos: number): { endIdx: number; closeLen: number } | null => {
     const tagRegex = /<\/?details\b[^>]*>/gi;
@@ -519,17 +712,17 @@ const routeFencedBlock = (
         };
     }
 
-    if (lang === 'mermaid') {
+    if (lang === 'mermaid' || (!lang && looksLikeMermaid(body))) {
         return {
             id: `block-${counter.value++}`,
             type: 'mermaid',
             content: body,
-            language: lang,
+            language: lang || 'mermaid',
             alt: title,
         };
     }
 
-    if (lang === 'json') {
+    if (lang === 'json' || (!lang && isStandaloneJson(body))) {
         return {
             id: `block-${counter.value++}`,
             type: isStandaloneJson(body) ? 'json' : 'code',
@@ -538,11 +731,13 @@ const routeFencedBlock = (
         };
     }
 
+    const resolvedLang = !lang && looksLikeHtml(body) ? 'html' : lang;
+
     return {
         id: `block-${counter.value++}`,
         type: 'code',
         content: body,
-        language: lang,
+        language: resolvedLang,
         alt: title,
     };
 };
@@ -560,19 +755,21 @@ export const parseMessage = (text: string): MessageBlock[] => {
     while (pos < src.length) {
         const rest = src.slice(pos);
 
-        const thinkMatch = FIND_THINK_REGEX.exec(rest);
+        const thinkMatch = findRegexOutsideInlineCode(rest, THINK_TAG_NAMES_RE);
+        const channelMatch = findRegexOutsideInlineCode(rest, CHANNEL_THOUGHT_OPEN_RE);
         const detailsMatch = FIND_DETAILS_REGEX.exec(rest);
-        const fenceMatch = FIND_FENCE_REGEX.exec(rest);
+        const fenceInfo = findNextFenceOpener(src, pos);
+        const htmlDocInfo = findNextHtmlDocOpener(src, pos);
 
         const thinkIdx = thinkMatch ? pos + thinkMatch.index : Infinity;
+        const channelIdx = channelMatch ? pos + channelMatch.index : Infinity;
         const detailsIdx = detailsMatch
             ? pos + detailsMatch.index + (detailsMatch[0].startsWith('\n') ? 1 : 0)
             : Infinity;
-        const fenceIdx = fenceMatch
-            ? pos + fenceMatch.index + (fenceMatch[0].startsWith('\n') ? 1 : 0)
-            : Infinity;
+        const fenceIdx = fenceInfo ? fenceInfo.index : Infinity;
+        const htmlIdx = htmlDocInfo ? htmlDocInfo.index : Infinity;
 
-        const nextIdx = Math.min(thinkIdx, detailsIdx, fenceIdx);
+        const nextIdx = Math.min(thinkIdx, channelIdx, detailsIdx, fenceIdx, htmlIdx);
 
         if (nextIdx === Infinity) {
             blocks.push(...parsePlainSegment(rest, counter));
@@ -588,6 +785,23 @@ export const parseMessage = (text: string): MessageBlock[] => {
             const openEnd = nextIdx + thinkMatch[0].length;
             const closeRegex = new RegExp(`</${tagName}>`, 'i');
             const closeMatch = closeRegex.exec(src.slice(openEnd));
+            const inner = closeMatch
+                ? src.slice(openEnd, openEnd + closeMatch.index)
+                : src.slice(openEnd);
+
+            blocks.push({
+                id: `block-${counter.value++}`,
+                type: 'think',
+                content: inner.trim(),
+            });
+
+            pos = closeMatch ? openEnd + closeMatch.index + closeMatch[0].length : src.length;
+            continue;
+        }
+
+        if (nextIdx === channelIdx && channelMatch) {
+            const openEnd = nextIdx + channelMatch[0].length;
+            const closeMatch = CHANNEL_THOUGHT_CLOSE_RE.exec(src.slice(openEnd));
             const inner = closeMatch
                 ? src.slice(openEnd, openEnd + closeMatch.index)
                 : src.slice(openEnd);
@@ -629,41 +843,43 @@ export const parseMessage = (text: string): MessageBlock[] => {
             continue;
         }
 
-        if (nextIdx === fenceIdx && fenceMatch) {
-            const lineEndRel = src.indexOf('\n', nextIdx);
-            const openLine = lineEndRel >= 0 ? src.slice(nextIdx, lineEndRel) : src.slice(nextIdx);
-            const fenceTokens = openLine.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
-            const fenceMarker = fenceTokens ? fenceTokens[1] : '```';
-            const infoString = fenceTokens ? fenceTokens[2] : '';
-            const fenceChar = fenceMarker[0];
-            const fenceLen = fenceMarker.length;
-
-            if (lineEndRel < 0) {
-                // Only opening fence line typed so far
-                blocks.push(routeFencedBlock(infoString, '', counter));
+        if (nextIdx === fenceIdx && fenceInfo) {
+            const { lineEnd, fence } = fenceInfo;
+            if (lineEnd >= src.length) {
+                blocks.push(routeFencedBlock(fence.info, '', counter));
                 pos = src.length;
                 continue;
             }
 
-            let scanPos = lineEndRel + 1;
-            const closeLineRegex = new RegExp(`^[ \\t]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
-            let bodyEnd = src.length;
+            let scanPos = lineEnd + 1;
+            const bodyLines: string[] = [];
             let afterFencePos = src.length;
 
             while (scanPos <= src.length) {
                 const nextNl = src.indexOf('\n', scanPos);
                 const candidateLine = nextNl >= 0 ? src.slice(scanPos, nextNl) : src.slice(scanPos);
-                if (closeLineRegex.test(candidateLine)) {
-                    bodyEnd = scanPos;
+                if (closesFence(candidateLine, fence)) {
                     afterFencePos = nextNl >= 0 ? nextNl + 1 : src.length;
                     break;
                 }
+                bodyLines.push(stripFenceContainerPrefix(candidateLine, fence.indentPrefix));
                 if (nextNl < 0) break;
                 scanPos = nextNl + 1;
             }
 
-            blocks.push(routeFencedBlock(infoString, src.slice(lineEndRel + 1, bodyEnd), counter));
+            blocks.push(routeFencedBlock(fence.info, bodyLines.join('\n'), counter));
             pos = afterFencePos;
+            continue;
+        }
+
+        if (nextIdx === htmlIdx && htmlDocInfo) {
+            blocks.push({
+                id: `block-${counter.value++}`,
+                type: 'code',
+                content: src.slice(htmlDocInfo.index, htmlDocInfo.endIdx).trim(),
+                language: 'html',
+            });
+            pos = htmlDocInfo.endIdx;
             continue;
         }
     }

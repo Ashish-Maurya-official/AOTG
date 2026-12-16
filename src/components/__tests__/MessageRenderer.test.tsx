@@ -343,5 +343,101 @@ describe('MessageRenderer & ChatAttachmentCard', () => {
             renderer.unmount();
         });
     });
+
+    test('preserves literal asterisks in math/code expressions, <br> inside code spans, inline $$math$$, and nested inline formatting', () => {
+        const md = [
+            'Math: 2 * 3 * 4 = 24 and 2 ** 3 ** 2 plus *args, **kwargs and 2**10.',
+            '',
+            'Code: ``a `b` `` and `<br>` stay inline.',
+            '',
+            'Nested: **bold *italic* and [Docs](https://example.com)** with $$E = mc^2$$.',
+        ].join('\n');
+
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+            renderer = TestRenderer.create(<MessageRenderer content={md} />);
+        });
+
+        const rendered = collectAllText(renderer);
+        expect(rendered).toContain('2 * 3 * 4 = 24');
+        expect(rendered).toContain('2 ** 3 ** 2');
+        expect(rendered).toContain('*args, **kwargs');
+        expect(rendered).toContain('2**10');
+        expect(rendered).toContain('a `b` ');
+        expect(rendered).toContain('<br>');
+        expect(rendered).toContain('E = mc²');
+        expect(rendered).toContain('italic');
+        expect(rendered).toContain('Docs');
+
+        // Confirm `2 * 3 * 4 = 24` did not get italic style applied to `* 3 *`
+        const hasItalicThree = renderer.root.findAllByType(Text).some((t) => {
+            const flat = StyleSheet.flatten(t.props.style) || {};
+            return flat.fontStyle === 'italic' && String(t.props.children).includes('3');
+        });
+        expect(hasItalicThree).toBe(false);
+
+        act(() => {
+            renderer.unmount();
+        });
+    });
+
+    test('renders rich markdown inside <thought> blocks, -->|label| diagrams, escaped-pipe tables, and semantic HTML previews', () => {
+        const md = [
+            '<thought>',
+            '- **Step 1:** Inspect `cache`',
+            '</thought>',
+            '',
+            '| Col A | Col B |',
+            '| --- | --- |',
+            '| x \\| y | `a | b` |',
+            '| --- | --- |',
+            '',
+            '```mermaid',
+            'flowchart LR',
+            '  A[Client] -->|Yes| B[(Database)]',
+            '```',
+            '',
+            '```html',
+            '<section><header><h1>Card Title</h1></header><ul><li>Row 1</li></ul><pre><code>const n = 1;</code></pre><script>alert(1)</script></section>',
+            '```',
+        ].join('\n');
+
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+            renderer = TestRenderer.create(<MessageRenderer content={md} showThinking />);
+        });
+
+        const rendered = collectAllText(renderer);
+        expect(rendered).toContain('Thought process');
+        expect(rendered).toContain('Step 1:');
+        expect(rendered).toContain('cache');
+        expect(rendered).toContain('Table · 2 rows');
+        expect(rendered).toContain('x | y');
+        expect(rendered).toContain('Client');
+        expect(rendered).toContain('Yes');
+        expect(rendered).toContain('Database');
+
+        // Switch HTML CodeBlock to Preview
+        const buttons = renderer.root.findAll(
+            (n) => n.props.accessibilityRole === 'button' && typeof n.props.onPress === 'function',
+        );
+        const previewToggle = buttons.find((b) =>
+            b.findAllByType(Text).some((t) => t.props.children === 'Preview'),
+        );
+        expect(previewToggle).toBeDefined();
+        act(() => {
+            previewToggle!.props.onPress();
+        });
+        const previewText = collectAllText(renderer);
+        expect(previewText).toContain('Sandboxed HTML Preview');
+        expect(previewText).toContain('Card Title');
+        expect(previewText).toContain('Row 1');
+        expect(previewText).toContain('const n = 1;');
+        expect(previewText).not.toContain('alert(1)');
+
+        act(() => {
+            renderer.unmount();
+        });
+    });
 });
 jest.mock('../../agentCore/toolRuntime', () => ({ subscribeToolsEnabled: () => () => {} }));

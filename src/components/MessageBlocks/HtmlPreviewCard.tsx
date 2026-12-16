@@ -1,5 +1,5 @@
 import React, { memo, useMemo } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 
 interface HtmlPreviewCardProps {
   html: string;
@@ -12,6 +12,7 @@ type HtmlNode =
   | { kind: 'paragraph'; text: string }
   | { kind: 'listItem'; text: string }
   | { kind: 'badge'; text: string }
+  | { kind: 'code'; text: string }
   | { kind: 'hr' };
 
 function decodeHtmlEntities(input: string): string {
@@ -28,15 +29,24 @@ function stripTags(raw: string): string {
   return decodeHtmlEntities(raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
 }
 
+const CONTAINER_TAG_RE = /^(?:div|section|article|main|header|footer|nav|aside|ul|ol|table|thead|tbody|tfoot|tr|td|th)$/i;
+const CHILD_BLOCK_HINT_RE =
+  /<(h[1-4]|p|li|button|a|table|thead|tbody|tr|td|th|ul|ol|div|section|article|main|header|footer|nav|aside|blockquote|pre|hr)\b/i;
+
 export function extractSafeHtmlPreviewNodes(rawHtml: string): HtmlNode[] {
-  const safe = rawHtml
+  let safe = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/<script\b[\s\S]*?<\/script>/gi, '')
     .replace(/<style\b[\s\S]*?<\/style>/gi, '')
     .replace(/<iframe\b[\s\S]*?<\/iframe>/gi, '');
 
+  if (/<body\b/i.test(safe)) {
+    safe = safe.replace(/<head\b[\s\S]*?<\/head>/gi, '');
+  }
+
   const nodes: HtmlNode[] = [];
   const blockRegex =
-    /<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>|<(li)\b[^>]*>([\s\S]*?)<\/li>|<(button|a)\b[^>]*>([\s\S]*?)<\/\5>|<(p|blockquote|td|th|div)\b[^>]*>([\s\S]*?)<\/\7>|<hr\b[^>]*\/?>/gi;
+    /<(h[1-4])\b[^>]*>([\s\S]*?)<\/\1>|<(pre)\b[^>]*>([\s\S]*?)<\/pre>|<(li)\b[^>]*>([\s\S]*?)<\/li>|<(button|a)\b[^>]*>([\s\S]*?)<\/\7>|<(p|blockquote|td|th|div|section|article|main|header|footer|nav|aside|ul|ol|table|thead|tbody|tfoot|tr)\b[^>]*>([\s\S]*?)<\/\9>|<hr\b[^>]*\/?>/gi;
 
   let match: RegExpExecArray | null;
   let lastMatched = 0;
@@ -46,15 +56,18 @@ export function extractSafeHtmlPreviewNodes(rawHtml: string): HtmlNode[] {
       const text = stripTags(match[2] || '');
       if (text) nodes.push({ kind: 'heading', level: Number(match[1][1]) || 2, text });
     } else if (match[3]) {
-      const text = stripTags(match[4] || '');
-      if (text) nodes.push({ kind: 'listItem', text });
+      const codeText = decodeHtmlEntities((match[4] || '').replace(/<[^>]+>/g, '')).trim();
+      if (codeText) nodes.push({ kind: 'code', text: codeText });
     } else if (match[5]) {
       const text = stripTags(match[6] || '');
-      if (text) nodes.push({ kind: 'badge', text });
+      if (text) nodes.push({ kind: 'listItem', text });
     } else if (match[7]) {
-      // Avoid emitting giant wrapper divs whose children will match cleanly if nested, or extract direct text
-      const inner = match[8] || '';
-      if (match[7].toLowerCase() === 'div' && /<(h[1-4]|p|li|button|table|ul|ol|div)\b/i.test(inner)) {
+      const text = stripTags(match[8] || '');
+      if (text) nodes.push({ kind: 'badge', text });
+    } else if (match[9]) {
+      const tagName = match[9];
+      const inner = match[10] || '';
+      if (CONTAINER_TAG_RE.test(tagName) && CHILD_BLOCK_HINT_RE.test(inner)) {
         blockRegex.lastIndex = match.index + match[0].indexOf('>') + 1;
         continue;
       }
@@ -81,6 +94,7 @@ const HtmlPreviewCard: React.FC<HtmlPreviewCardProps> = memo(({ html, isDark, te
   const cardBg = isDark ? 'rgba(255,255,255,0.03)' : 'rgba(17,24,39,0.02)';
   const pillBg = isDark ? 'rgba(16,163,127,0.18)' : 'rgba(16,163,127,0.12)';
   const pillBorder = isDark ? 'rgba(16,163,127,0.38)' : 'rgba(16,163,127,0.32)';
+  const codeBg = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(17,24,39,0.06)';
 
   return (
     <View style={[styles.wrap, { backgroundColor: cardBg }]}>
@@ -126,6 +140,12 @@ const HtmlPreviewCard: React.FC<HtmlPreviewCardProps> = memo(({ html, isDark, te
                   { backgroundColor: isDark ? 'rgba(255,255,255,0.12)' : 'rgba(17,24,39,0.12)' },
                 ]}
               />
+            );
+          case 'code':
+            return (
+              <View key={index} style={[styles.codeBox, { backgroundColor: codeBg }]}>
+                <Text style={[styles.codeText, { color: textColor }]}>{node.text}</Text>
+              </View>
             );
           case 'paragraph':
           default:
@@ -193,6 +213,16 @@ const styles = StyleSheet.create({
   hr: {
     height: StyleSheet.hairlineWidth,
     marginVertical: 4,
+  },
+  codeBox: {
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  codeText: {
+    fontFamily: Platform?.OS === 'ios' ? 'Menlo' : 'monospace',
+    fontSize: 12.5,
+    lineHeight: 18,
   },
 });
 

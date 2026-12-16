@@ -2,6 +2,11 @@ import React, { memo, useCallback, useMemo } from 'react';
 import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
 import { useTheme } from '../../theme/ThemeProvider';
+import {
+    markdownToPlainText,
+    normalizeBreakTagsOutsideCode,
+    splitTableRow,
+} from '../../utils/codeFenceAndBreak';
 import BlockHeader, { type HeaderToggleOption } from './BlockHeader';
 import { InlineText } from './InlineText';
 import { useCopiedState } from './useCopiedState';
@@ -26,19 +31,15 @@ export interface StructuredTableCardProps {
 }
 
 const stripMarkdownForWidth = (raw: string): number => {
-    const plain = raw
-        .replace(/<br\s*\/?>/gi, '\n')
-        .replace(/<kbd>(.*?)<\/kbd>/gi, ' $1 ')
-        .replace(/\[([^\]\n]+)\]\([^)]+\)/g, '$1')
-        .replace(/(\*\*|__|~~|==|`|\$|\\)/g, '');
-    const longestLine = plain
+    const withLineBreaks = normalizeBreakTagsOutsideCode(raw, '\n');
+    const longestLine = withLineBreaks
         .split('\n')
-        .reduce((max, line) => Math.max(max, line.length), 0);
+        .reduce((max, line) => Math.max(max, markdownToPlainText(line).length), 0);
     return longestLine;
 };
 
 const escapeCsvField = (cell: string): string => {
-    const clean = cell.replace(/<br\s*\/?>/gi, ' ').trim();
+    const clean = normalizeBreakTagsOutsideCode(cell, ' ').trim();
     if (/[",\n]/.test(clean)) {
         return `"${clean.replace(/"/g, '""')}"`;
     }
@@ -258,19 +259,17 @@ const TableBlock: React.FC<TableBlockProps> = memo(({
             .map((line) => line.trim())
             .filter(Boolean);
 
-        const rawRows = lines.map((line) => {
-            let cleaned = line;
-            if (cleaned.startsWith('|')) cleaned = cleaned.slice(1);
-            if (cleaned.endsWith('|')) cleaned = cleaned.slice(0, -1);
-            return cleaned.split('|').map((cell) => cell.trim());
-        });
+        const rawRows = lines.map(splitTableRow);
 
         let detectedAlignments: CellAlignment[] = [];
         const dataRows: string[][] = [];
 
-        for (const row of rawRows) {
+        for (let rowIdx = 0; rowIdx < rawRows.length; rowIdx++) {
+            const row = rawRows[rowIdx];
             const isSeparator =
-                row.length > 0 && row.every((cell) => /^:?-{1,}:?$/.test(cell.replace(/\s+/g, '')));
+                rowIdx === 1 &&
+                row.length > 0 &&
+                row.every((cell) => /^:?-{1,}:?$/.test(cell.replace(/\s+/g, '')));
             if (isSeparator) {
                 if (detectedAlignments.length === 0) {
                     detectedAlignments = row.map(parseAlignment);

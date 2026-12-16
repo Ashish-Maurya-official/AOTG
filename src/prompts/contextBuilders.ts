@@ -1,5 +1,6 @@
 import type { ChatMessage } from '../services/chatStorageService';
 import type { UserPersonalizationState } from '../services/personalizationService';
+import { inspectThinkingBlocks } from '../utils/codeFenceAndBreak';
 
 export interface SeedTurn {
   role: 'user' | 'assistant';
@@ -32,9 +33,7 @@ const MAX_ASSISTANT_CHARS = 400;
 const MAX_TOTAL_HISTORY_CHARS = 700;
 
 export function stripThinkingTags(text: string): string {
-  return text
-    .replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '')
-    .replace(/<\|channel>thought[\s\S]*?(?:<channel\|>|$)/gi, '');
+  return inspectThinkingBlocks(text).stripped;
 }
 
 export function sanitizeAssistantHistoryText(text: string): string {

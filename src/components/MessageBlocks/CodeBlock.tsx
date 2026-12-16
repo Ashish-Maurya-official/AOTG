@@ -4,7 +4,7 @@ import { useTheme } from '../../theme/ThemeProvider';
 import BlockHeader from './BlockHeader';
 import { useCopiedState } from './useCopiedState';
 import HtmlPreviewCard from './HtmlPreviewCard';
-import { CodeTokenKind, getCodePalette, tokenizeCode } from './codeSyntaxHighlighter';
+import { CodeTokenKind, detectCodeLanguage, getCodePalette, tokenizeCode } from './codeSyntaxHighlighter';
 
 interface CodeBlockProps {
     content: string;
@@ -71,7 +71,11 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
     const { copied, copy } = useCopiedState();
-    const isHtml = (language || '').toLowerCase() === 'html' || (language || '').toLowerCase() === 'htm';
+    const effectiveLanguage = useMemo(() => {
+        const trimmed = (language || '').trim().toLowerCase();
+        return trimmed || detectCodeLanguage(content);
+    }, [content, language]);
+    const isHtml = effectiveLanguage === 'html' || effectiveLanguage === 'htm';
     const [viewMode, setViewMode] = useState<'preview' | 'scroll' | 'wrap'>('scroll');
 
     const handleCopy = useCallback(() => {
@@ -87,11 +91,11 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
     }, [isHtml]);
 
     const headerLabel = useMemo(() => {
-        const langLabel = getLanguageLabel(language || '');
+        const langLabel = getLanguageLabel(effectiveLanguage);
         const lineCount = content ? content.split('\n').length : 0;
         const base = title ? `${langLabel} · ${title}` : langLabel;
         return lineCount > 0 ? `${base} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}` : base;
-    }, [content, language, title]);
+    }, [content, effectiveLanguage, title]);
 
     const { containerStyle, codeTextStyle, tokenStyles } = useMemo(() => {
         const palette = getCodePalette(isDark, colors.text);
@@ -125,7 +129,7 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
         };
     }, [colors.text, isDark]);
 
-    const tokens = useMemo(() => tokenizeCode(content, language), [content, language]);
+    const tokens = useMemo(() => tokenizeCode(content, effectiveLanguage), [content, effectiveLanguage]);
 
     const renderedContent = useMemo(
         () =>

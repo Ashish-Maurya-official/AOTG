@@ -154,6 +154,7 @@ import {
 import { findMatchingCatalogModel } from '../../utils/modelMatching';
 import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
 import { sanitizeResponseOutput } from '../../utils/mathText';
+import { inspectThinkingBlocks } from '../../utils/codeFenceAndBreak';
 import DrawerMenu from '../../components/DrawerMenu';
 import LinearGradient from 'react-native-linear-gradient';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, keepLocalCopy } from '@react-native-documents/picker';
@@ -3393,7 +3394,7 @@ const HomePage = ({
         [liveStreamingSplit.bodyText]
     );
     const liveHasThinkTag = useMemo(
-        () => /<(?:think|thinking|reasoning)\b/i.test(streamedText),
+        () => inspectThinkingBlocks(streamedText).hasThinking,
         [streamedText]
     );
     const liveHeaderStage: TaskStageKind = liveHasVisibleBody

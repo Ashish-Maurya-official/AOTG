@@ -20,9 +20,10 @@ interface ThinkBlockProps {
     content: string;
     isStreaming?: boolean;
     startedAt?: number;
+    children?: React.ReactNode;
 }
 
-const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = false, startedAt }) => {
+const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = false, startedAt, children }) => {
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
 
@@ -177,9 +178,11 @@ const ThinkBlock: React.FC<ThinkBlockProps> = memo(({ content, isStreaming = fal
                 style={[styles.bodyClip, clipAnimStyle]}>
                 <View onLayout={handleBodyLayout} style={styles.bodyMeasure}>
                     <View style={[styles.contentDivider, { backgroundColor: palette.dividerColor }]} />
-                    <Text selectable style={[styles.contentText, { color: colors.secondaryText }]}>
-                        {content}
-                    </Text>
+                    {children ?? (
+                        <Text selectable style={[styles.contentText, { color: colors.secondaryText }]}>
+                            {content}
+                        </Text>
+                    )}
                 </View>
             </Reanimated.View>
         </View>

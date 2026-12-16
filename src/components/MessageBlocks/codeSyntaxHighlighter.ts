@@ -696,11 +696,106 @@ function tokenizeRange(code: string, lang: string): CodeToken[] {
     return tokens;
 }
 
+/**
+ * Conservative heuristic language guesser for untagged code fences.
+ * Returns '' when signals are weak or ambiguous so prose/unknown text isn't mislabeled.
+ */
+export function detectCodeLanguage(code: string): string {
+    const trimmed = code?.trim() || '';
+    if (trimmed.length < 8) return '';
+    const sample = trimmed.slice(0, 1500);
+
+    // 1. Shebangs
+    if (/^#!(?:\/usr\/bin\/env\s+)?(?:ba|z)?sh\b/i.test(sample)) return 'bash';
+    if (/^#!(?:\/usr\/bin\/env\s+)?python\d?/i.test(sample)) return 'python';
+    if (/^#!(?:\/usr\/bin\/env\s+)?(?:node|deno|bun)\b/i.test(sample)) return 'js';
+
+    // 2. HTML (exclude JSX markers like className= or arrow functions)
+    if (
+        /^<(?:!doctype\s+html|html|head|body)\b/i.test(sample) ||
+        (/^<(?:div|section|article|main|header|footer|nav|table|ul|ol|form|button|h[1-6]|p)\b[^>]*>/i.test(
+            sample,
+        ) &&
+            /<\/(?:div|section|article|main|header|footer|nav|table|ul|ol|form|button|h[1-6]|p)>/i.test(
+                sample,
+            ) &&
+            !/\bclassName=|=>|import\s+React\b/.test(sample))
+    ) {
+        return 'html';
+    }
+
+    // 3. SQL statements
+    if (
+        /^(?:--[^\n]*\n\s*)*\s*(?:SELECT\s+[\s\S]+?\s+FROM|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_"`[\]\w.]+\s+SET\s+|DELETE\s+FROM\s+|CREATE\s+(?:TABLE|INDEX|VIEW|DATABASE)\s+|ALTER\s+TABLE\s+|WITH\s+[A-Za-z_]\w*\s+AS\s*\()/i.test(
+            sample,
+        )
+    ) {
+        return 'sql';
+    }
+
+    // 4. Python (skip brace-heavy C/JS lookalikes)
+    if (
+        /(?:^|\n)\s*(?:def\s+[a-zA-Z_]\w*\s*\([^)]*\)\s*(?:->\s*[^:\n]+)?\s*:|class\s+[A-Z]\w*(?:\([^)]*\))?\s*:|from\s+[a-zA-Z_][\w.]*\s+import\s+|if\s+__name__\s*==\s*['"]__main__['"]\s*:)/.test(
+            sample,
+        ) &&
+        !/;\s*(?:\n|$)/.test(sample)
+    ) {
+        return 'python';
+    }
+
+    // 5. CSS stylesheets
+    if (
+        /(?:^|\n)\s*(?:[.#@:][A-Za-z_][\w-]*(?:\s*,\s*[.#]?[A-Za-z_][\w-]*)*|body|html)\s*\{[^}]*:[ \t]*[^;{}\n]+;[^}]*\}/.test(
+            sample,
+        ) &&
+        !/\b(?:const|let|var|function|return)\b|=>/.test(sample)
+    ) {
+        return 'css';
+    }
+
+    // 6. C/C++ preprocessor headers
+    if (
+        /(?:^|\n)\s*#include\s*[<"][^>"]+[>"]/.test(sample) &&
+        /\b(?:int|void|char|auto|std::|printf|cout|return)\b/.test(sample)
+    ) {
+        return 'cpp';
+    }
+
+    // 7. TypeScript / JavaScript
+    const hasJsDecl =
+        /(?:^|\n)\s*(?:import\s+(?:type\s+)?[\w{},\s*]+\s+from\s+|export\s+(?:default\s+|async\s+)?(?:const|let|function|class|interface|type)\b|const\s+[A-Za-z_$]\w*\s*=|async\s+function\s+[A-Za-z_$]|function\s+[A-Za-z_$]\w*\s*\()/.test(
+            sample,
+        );
+    if (hasJsDecl) {
+        if (
+            /\b(?:interface\s+[A-Z]\w*|type\s+[A-Z]\w*\s*=|enum\s+[A-Z]\w*)\b|:\s*(?:string|number|boolean|unknown|never|void|Record<|Promise<)/.test(
+                sample,
+            )
+        ) {
+            return 'ts';
+        }
+        return 'js';
+    }
+
+    // 8. Shell / Bash commands
+    if (
+        /(?:^|\n)\s*(?:\$\s+)?(?:export\s+[A-Z_][A-Z0-9_]*=|echo\s+|npm\s+(?:install|run|test)|pnpm\s+|yarn\s+|npx\s+|git\s+|docker\s+|kubectl\s+|curl\s+|brew\s+|apt(?:-get)?\s+|chmod\s+)/.test(
+            sample,
+        ) &&
+        (/(?:&&|\|\||\\$|\$[A-Z_{]|--[a-z])/m.test(sample) || sample.split('\n').length >= 2)
+    ) {
+        return 'bash';
+    }
+
+    return '';
+}
+
 export function tokenizeCode(code: string, language?: string): CodeToken[] {
     if (!code) return [];
-    const normalizedLang = (language || '').trim().toLowerCase();
-    if (PLAIN_TEXT_LANGS.has(normalizedLang) || code.length > MAX_HIGHLIGHT_LENGTH) {
+    const rawLang = (language || '').trim().toLowerCase();
+    if (PLAIN_TEXT_LANGS.has(rawLang) || code.length > MAX_HIGHLIGHT_LENGTH) {
         return [{ kind: 'plain', text: code }];
     }
+    const normalizedLang = rawLang || detectCodeLanguage(code);
     return tokenizeRange(code, normalizedLang);
 }

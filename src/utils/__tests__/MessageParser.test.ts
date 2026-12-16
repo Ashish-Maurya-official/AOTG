@@ -1,5 +1,11 @@
 import { parseMessage } from '../MessageParser';
-import { formatMathText, isValidInlineDollarMath } from '../mathText';
+import { formatMathText, isValidInlineDollarMath, sanitizeResponseOutput } from '../mathText';
+import {
+    markdownToPlainText,
+    normalizeBreakTagsOutsideCode,
+    splitInlineCodeSpans,
+    splitTableRow,
+} from '../codeFenceAndBreak';
 
 describe('parseMessage', () => {
     test('returns empty array for empty or whitespace-only text', () => {
@@ -243,5 +249,109 @@ describe('parseMessage', () => {
 
         expect(formatMathText('E = mc^2 + \\frac{1}{2}')).toBe('E = mc² + 1/2');
         expect(formatMathText('\\alpha \\cdot \\beta \\le \\Omega')).toBe('α · β ≤ Ω');
+    });
+
+    test('parses <thought> and <|channel>thought variants while ignoring tags inside inline/fenced code', () => {
+        const thoughtBlocks = parseMessage('<thought>\nVerify inputs\n</thought>\n\nReady.');
+        expect(thoughtBlocks.map((b) => b.type)).toEqual(['think', 'text']);
+        expect(thoughtBlocks[0].content).toBe('Verify inputs');
+
+        const channelBlocks = parseMessage('<|channel>thought\nChecking state<channel|>Final answer.');
+        expect(channelBlocks.map((b) => b.type)).toEqual(['think', 'text']);
+        expect(channelBlocks[0].content).toBe('Checking state');
+        expect(channelBlocks[1].content).toBe('Final answer.');
+
+        const altChannelBlocks = parseMessage('<|channel|>thought\nStep A<|end|>Output');
+        expect(altChannelBlocks.map((b) => b.type)).toEqual(['think', 'text']);
+        expect(altChannelBlocks[1].content).toBe('Output');
+
+        const inlineCodeText = 'Explain `<think>demo</think>`, `<thought>x</thought>`, and `<|channel>thought`.';
+        const literalBlocks = parseMessage(inlineCodeText);
+        expect(literalBlocks).toHaveLength(1);
+        expect(literalBlocks[0]).toMatchObject({ type: 'text', content: inlineCodeText });
+    });
+
+    test('implements CommonMark fence boundaries and PocketPal inline code span parity', () => {
+        // PocketPal regression: ```foo``` bar on a single line is inline code, not an opener fence
+        const inlineFenceBlocks = parseMessage('Inline ```foo``` bar prose');
+        expect(inlineFenceBlocks).toHaveLength(1);
+        expect(inlineFenceBlocks[0].type).toBe('text');
+
+        // Quoted fence inside blockquote
+        const quotedFence = parseMessage('> ```ts\n> const quoted = true;\n> ```');
+        expect(quotedFence).toHaveLength(1);
+        expect(quotedFence[0]).toMatchObject({
+            type: 'code',
+            language: 'ts',
+            content: 'const quoted = true;',
+        });
+
+        // Shell/diff aliases + untagged diff/html fences
+        const aliasBlocks = parseMessage(
+            '```powershell\nGet-Process\n```\n\n```patch\n-old\n+new\n```\n\n```\ndiff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n-a\n+b\n```',
+        );
+        expect(aliasBlocks.map((b) => b.type)).toEqual(['terminal', 'diff', 'diff']);
+
+        const htmlDoc = '<!DOCTYPE html>\n<html><body><h1>Hello</h1></body></html>';
+        const htmlBlocks = parseMessage(htmlDoc);
+        expect(htmlBlocks).toHaveLength(1);
+        expect(htmlBlocks[0]).toMatchObject({ type: 'code', language: 'html', content: htmlDoc });
+    });
+
+    test('distinguishes [1] citations from multi-line JSON objects and arrays', () => {
+        expect(parseMessage('[1]')[0].type).toBe('text');
+        expect(parseMessage('[1, 2]')[0].type).toBe('text');
+
+        const multiLineJson = 'Here is the config:\n{\n  "model": "qwen",\n  "ctx": 4096\n}\nDone.';
+        const blocks = parseMessage(multiLineJson);
+        expect(blocks.map((b) => b.type)).toEqual(['text', 'json', 'text']);
+        expect(blocks[1].content).toContain('"ctx": 4096');
+    });
+
+    test('parses Setext headings without breaking horizontal rules and handles escaped table pipes', () => {
+        const setext = parseMessage('Primary Title\n===\n\nSubtitle Here\n---\n\nParagraph\n\n---');
+        expect(setext.map((b) => b.type)).toEqual(['text', 'horizontalRule']);
+        expect(setext[0].content).toContain('# Primary Title');
+        expect(setext[0].content).toContain('## Subtitle Here');
+        expect(setext[0].content).toContain('Paragraph');
+
+        const pipedTable = '| Expr | Meaning |\n| --- | --- |\n| a \\| b | `x | y` |';
+        const tblBlocks = parseMessage(pipedTable);
+        expect(tblBlocks).toHaveLength(1);
+        expect(tblBlocks[0].type).toBe('table');
+        expect(splitTableRow('| a \\| b | `x | y` |')).toEqual(['a | b', '`x | y`']);
+    });
+
+    test('supports LaTeX math environments, nested fractions, expanded symbols, and code-safe sanitization', () => {
+        const mathBlocks = parseMessage('\\begin{align*}\ny &= x^2\n\\end{align*}');
+        expect(mathBlocks).toHaveLength(1);
+        expect(mathBlocks[0].type).toBe('math');
+
+        expect(formatMathText('\\frac{\\sqrt{x^{2}}}{2} + \\binom{5}{2}')).toBe('√(x²)/2 + C(5, 2)');
+        expect(formatMathText('\\Gamma \\cap \\Lambda \\therefore \\hat{x} \\mp \\emptyset')).toBe('Γ ∩ Λ ∴ x\u0302 ∓ ∅');
+
+        const preserved = sanitizeResponseOutput('See ``keep [99] and size $0$`` and real [1] vs $0$.', 1);
+        expect(preserved).toContain('``keep [99] and size $0$``');
+        expect(preserved).toContain('and real [1] vs 0.');
+    });
+
+    test('normalizes <br> outside N-backtick code and flattens 100 KB markdown in linear time', () => {
+        expect(normalizeBreakTagsOutsideCode('Line1<br>Line2 and `<br>` and ``<br/>``', '\n')).toBe(
+            'Line1\nLine2 and `<br>` and ``<br/>``',
+        );
+        expect(splitInlineCodeSpans('before ``a `b` c`` after')).toEqual([
+            { type: 'text', text: 'before ', raw: 'before ' },
+            { type: 'code', text: 'a `b` c', raw: '``a `b` c``' },
+            { type: 'text', text: ' after', raw: ' after' },
+        ]);
+
+        const chunk = '# Header\n**Bold** item with [Link](https://example.com) and `code` <br> next.\n';
+        const huge = chunk.repeat(Math.ceil((100 * 1024) / chunk.length));
+        const t0 = Date.now();
+        const plain = markdownToPlainText(huge);
+        const elapsedMs = Date.now() - t0;
+        expect(plain).toContain('Bold item with Link and code');
+        expect(plain).not.toContain('**');
+        expect(elapsedMs).toBeLessThan(1000);
     });
 });

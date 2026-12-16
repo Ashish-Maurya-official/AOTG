@@ -2,6 +2,7 @@ import React, { memo, useMemo } from 'react';
 import { View, StyleSheet } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
 import { parseMessage } from '../../utils/MessageParser';
+import { inspectThinkingBlocks } from '../../utils/codeFenceAndBreak';
 import { useTheme } from '../../theme/ThemeProvider';
 import BlockquoteBlock from './BlockquoteBlock';
 import CalloutBlock from './CalloutBlock';
@@ -45,14 +46,16 @@ const MessageRenderer: React.FC<MessageRendererProps> = memo(({
     textColor,
     depth = 0,
 }) => {
-    const { mode } = useTheme();
+    const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
 
     const blocks = useMemo(() => parseMessage(content), [content]);
 
     const hrColor = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(17, 24, 39, 0.12)';
-    const hasOpenStreamingThink =
-        isStreaming && /<(think|thinking|reasoning)\b[^>]*>(?![\s\S]*<\/\1>)/i.test(content);
+    const hasOpenStreamingThink = useMemo(
+        () => isStreaming && inspectThinkingBlocks(content).hasUnclosedThinking,
+        [content, isStreaming],
+    );
 
     return (
         <View style={styles.container}>
@@ -207,7 +210,20 @@ const MessageRenderer: React.FC<MessageRendererProps> = memo(({
                                 content={block.content}
                                 isStreaming={hasOpenStreamingThink && isLastBlock}
                                 startedAt={thinkingStartedAt}
-                            />
+                            >
+                                {depth < MAX_NESTED_DETAILS_DEPTH ? (
+                                    <MessageRenderer
+                                        content={block.content}
+                                        showThinking={false}
+                                        sources={sources}
+                                        onPressCitation={onPressCitation}
+                                        onPressImage={onPressImage}
+                                        isStreaming={hasOpenStreamingThink && isLastBlock}
+                                        textColor={colors.secondaryText}
+                                        depth={depth + 1}
+                                    />
+                                ) : undefined}
+                            </ThinkBlock>
                         );
                     case 'text':
                     default:

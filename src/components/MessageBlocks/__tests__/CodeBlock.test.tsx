@@ -3,7 +3,7 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import Clipboard from '@react-native-clipboard/clipboard';
 import CodeBlock from '../CodeBlock';
-import { getCodePalette, tokenizeCode } from '../codeSyntaxHighlighter';
+import { detectCodeLanguage, getCodePalette, tokenizeCode } from '../codeSyntaxHighlighter';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -220,6 +220,26 @@ describe('codeSyntaxHighlighter', () => {
             { kind: 'plain', text: 'const hello = 1;' },
         ]);
     });
+
+    test('conservatively detects untagged SQL, Python, TypeScript, and HTML code while respecting plaintext', () => {
+        expect(detectCodeLanguage('SELECT id, name FROM users WHERE active = TRUE;')).toBe('sql');
+        expect(detectCodeLanguage('def greet(name: str) -> str:\n    return f"hi {name}"')).toBe('python');
+        expect(detectCodeLanguage('<!DOCTYPE html><html><body><h1>Hi</h1></body></html>')).toBe('html');
+        expect(detectCodeLanguage('just a plain sentence.')).toBe('');
+
+        const sqlTokens = tokenizeCode('SELECT id FROM users WHERE active = TRUE;');
+        expect(sqlTokens).toEqual(
+            expect.arrayContaining([
+                { kind: 'control', text: 'SELECT' },
+                { kind: 'control', text: 'FROM' },
+                { kind: 'keyword', text: 'TRUE' },
+            ]),
+        );
+
+        expect(tokenizeCode('SELECT id FROM users;', 'plaintext')).toEqual([
+            { kind: 'plain', text: 'SELECT id FROM users;' },
+        ]);
+    });
 });
 
 describe('CodeBlock component rendering', () => {
@@ -321,6 +341,43 @@ describe('CodeBlock component rendering', () => {
             copyButton.props.onPress();
         });
         expect(Clipboard.setString).toHaveBeenCalledWith(source);
+        act(() => {
+            renderer.unmount();
+        });
+    });
+
+    test('auto-detects untagged HTML code in CodeBlock to enable Preview toggle while defaulting to Scroll', () => {
+        const htmlSnippet = '<section>\n  <h1>Auto HTML</h1>\n  <p>Body text</p>\n</section>';
+        let renderer!: TestRenderer.ReactTestRenderer;
+        act(() => {
+            renderer = TestRenderer.create(<CodeBlock content={htmlSnippet} />);
+        });
+
+        expect(renderer.root.findAllByType(ScrollView)).toHaveLength(1);
+        const headerTexts = renderer.root
+            .findAllByType(Text)
+            .map((t) => extractText(t.props.children))
+            .join(' ');
+        expect(headerTexts).toContain('HTML · 4 lines');
+
+        const previewBtn = renderer.root.findAll(
+            (node) =>
+                typeof node.props?.onPress === 'function' &&
+                node.findAllByType(Text).some((t) => extractText(t.props.children) === 'Preview'),
+        )[0];
+        expect(previewBtn).toBeDefined();
+
+        act(() => {
+            previewBtn.props.onPress();
+        });
+        expect(renderer.root.findAllByType(ScrollView)).toHaveLength(0);
+        const previewTexts = renderer.root
+            .findAllByType(Text)
+            .map((t) => extractText(t.props.children))
+            .join(' ');
+        expect(previewTexts).toContain('Sandboxed HTML Preview');
+        expect(previewTexts).toContain('Auto HTML');
+
         act(() => {
             renderer.unmount();
         });
