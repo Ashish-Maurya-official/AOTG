@@ -2,8 +2,10 @@ import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Linking,
   Modal,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -12,23 +14,60 @@ import {
 import { useTheme } from '../theme/ThemeProvider';
 import { notifyAlert } from '../services/appNotificationService';
 import {
+  buildHfRepoPageUrl,
   clearHuggingFaceToken,
   fetchHuggingFaceRepoFiles,
   hasHuggingFaceToken,
+  type HfFamilyFilter,
   HfHubError,
   type HfModelFileEntry,
   type HfModelRepoSummary,
+  type HfSortOption,
   saveHuggingFaceToken,
   searchHuggingFaceLiteRtModels,
 } from '../services/hfHubService';
+import {
+  evaluateModelFitFromSnapshot,
+  readDeviceMemorySnapshot,
+  type DeviceMemorySnapshot,
+  type MemoryFitLevel,
+} from '../services/memory/memoryBudget';
 
 interface HfHubBrowserModalProps {
   visible: boolean;
   onClose: () => void;
+  initialRepoId?: string | null;
   onDownloadHfFile: (params: {
     repoId: string;
     file: HfModelFileEntry;
   }) => void;
+}
+
+const SORT_OPTIONS: Array<{ key: HfSortOption; label: string }> = [
+  { key: 'downloads', label: 'Downloads' },
+  { key: 'likes', label: 'Likes' },
+  { key: 'lastModified', label: 'Recent' },
+];
+
+const FAMILY_OPTIONS: Array<{ key: HfFamilyFilter; label: string }> = [
+  { key: 'all', label: 'All' },
+  { key: 'gemma', label: 'Gemma' },
+  { key: 'qwen', label: 'Qwen' },
+  { key: 'vision', label: 'Vision' },
+  { key: 'coder', label: 'Coder' },
+];
+
+function fitBadgeStyle(fit: MemoryFitLevel): { label: string; color: string; bg: string } | null {
+  switch (fit) {
+    case 'fits':
+      return { label: 'Fits RAM', color: '#22C55E', bg: 'rgba(34,197,94,0.14)' };
+    case 'tight':
+      return { label: 'Tight RAM', color: '#F59E0B', bg: 'rgba(245,158,11,0.14)' };
+    case 'wont_fit':
+      return { label: 'Too Large', color: '#EF4444', bg: 'rgba(239,68,68,0.16)' };
+    default:
+      return null;
+  }
 }
 
 function formatBytesShort(bytes: number): string {
@@ -40,11 +79,13 @@ function formatBytesShort(bytes: number): string {
 }
 
 const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
-  ({ visible, onClose, onDownloadHfFile }) => {
+  ({ visible, onClose, initialRepoId, onDownloadHfFile }) => {
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
 
     const [query, setQuery] = useState('litertlm');
+    const [sortBy, setSortBy] = useState<HfSortOption>('downloads');
+    const [familyFilter, setFamilyFilter] = useState<HfFamilyFilter>('all');
     const [repos, setRepos] = useState<HfModelRepoSummary[]>([]);
     const [loadingRepos, setLoadingRepos] = useState(false);
     const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
@@ -55,37 +96,35 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
     const [hasPat, setHasPat] = useState(false);
     const [patInput, setPatInput] = useState('');
     const [showTokenBox, setShowTokenBox] = useState(false);
+    const [ramSnapshot, setRamSnapshot] = useState<DeviceMemorySnapshot | null>(null);
 
-    useEffect(() => {
-      if (!visible) return;
-      hasHuggingFaceToken()
-        .then(setHasPat)
-        .catch(() => setHasPat(false));
-    }, [visible]);
-
-    const runSearch = useCallback(async (searchTerm: string) => {
-      setLoadingRepos(true);
-      setErrorText(null);
-      setSelectedRepo(null);
-      setRepoFiles([]);
-      try {
-        const res = await searchHuggingFaceLiteRtModels(searchTerm);
-        setRepos(res);
-      } catch (err: any) {
-        if (err instanceof HfHubError && err.code === 'HF_AUTH_REQUIRED') {
-          setShowTokenBox(true);
+    const runSearch = useCallback(
+      async (
+        searchTerm: string,
+        nextSort: HfSortOption = sortBy,
+        nextFamily: HfFamilyFilter = familyFilter,
+      ) => {
+        setLoadingRepos(true);
+        setErrorText(null);
+        setSelectedRepo(null);
+        setRepoFiles([]);
+        try {
+          const res = await searchHuggingFaceLiteRtModels(searchTerm, {
+            sort: nextSort,
+            family: nextFamily,
+          });
+          setRepos(res);
+        } catch (err: any) {
+          if (err instanceof HfHubError && err.code === 'HF_AUTH_REQUIRED') {
+            setShowTokenBox(true);
+          }
+          setErrorText(err?.message || 'Could not query Hugging Face Hub.');
+        } finally {
+          setLoadingRepos(false);
         }
-        setErrorText(err?.message || 'Could not query Hugging Face Hub.');
-      } finally {
-        setLoadingRepos(false);
-      }
-    }, []);
-
-    useEffect(() => {
-      if (visible && repos.length === 0 && !loadingRepos) {
-        runSearch(query).catch(() => {});
-      }
-    }, [visible]); // eslint-disable-line react-hooks/exhaustive-deps
+      },
+      [familyFilter, sortBy],
+    );
 
     const handleInspectRepo = useCallback(async (repoId: string) => {
       setSelectedRepo(repoId);
@@ -102,11 +141,26 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
         if (err instanceof HfHubError && err.code === 'HF_AUTH_REQUIRED') {
           setShowTokenBox(true);
         }
-        setErrorText(err?.message || `Failed to inspect ${repoId}`);
+        setErrorText(err?.message || 'Could not inspect repository files.');
       } finally {
         setLoadingFiles(false);
       }
     }, []);
+
+    useEffect(() => {
+      if (!visible) return;
+      hasHuggingFaceToken()
+        .then(setHasPat)
+        .catch(() => setHasPat(false));
+      readDeviceMemorySnapshot()
+        .then(setRamSnapshot)
+        .catch(() => setRamSnapshot(null));
+      if (initialRepoId) {
+        handleInspectRepo(initialRepoId).catch(() => {});
+      } else if (repos.length === 0 && !loadingRepos) {
+        runSearch(query, sortBy, familyFilter).catch(() => {});
+      }
+    }, [visible, initialRepoId]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const handleSavePat = useCallback(async () => {
       const clean = patInput.trim();
@@ -207,13 +261,71 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
               />
               <Pressable
                 onPress={() => {
-                  runSearch(query).catch(() => {});
+                  runSearch(query, sortBy, familyFilter).catch(() => {});
                 }}
                 style={[styles.actionBtn, { backgroundColor: colors.primary }]}
               >
                 <Text style={styles.actionBtnText}>Search</Text>
               </Pressable>
             </View>
+
+            {!selectedRepo ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ flexGrow: 0 }}
+                contentContainerStyle={styles.filtersRow}
+              >
+                {SORT_OPTIONS.map((opt) => {
+                  const active = sortBy === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      testID={`hf-sort-${opt.key}`}
+                      onPress={() => {
+                        setSortBy(opt.key);
+                        runSearch(query, opt.key, familyFilter).catch(() => {});
+                      }}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          borderColor: active ? colors.primary : borderColor,
+                          backgroundColor: active ? `${colors.primary}22` : subBg,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillBtnText, { color: active ? colors.primary : colors.text }]}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                {FAMILY_OPTIONS.map((opt) => {
+                  const active = familyFilter === opt.key;
+                  return (
+                    <Pressable
+                      key={opt.key}
+                      testID={`hf-family-${opt.key}`}
+                      onPress={() => {
+                        setFamilyFilter(opt.key);
+                        runSearch(query, sortBy, opt.key).catch(() => {});
+                      }}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          borderColor: active ? colors.primary : borderColor,
+                          backgroundColor: active ? `${colors.primary}22` : 'transparent',
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillBtnText, { color: active ? colors.primary : colors.secondaryText }]}>
+                        {opt.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
 
             {errorText ? (
               <Text style={[styles.errorText, { color: colors.error || '#FF453A' }]}>
@@ -237,6 +349,15 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                   <Text numberOfLines={1} style={[styles.repoHeaderTitle, { color: colors.text }]}>
                     {selectedRepo}
                   </Text>
+                  <Pressable
+                    testID="hf-open-repo-link-btn"
+                    onPress={() => {
+                      Linking.openURL(buildHfRepoPageUrl(selectedRepo)).catch(() => {});
+                    }}
+                    style={[styles.pillBtn, { borderColor, backgroundColor: subBg }]}
+                  >
+                    <Text style={[styles.pillBtnText, { color: colors.primary }]}>Open HF Page</Text>
+                  </Pressable>
                 </View>
                 {loadingFiles ? (
                   <ActivityIndicator style={styles.loader} color={colors.primary} />
@@ -244,27 +365,60 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                   <FlatList
                     data={repoFiles}
                     keyExtractor={(f) => f.filename}
-                    renderItem={({ item }) => (
-                      <View style={[styles.card, { borderColor, backgroundColor: subBg }]}>
-                        <View style={styles.cardMain}>
-                          <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.text }]}>
-                            {item.filename}
-                          </Text>
-                          <Text style={[styles.cardMeta, { color: colors.secondaryText }]}>
-                            {formatBytesShort(item.sizeBytes)} · {item.extension}
-                          </Text>
+                    renderItem={({ item }) => {
+                      const fitInfo = item.sizeBytes
+                        ? evaluateModelFitFromSnapshot(ramSnapshot, {
+                            fileSizeBytes: item.sizeBytes,
+                            contextLength: 4096,
+                            isVision: /vision|vl|gemma-?4|gemma-?3n/i.test(item.filename),
+                          })
+                        : null;
+                      const badge = fitInfo ? fitBadgeStyle(fitInfo.fit) : null;
+                      const triggerDownload = () => {
+                        onDownloadHfFile({ repoId: selectedRepo, file: item });
+                        onClose();
+                      };
+                      return (
+                        <View style={[styles.card, { borderColor, backgroundColor: subBg }]}>
+                          <View style={styles.cardMain}>
+                            <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.text }]}>
+                              {item.filename}
+                            </Text>
+                            <View style={styles.metaFitRow}>
+                              <Text style={[styles.cardMeta, { color: colors.secondaryText }]}>
+                                {formatBytesShort(item.sizeBytes)} · {item.extension}
+                              </Text>
+                              {badge ? (
+                                <View style={[styles.fitBadge, { backgroundColor: badge.bg }]}>
+                                  <Text style={[styles.fitBadgeText, { color: badge.color }]}>
+                                    {badge.label}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                          </View>
+                          <Pressable
+                            onPress={() => {
+                              if (fitInfo?.fit === 'wont_fit') {
+                                notifyAlert(
+                                  'Low Device RAM Warning',
+                                  fitInfo.reason || 'This model likely exceeds safe free RAM on your device.',
+                                  [
+                                    { text: 'Cancel', style: 'cancel' },
+                                    { text: 'Download Anyway', onPress: triggerDownload },
+                                  ],
+                                );
+                                return;
+                              }
+                              triggerDownload();
+                            }}
+                            style={[styles.actionBtn, { backgroundColor: colors.primary }]}
+                          >
+                            <Text style={styles.actionBtnText}>Download</Text>
+                          </Pressable>
                         </View>
-                        <Pressable
-                          onPress={() => {
-                            onDownloadHfFile({ repoId: selectedRepo, file: item });
-                            onClose();
-                          }}
-                          style={[styles.actionBtn, { backgroundColor: colors.primary }]}
-                        >
-                          <Text style={styles.actionBtnText}>Download</Text>
-                        </Pressable>
-                      </View>
-                    )}
+                      );
+                    }}
                   />
                 )}
               </View>
@@ -424,6 +578,27 @@ const styles = StyleSheet.create({
     textAlign: 'center',
     marginTop: 24,
     fontSize: 13,
+  },
+  filtersRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 2,
+  },
+  metaFitRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  fitBadge: {
+    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+  },
+  fitBadgeText: {
+    fontSize: 10.5,
+    fontWeight: '700',
   },
 });
 

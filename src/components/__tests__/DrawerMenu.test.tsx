@@ -23,6 +23,8 @@ import {
     toggleArchiveSession,
     renameSession,
     deleteSession,
+    duplicateSession,
+    exportSelectedSessionsArchiveJson,
     type ChatSession,
 } from '../../services/chatStorageService';
 import NativeMemory from '../../native/turbo_modules/Memory/NativeMemory';
@@ -152,6 +154,16 @@ jest.mock('../../services/chatStorageService', () => ({
     formatSessionAsMarkdown: (session: ChatSession) =>
         `# ${session.title}\n\n${(session.messages || []).map((m) => `## ${m.role}\n${m.text}`).join('\n\n')}`,
     deleteSession: jest.fn(async () => undefined),
+    duplicateSession: jest.fn(async (id: string) => ({
+        id: `${id}_copy`,
+        title: 'Yesterday Debugging (Copy)',
+        createdAt: 2,
+        updatedAt: 2,
+        messages: [],
+    })),
+    exportSelectedSessionsArchiveJson: jest.fn(async (ids: string[]) =>
+        JSON.stringify({ format: 'aotg_backup_v1', sessionCount: ids.length, sessions: [] }),
+    ),
     subscribeSessionChanges: jest.fn(() => () => {}),
 }));
 
@@ -182,6 +194,8 @@ const mockTogglePinSession = jest.mocked(togglePinSession);
 const mockToggleArchiveSession = jest.mocked(toggleArchiveSession);
 const mockRenameSession = jest.mocked(renameSession);
 const mockDeleteSession = jest.mocked(deleteSession);
+const mockDuplicateSession = jest.mocked(duplicateSession);
+const mockExportSelectedSessionsArchiveJson = jest.mocked(exportSelectedSessionsArchiveJson);
 
 function collectAllText(node: TestRenderer.ReactTestInstance): string {
     return node
@@ -667,6 +681,38 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
             await Promise.resolve();
         });
         expect(mockToggleArchiveSession).toHaveBeenCalledWith('s-yesterday');
+
+        // Duplicate Conversation action
+        act(() => {
+            renderer.root
+                .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
+                .props.onPress({ stopPropagation: jest.fn() });
+        });
+        await act(async () => {
+            findButtonByText(renderer.root, 'Duplicate Conversation').props.onPress();
+            for (let i = 0; i < 6; i += 1) {
+                await Promise.resolve();
+            }
+        });
+        expect(mockDuplicateSession).toHaveBeenCalledWith('s-yesterday');
+
+        // Multi-Select mode -> Select All -> Bulk Export JSON
+        act(() => {
+            renderer.root.findByProps({ testID: 'drawer-select-mode-btn' }).props.onPress();
+        });
+        expect(renderer.root.findByProps({ testID: 'drawer-bulk-action-bar' })).toBeTruthy();
+        act(() => {
+            findButtonByText(renderer.root, 'Select All').props.onPress();
+        });
+        await act(async () => {
+            renderer.root.findByProps({ testID: 'drawer-bulk-export-btn' }).props.onPress();
+            for (let i = 0; i < 6; i += 1) {
+                await Promise.resolve();
+            }
+        });
+        expect(mockExportSelectedSessionsArchiveJson).toHaveBeenCalledWith(
+            expect.arrayContaining(['s-yesterday']),
+        );
 
         // Footer personalization shortcut triggers navigation after drawer closes
         act(() => {

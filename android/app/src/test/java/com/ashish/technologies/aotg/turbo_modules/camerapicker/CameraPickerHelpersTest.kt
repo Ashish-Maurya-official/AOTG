@@ -112,7 +112,15 @@ class CameraPickerHelpersTest {
         assertTrue(CameraPickerHelpers.isExpiredTempMedia("photo_1.jpg", now - 3_600_001L, now))
         assertTrue(CameraPickerHelpers.isExpiredTempMedia("video_2.mp4", now - 4_000_000L, now))
         assertTrue(CameraPickerHelpers.isExpiredTempMedia("gallery_3.jpg", now - 4_000_000L, now))
+        assertTrue(CameraPickerHelpers.isExpiredTempMedia("lvframe_4.jpg", now - 4_000_000L, now))
         assertFalse(CameraPickerHelpers.isExpiredTempMedia("photo_recent.jpg", now - 60_000L, now))
         assertFalse(CameraPickerHelpers.isExpiredTempMedia("model.litertlm", 0L, now))
+    }
+
+    @Test
+    fun computeScaledDimensions_preservesAspectAndClampsLongEdge() {
+        assertEquals(640 to 360, CameraPickerHelpers.computeScaledDimensions(1920, 1080, 640))
+        assertEquals(360 to 640, CameraPickerHelpers.computeScaledDimensions(1080, 1920, 640))
+        assertEquals(320 to 240, CameraPickerHelpers.computeScaledDimensions(320, 240, 640))
     }
 }

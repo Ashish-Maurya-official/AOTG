@@ -121,6 +121,7 @@ jest.mock('../../../theme/ThemeProvider', () => ({
 jest.mock('../../../components/ModelSelectorModal', () => () => null);
 jest.mock('../../../components/LiveTalkModal', () => () => null);
 jest.mock('../../../components/CameraPickerModal', () => () => null);
+jest.mock('../../../components/LiveVisionModal', () => () => null);
 jest.mock('../../../components/DrawerMenu', () => () => null);
 jest.mock('../../../components/PermissionModal', () => () => null);
 jest.mock('../../../components/FrostedNotificationHost', () => ({

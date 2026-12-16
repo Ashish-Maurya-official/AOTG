@@ -43,6 +43,11 @@ class CameraPickerViewManager :
         view.setEnableVideoNote(value)
     }
 
+    @ReactProp(name = "previewOnly", defaultBoolean = false)
+    override fun setPreviewOnly(view: CameraPickerFabricView, value: Boolean) {
+        view.setPreviewOnly(value)
+    }
+
     @ReactProp(name = "active", defaultBoolean = true)
     override fun setActive(view: CameraPickerFabricView, value: Boolean) {
         view.setActive(value)

@@ -18,6 +18,15 @@ export interface Attachment {
   duration?: number;
 }
 
+export interface MessageMetrics {
+  ttftMs?: number;
+  decodeTokPerSec?: number;
+  prefillTokPerSec?: number;
+  prefillTokens?: number;
+  decodeTokens?: number;
+  wasInterrupted?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -26,6 +35,7 @@ export interface ChatMessage {
   modelName?: string;
   backend?: string;
   toolActivity?: ToolActivity;
+  metrics?: MessageMetrics;
 }
 
 export interface ChatSessionSummary {
@@ -787,8 +797,7 @@ export function createSession(
   };
 }
 
-export async function exportAllSessionsArchiveJson(): Promise<string> {
-  const sessions = (await loadSessions()).filter((s) => !s.incognito);
+function buildSessionsArchiveEnvelope(sessions: ChatSession[]): string {
   return JSON.stringify(
     {
       format: 'aotg_backup_v1',
@@ -799,6 +808,57 @@ export async function exportAllSessionsArchiveJson(): Promise<string> {
     null,
     2,
   );
+}
+
+export async function exportAllSessionsArchiveJson(): Promise<string> {
+  const sessions = (await loadSessions()).filter((s) => !s.incognito);
+  return buildSessionsArchiveEnvelope(sessions);
+}
+
+export async function exportSelectedSessionsArchiveJson(
+  sessionIds: string[],
+): Promise<string> {
+  const uniqueIds = Array.from(new Set(sessionIds.filter(Boolean)));
+  const sessions: ChatSession[] = [];
+  for (const id of uniqueIds) {
+    const loaded = await loadSessionById(id);
+    if (loaded && !loaded.incognito) {
+      sessions.push(loaded);
+    }
+  }
+  return buildSessionsArchiveEnvelope(sessions);
+}
+
+export async function duplicateSession(sessionId: string): Promise<ChatSession | null> {
+  const source = await loadSessionById(sessionId);
+  if (!source) return null;
+  const now = Date.now();
+  const template = createSession(
+    { id: `dup_${now}`, role: 'user', text: source.title || 'New Chat' },
+    source.modelName,
+    source.backend,
+    source.incognito ? { incognito: true } : undefined,
+  );
+  const baseTitle =
+    (source.title || 'New Chat').replace(/\s+\(Copy\)$/i, '').trim() || 'New Chat';
+  const copyTitleRaw = `${baseTitle} (Copy)`;
+  const copyTitle =
+    copyTitleRaw.length > 64 ? `${copyTitleRaw.slice(0, 63).trimEnd()}…` : copyTitleRaw;
+  const cloned: ChatSession = {
+    ...source,
+    id: template.id,
+    title: copyTitle,
+    titleLocked: true,
+    pinned: false,
+    archived: false,
+    createdAt: now,
+    updatedAt: now,
+    messages: Array.isArray(source.messages)
+      ? source.messages.map((m) => ({ ...m }))
+      : [],
+  };
+  await saveSession(cloned);
+  return cloned;
 }
 
 export async function importSessionsArchiveJson(

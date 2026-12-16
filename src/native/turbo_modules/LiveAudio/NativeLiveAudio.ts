@@ -179,6 +179,10 @@ export interface Spec extends TurboModule {
   requestAddQuickSettingsTile(): Promise<string>;
   requestIgnoreBatteryOptimizations(): Promise<boolean>;
   syncAssistantToolCatalog(definitionsJson: string, instructions: string): Promise<boolean>;
+  speakMessageText(messageId: string, text: string): Promise<boolean>;
+  stopSpeakingMessage(): Promise<boolean>;
+  startDictation(language: string, allowExternal: boolean): Promise<boolean>;
+  stopDictation(): Promise<boolean>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

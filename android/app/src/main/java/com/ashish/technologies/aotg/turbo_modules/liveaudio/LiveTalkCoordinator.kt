@@ -137,6 +137,9 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
         fun onTtsConfigChanged()
         fun onError(code: String, message: String, recoverable: Boolean)
         fun onAssistantStateChanged(assistantMode: String, standbyPaused: Boolean, trigger: String)
+        fun onSpeakStateChanged(messageId: String, state: String, error: String?)
+        fun onDictationResult(text: String, isFinal: Boolean)
+        fun onDictationStateChanged(state: String, error: String?)
     }
 
     @Volatile private var initialized = false
@@ -152,6 +155,11 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     private lateinit var sherpaTtsEngine: SherpaStreamingTtsEngine
     private lateinit var deviceSttEngine: DeviceSttEngine
     private lateinit var offlineSttEngine: OfflineSttEngine
+    private lateinit var dictationController: DictationController
+    private val standaloneTrackSink = StandaloneAudioTrackSink()
+    private val standaloneSpeechEpoch = AtomicInteger(0)
+    @Volatile private var standaloneSpeechJob: Job? = null
+    @Volatile private var activeSpeakMessageId: String = ""
 
     @Volatile private var eventSink: EventSink? = null
     private val coordinatorScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -340,6 +348,21 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             sherpaTtsEngine = SherpaStreamingTtsEngine(speechModelManager)
             deviceSttEngine = DeviceSttEngine(ctx)
             offlineSttEngine = OfflineSttEngine(ctx)
+            dictationController = DictationController(ctx, offlineSttEngine, coordinatorScope).apply {
+                setSink(object : DictationController.Sink {
+                    override fun onDictationStateChanged(state: String, error: String?) {
+                        eventSink?.onDictationStateChanged(state, error)
+                    }
+
+                    override fun onDictationResult(text: String, isFinal: Boolean) {
+                        eventSink?.onDictationResult(text, isFinal)
+                    }
+
+                    override fun onDictationFinished() {
+                        // Standby recovery polling checks dictationController.isActive() automatically
+                    }
+                })
+            }
             activeTtsEngine = androidTtsEngine
 
             val savedConfig = LiveAssistantConfigStore.loadConfig(ctx)
@@ -383,6 +406,173 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     }
 
     fun isConversationActive(): Boolean = coordinatorMode.get() == MODE_ACTIVE_CONVERSATION
+
+    fun speakMessageText(messageId: String, text: String, promise: Promise) {
+        if (isActiveConversationOrLoading()) {
+            promise.resolve(false)
+            return
+        }
+        val clean = StandaloneChatSpeechHelper.sanitizeTextForSpeech(text)
+        val clauses = StandaloneChatSpeechHelper.splitTextIntoSpeechClauses(clean)
+        if (clauses.isEmpty()) {
+            promise.resolve(false)
+            return
+        }
+
+        val prevId = activeSpeakMessageId
+        val epoch = standaloneSpeechEpoch.incrementAndGet()
+        standaloneSpeechJob?.cancel()
+        standaloneTrackSink.stopImmediate()
+        if (prevId.isNotEmpty() && prevId != messageId) {
+            eventSink?.onSpeakStateChanged(prevId, "stopped", null)
+        }
+        activeSpeakMessageId = messageId
+        eventSink?.onSpeakStateChanged(messageId, "preparing", null)
+
+        standaloneSpeechJob = coordinatorScope.launch {
+            var errored: String? = null
+            try {
+                val cfg = LiveAssistantConfigStore.loadConfig(appContext)
+                ttsEnginePref = normalizeTtsPref(cfg.ttsEngine)
+                selectedVoiceId = resolveVoiceForPref(ttsEnginePref, cfg.voiceId)
+                androidTtsEngine.setPreferredLanguage(normalizeLanguagePref(cfg.language))
+
+                val ready = sessionControlMutex.withLock {
+                    if (isActiveConversationOrLoading() || standaloneSpeechEpoch.get() != epoch) {
+                        false
+                    } else {
+                        prepareActiveTtsEngineForSession()
+                    }
+                }
+                if (!ready || standaloneSpeechEpoch.get() != epoch) {
+                    if (standaloneSpeechEpoch.get() == epoch && !ready) {
+                        errored = "Speech engine is unavailable on this device."
+                    }
+                    return@launch
+                }
+
+                eventSink?.onSpeakStateChanged(messageId, "speaking", null)
+                val cancelled = {
+                    standaloneSpeechEpoch.get() != epoch || isActiveConversationOrLoading()
+                }
+                val sinkPcm: (ByteArray, Int, Int) -> Boolean = { pcm, sr, ch ->
+                    standaloneTrackSink.writePcm(pcm, sr, ch, cancelled)
+                }
+                val sinkWav: (ByteArray) -> Boolean = { wav ->
+                    standaloneTrackSink.writeWav(wav, cancelled)
+                }
+
+                for ((idx, clause) in clauses.withIndex()) {
+                    if (cancelled()) break
+                    val engine = resolveEngineForClause(clause)
+                    var wroteAudio = false
+                    val ok = engine.synthesizeClauseBlocking(
+                        clauseText = clause,
+                        turnEpoch = epoch,
+                        clauseId = idx,
+                        onPcmChunk = { pcm, sr, ch ->
+                            wroteAudio = true
+                            sinkPcm(pcm, sr, ch)
+                        },
+                        onFallbackWav = { wav ->
+                            wroteAudio = true
+                            sinkWav(wav)
+                        }
+                    )
+                    if (!ok && !cancelled() && engine !== androidTtsEngine && !wroteAudio) {
+                        if (androidTtsEngine.initialize()) {
+                            androidTtsEngine.synthesizeClauseBlocking(
+                                clauseText = clause,
+                                turnEpoch = epoch,
+                                clauseId = idx,
+                                onPcmChunk = sinkPcm,
+                                onFallbackWav = sinkWav
+                            )
+                        }
+                    }
+                }
+                if (!cancelled()) {
+                    standaloneTrackSink.drainAndStop()
+                } else {
+                    standaloneTrackSink.stopImmediate()
+                }
+            } catch (t: Throwable) {
+                if (t !is CancellationException) {
+                    Log.w(TAG, "Standalone speech failed: ${t.message}")
+                    errored = t.message ?: "Speech playback failed."
+                }
+                standaloneTrackSink.stopImmediate()
+            } finally {
+                if (standaloneSpeechEpoch.get() == epoch) {
+                    if (activeSpeakMessageId == messageId) {
+                        activeSpeakMessageId = ""
+                    }
+                    eventSink?.onSpeakStateChanged(
+                        messageId,
+                        if (errored != null) "error" else "stopped",
+                        errored
+                    )
+                    scheduleIdleTtsRelease()
+                }
+            }
+        }
+        promise.resolve(true)
+    }
+
+    fun stopSpeakingMessage(promise: Promise? = null) {
+        val prevId = activeSpeakMessageId
+        activeSpeakMessageId = ""
+        standaloneSpeechEpoch.incrementAndGet()
+        standaloneSpeechJob?.cancel()
+        standaloneSpeechJob = null
+        if (coordinatorMode.get() != MODE_ACTIVE_CONVERSATION) {
+            stopAllTtsEngines()
+        }
+        standaloneTrackSink.stopImmediate()
+        if (prevId.isNotEmpty()) {
+            eventSink?.onSpeakStateChanged(prevId, "stopped", null)
+        }
+        promise?.resolve(true)
+    }
+
+    fun startDictation(language: String, allowExternal: Boolean, promise: Promise) {
+        if (isActiveConversationOrLoading()) {
+            promise.reject("ERR_LIVE_TALK_ACTIVE", "Pause or end Live Talk before starting dictation.")
+            return
+        }
+        if (!hasRecordAudioPermission()) {
+            promise.reject("ERR_PERMISSION_DENIED", "Microphone permission is required for dictation.")
+            return
+        }
+        coordinatorScope.launch {
+            sessionControlMutex.withLock {
+                if (coordinatorMode.get() == MODE_WAKE_LISTENING) {
+                    pauseStandbyUntilMicFreeLocked()
+                }
+            }
+            val (ok, err) = dictationController.start(language, allowExternal)
+            if (ok) {
+                promise.resolve(true)
+            } else {
+                eventSink?.onDictationStateChanged("error", err)
+                promise.reject("ERR_DICTATION_START", err ?: "Could not start dictation.")
+            }
+        }
+    }
+
+    fun stopDictation(promise: Promise) {
+        if (::dictationController.isInitialized) {
+            dictationController.stop()
+        }
+        promise.resolve(true)
+    }
+
+    private fun stopStandaloneSpeechAndDictation() {
+        stopSpeakingMessage(null)
+        if (::dictationController.isInitialized) {
+            dictationController.cancel()
+        }
+    }
 
     fun isStandbyActive(): Boolean = coordinatorMode.get() == MODE_WAKE_LISTENING
 
@@ -432,6 +622,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             return
         }
         startSessionCancelRequested = false
+        stopStandaloneSpeechAndDictation()
 
         coordinatorScope.launch {
             sessionControlMutex.withLock {
@@ -2355,6 +2546,9 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
     }
 
     private fun isPhoneCallOrOtherRecordingActive(): Boolean {
+        if (::dictationController.isInitialized && dictationController.isActive()) {
+            return true
+        }
         val mode = audioManager.mode
         return mode == AudioManager.MODE_IN_CALL ||
             mode == AudioManager.MODE_RINGTONE ||

@@ -101,20 +101,41 @@ internal object LLMEngineRuntime {
         val errorMessage: String? = null
     )
 
+    internal data class GenerationMetrics(
+        val ttftMs: Double,
+        val decodeTokPerSec: Double,
+        val prefillTokPerSec: Double,
+        val prefillTokens: Int,
+        val decodeTokens: Int,
+        val wasInterrupted: Boolean
+    )
+
     private data class LiveConversationSpec(
         val systemInstruction: String?,
         val initialMessages: List<LiveTurnMessage>,
         val disableThinking: Boolean,
         val temperature: Double = 0.7,
+        val topK: Int? = null,
+        val topP: Double? = null,
         val enableTools: Boolean = true,
         val useAssistantToolCatalog: Boolean = false
     )
 
     internal interface EventSink {
         fun emitToken(requestId: String, token: String, fullText: String)
-        fun emitGenerationComplete(requestId: String, fullText: String, sourcesJson: String)
+        fun emitGenerationComplete(
+            requestId: String,
+            fullText: String,
+            sourcesJson: String,
+            metrics: GenerationMetrics? = null
+        )
         fun emitGenerationError(requestId: String, error: String)
-        fun emitGenerationStopped(requestId: String, reason: String, partialText: String)
+        fun emitGenerationStopped(
+            requestId: String,
+            reason: String,
+            partialText: String,
+            metrics: GenerationMetrics? = null
+        )
         fun emitModelLoaded(modelPath: String, requestedBackend: String, actualBackend: String, wasFallback: Boolean)
         fun emitModelUnloaded(modelPath: String, reason: String)
         fun emitThermalStateChanged(status: Int, label: String, headroom: Float)
@@ -127,6 +148,9 @@ internal object LLMEngineRuntime {
         val stop = AtomicBoolean(false)
         val pendingStart = AtomicBoolean(true)
         val text = StringBuilder()
+        @Volatile var startedAtNs: Long = 0L
+        @Volatile var firstTokenAtNs: Long = 0L
+        @Volatile var emittedChars: Int = 0
         var job: Job? = null
     }
 
@@ -640,6 +664,17 @@ internal object LLMEngineRuntime {
         } else {
             defaultTemp
         }
+        val topK = if (obj.has("topK") && !obj.isNull("topK")) {
+            obj.optInt("topK", -1).takeIf { it in 1..200 }
+        } else {
+            null
+        }
+        val topP = if (obj.has("topP") && !obj.isNull("topP")) {
+            val rawP = obj.optDouble("topP", Double.NaN)
+            if (rawP.isNaN()) null else rawP.coerceIn(0.05, 1.0)
+        } else {
+            null
+        }
         val enableTools = if (obj.has("enableTools")) obj.optBoolean("enableTools", defaultTools) else defaultTools
         val seedArr = obj.optJSONArray("seedHistory")
         val seed = mutableListOf<LiveTurnMessage>()
@@ -656,6 +691,8 @@ internal object LLMEngineRuntime {
             initialMessages = seed,
             disableThinking = disableThinking,
             temperature = temperature,
+            topK = topK,
+            topP = topP,
             enableTools = enableTools
         )
     }
@@ -684,8 +721,8 @@ internal object LLMEngineRuntime {
         }
         val meta = activeModelMetadata
         val temp = (spec?.temperature ?: meta?.defaultTemperature ?: 0.7).coerceIn(0.0, 2.0)
-        val topK = meta?.defaultTopK ?: 40
-        val topP = meta?.defaultTopP ?: 0.95
+        val topK = (spec?.topK ?: meta?.defaultTopK ?: 40).coerceIn(1, 200)
+        val topP = (spec?.topP ?: meta?.defaultTopP ?: 0.95).coerceIn(0.05, 1.0)
         val sampler = SamplerConfig(topK = topK, topP = topP, temperature = temp)
         fun buildConfig(includeTools: Boolean, includeThinking: Boolean): ConversationConfig {
             val combinedSystem = listOfNotNull(
@@ -1227,11 +1264,16 @@ internal object LLMEngineRuntime {
                 }
 
                 Log.d(TAG, "Executing LiteRT-LM inference on backend: $activeBackend")
+                session.startedAtNs = System.nanoTime()
 
                 val sources = streamWithTools(activeConv, prompt, buildContents(), session) { chunkText ->
                     if (session.stop.get() || chunkText.isEmpty()) {
                         return@streamWithTools
                     }
+                    if (session.firstTokenAtNs == 0L) {
+                        session.firstTokenAtNs = System.nanoTime()
+                    }
+                    session.emittedChars += chunkText.length
                     session.text.append(chunkText)
                     eventSink?.emitToken(session.requestId, chunkText, session.text.toString())
                 }
@@ -1242,7 +1284,8 @@ internal object LLMEngineRuntime {
                             lastKnownTokenCount = activeConv.getTokenCount()
                         }
                     }
-                    eventSink?.emitGenerationComplete(session.requestId, session.text.toString(), sources)
+                    val metrics = collectGenerationMetrics(activeConv, session, wasInterrupted = false)
+                    eventSink?.emitGenerationComplete(session.requestId, session.text.toString(), sources, metrics)
                 }
             } catch (e: CancellationException) {
                 Log.d(TAG, "Generation coroutine cancelled")
@@ -1277,6 +1320,49 @@ internal object LLMEngineRuntime {
         }
         session.job = job
         job.start()
+    }
+
+    @OptIn(ExperimentalApi::class)
+    private fun collectGenerationMetrics(
+        conv: Conversation?,
+        session: GenerationSession,
+        wasInterrupted: Boolean
+    ): GenerationMetrics {
+        val nowNs = System.nanoTime()
+        val bench = runCatching {
+            if (conv != null && conv.isAlive) conv.getBenchmarkInfo() else null
+        }.getOrNull()
+        val fallbackTtftMs = if (session.startedAtNs > 0L && session.firstTokenAtNs > session.startedAtNs) {
+            (session.firstTokenAtNs - session.startedAtNs) / 1_000_000.0
+        } else {
+            0.0
+        }
+        val decodeStartNs = if (session.firstTokenAtNs > 0L) session.firstTokenAtNs else session.startedAtNs
+        val decodeSec = if (decodeStartNs > 0L) {
+            ((nowNs - decodeStartNs) / 1_000_000_000.0).coerceAtLeast(0.001)
+        } else {
+            0.0
+        }
+        val approxTokens = if (session.emittedChars > 0) {
+            (session.emittedChars / 3.6).toInt().coerceAtLeast(1)
+        } else {
+            0
+        }
+        val fallbackTps = if (decodeSec > 0.0 && approxTokens > 0) approxTokens / decodeSec else 0.0
+
+        val ttftMs = bench?.timeToFirstTokenInSecond?.takeIf { it > 0.0 }?.let { it * 1000.0 } ?: fallbackTtftMs
+        val decodeTps = bench?.lastDecodeTokensPerSecond?.takeIf { it > 0.0 } ?: fallbackTps
+        val prefillTps = bench?.lastPrefillTokensPerSecond?.takeIf { it > 0.0 } ?: 0.0
+        val prefillTokens = bench?.lastPrefillTokenCount?.takeIf { it > 0 } ?: 0
+        val decodeTokens = bench?.lastDecodeTokenCount?.takeIf { it > 0 } ?: approxTokens
+        return GenerationMetrics(
+            ttftMs = ttftMs,
+            decodeTokPerSec = decodeTps,
+            prefillTokPerSec = prefillTps,
+            prefillTokens = prefillTokens,
+            decodeTokens = decodeTokens,
+            wasInterrupted = wasInterrupted
+        )
     }
 
     fun startGeneration(prompt: String, requestId: String, promise: Promise) {
@@ -1351,7 +1437,8 @@ internal object LLMEngineRuntime {
         cancelProcessSafely(conversation)
 
         val partial = session.text.toString()
-        eventSink?.emitGenerationStopped(session.requestId, "cancelled", partial)
+        val stopMetrics = collectGenerationMetrics(conv = null, session = session, wasInterrupted = true)
+        eventSink?.emitGenerationStopped(session.requestId, "cancelled", partial, stopMetrics)
         coroutineScope.launch(actorDispatcher) {
             try {
                 lifecycleMutex.withLock {
@@ -1721,6 +1808,70 @@ internal object LLMEngineRuntime {
         }
         session.job = job
         job.start()
+    }
+
+    internal suspend fun runOpenAiCompletionTurn(
+        systemInstruction: String?,
+        history: List<Pair<String, String>>,
+        userPrompt: String,
+        temperature: Double,
+        topK: Int?,
+        topP: Double?,
+        onDelta: (String) -> Unit
+    ): String {
+        if (engine == null || !isLoaded) {
+            throw IllegalStateException("NO_MODEL_LOADED")
+        }
+        if (isInitializing.get() || isGenerationBusy()) {
+            throw IllegalStateException("ENGINE_BUSY")
+        }
+        cancelScheduledUnloads()
+        return withContext(actorDispatcher) {
+            lifecycleMutex.withLock {
+                val eng = engine
+                if (eng == null || !eng.isInitialized() || !isLoaded) {
+                    throw IllegalStateException("NO_MODEL_LOADED")
+                }
+                if (isGenerationBusy()) {
+                    throw IllegalStateException("ENGINE_BUSY")
+                }
+                val spec = LiveConversationSpec(
+                    systemInstruction = systemInstruction,
+                    initialMessages = history.map { (role, text) -> LiveTurnMessage(role, text) },
+                    disableThinking = true,
+                    temperature = temperature,
+                    topK = topK,
+                    topP = topP,
+                    enableTools = false
+                )
+                val responseBuf = StringBuilder()
+                try {
+                    closeConversationSafely()
+                    val ephemeralConv = createConfiguredConversation(eng, spec, catalog = null)
+                    conversation = ephemeralConv
+                    ephemeralConv.sendMessageAsync(Message.user(Contents.of(Content.Text(userPrompt)))).collect { part ->
+                        val chunk = part.toString()
+                        if (chunk.isNotEmpty()) {
+                            responseBuf.append(chunk)
+                            onDelta(chunk)
+                        }
+                    }
+                    responseBuf.toString()
+                } finally {
+                    withContext(NonCancellable) {
+                        closeConversationSafely()
+                        if (isLoaded && eng.isInitialized()) {
+                            runCatching {
+                                conversation = createConfiguredConversation(eng, null, catalog = null)
+                                activeLiveConversationSpec = null
+                                isLiveSpecActive = false
+                                conversationNeedsReset = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun unloadModel(promise: Promise) {

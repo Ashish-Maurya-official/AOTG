@@ -119,7 +119,18 @@ object CameraPickerHelpers {
         val isManagedMedia =
             fileName.startsWith("photo_") ||
                 fileName.startsWith("video_") ||
-                fileName.startsWith("gallery_")
+                fileName.startsWith("gallery_") ||
+                fileName.startsWith("lvframe_")
         return isManagedMedia && (nowMs - lastModifiedMs > TEMP_MEDIA_MAX_AGE_MS)
+    }
+
+    fun computeScaledDimensions(srcW: Int, srcH: Int, maxDim: Int): Pair<Int, Int> {
+        val safeW = srcW.coerceAtLeast(1)
+        val safeH = srcH.coerceAtLeast(1)
+        val safeMax = maxDim.coerceIn(128, 2048)
+        val longest = maxOf(safeW, safeH)
+        if (longest <= safeMax) return safeW to safeH
+        val scale = safeMax.toDouble() / longest.toDouble()
+        return maxOf(1, (safeW * scale).toInt()) to maxOf(1, (safeH * scale).toInt())
     }
 }

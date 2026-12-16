@@ -329,6 +329,7 @@ export interface LiveTalkSliceState {
   turns: LiveCaptionTurn[];
   error: string | null;
   language: LiveLanguage;
+  autoSpeakChat?: boolean;
   ttsEnginePref: LiveTtsEnginePref;
   ttsBackend: LiveTtsBackend;
   selectedVoiceId: string;
@@ -394,6 +395,7 @@ const initialState: LiveTalkSliceState = {
   turns: [],
   error: null,
   language: 'auto',
+  autoSpeakChat: false,
   ttsEnginePref: 'auto',
   ttsBackend: 'android_tts',
   selectedVoiceId: 'easton',
@@ -602,6 +604,9 @@ const liveTalkSlice = createSlice({
     },
     setLiveLanguage(state, action: PayloadAction<LiveLanguage>) {
       state.language = action.payload;
+    },
+    setAutoSpeakChat(state, action: PayloadAction<boolean>) {
+      state.autoSpeakChat = action.payload;
     },
     setTtsPreference(
       state,
@@ -930,6 +935,7 @@ export const {
   seedModalTurns,
   setLiveTalkError,
   setLiveLanguage,
+  setAutoSpeakChat,
   setTtsPreference,
   applyTtsCapabilities,
   setPhononDownloadProgress,

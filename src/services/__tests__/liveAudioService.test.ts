@@ -69,6 +69,10 @@ jest.mock('../../native/turbo_modules/LiveAudio/NativeLiveAudio', () => ({
     cancelTtsModelDownload: jest.fn().mockResolvedValue(true),
     deleteTtsModel: jest.fn().mockResolvedValue(true),
     setLanguage: jest.fn().mockImplementation(async (lang: string) => lang),
+    speakMessageText: jest.fn().mockResolvedValue(true),
+    stopSpeakingMessage: jest.fn().mockResolvedValue(true),
+    startDictation: jest.fn().mockResolvedValue(true),
+    stopDictation: jest.fn().mockResolvedValue(true),
     setTtsConfig: jest.fn().mockResolvedValue({
       hasSileroModel: false,
       hasDeviceAsr: true,
@@ -386,5 +390,26 @@ describe('Phase 1 Live Talk & LLM Service Contracts', () => {
 
     await expect(liveAudioService.deleteTtsModel('indic_tiny_hi')).resolves.toBe(true);
     expect(NativeLiveAudio?.deleteTtsModel).toHaveBeenCalledWith('indic_tiny_hi', 'Indic-Tiny-TTS Hindi');
+  });
+
+  it('persists chat auto-speak preference and forwards standalone TTS and dictation controls', async () => {
+    await expect(liveAudioService.loadAutoSpeakPreference()).resolves.toBe(false);
+    await liveAudioService.saveAutoSpeakPreference(true);
+    await expect(liveAudioService.loadAutoSpeakPreference()).resolves.toBe(true);
+
+    await expect(liveAudioService.speakMessageText('m1', 'Hello world')).resolves.toBe(true);
+    expect(NativeLiveAudio?.speakMessageText).toHaveBeenCalledWith('m1', 'Hello world');
+    await expect(liveAudioService.stopSpeakingMessage()).resolves.toBe(true);
+    expect(NativeLiveAudio?.stopSpeakingMessage).toHaveBeenCalledTimes(1);
+
+    await expect(liveAudioService.startDictation('hi', true)).resolves.toBe(true);
+    expect(NativeLiveAudio?.startDictation).toHaveBeenCalledWith('hi', true);
+    await expect(liveAudioService.stopDictation()).resolves.toBe(true);
+    expect(NativeLiveAudio?.stopDictation).toHaveBeenCalledTimes(1);
+
+    const u1 = liveAudioService.onSpeakStateChanged(() => {});
+    const u2 = liveAudioService.onDictationResult(() => {});
+    const u3 = liveAudioService.onDictationStateChanged(() => {});
+    expect(() => { u1(); u2(); u3(); }).not.toThrow();
   });
 });

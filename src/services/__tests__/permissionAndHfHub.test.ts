@@ -227,4 +227,38 @@ describe('hfHubService & Keystore token storage', () => {
       code: 'HF_AUTH_REQUIRED',
     } as Partial<HfHubError>);
   });
+
+  it('supports HF sort modes (likes, lastModified) and family/vision filtering', async () => {
+    const mockFetch = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [
+        {
+          id: 'litert-community/Qwen2.5-Coder-3B',
+          downloads: 1000,
+          likes: 45,
+          tags: ['litert', 'coder'],
+          lastModified: '2026-01-02T00:00:00Z',
+          siblings: [{ rfilename: 'qwen.litertlm' }],
+        },
+        {
+          id: 'litert-community/Gemma-4-E2B-it',
+          downloads: 800,
+          likes: 190,
+          tags: ['litert', 'vision'],
+          lastModified: '2026-04-01T00:00:00Z',
+          siblings: [{ rfilename: 'gemma-4.litertlm' }],
+        },
+      ],
+    });
+    (globalThis as unknown as { fetch: typeof fetch }).fetch = mockFetch as unknown as typeof fetch;
+
+    const visionByLikes = await searchHuggingFaceLiteRtModels('litert', {
+      sort: 'likes',
+      family: 'vision',
+    });
+    expect(visionByLikes).toHaveLength(1);
+    expect(visionByLikes[0].repoId).toBe('litert-community/Gemma-4-E2B-it');
+    expect(mockFetch.mock.calls[0][0]).toContain('sort=likes');
+  });
 });

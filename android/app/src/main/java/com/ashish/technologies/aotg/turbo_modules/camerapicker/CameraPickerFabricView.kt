@@ -92,6 +92,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.lang.ref.WeakReference
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -118,6 +119,14 @@ class CameraPickerFabricView(
 
         private const val COLOR_BAR_DEFAULT = "#4D000000"
         private const val COLOR_BAR_VIDEO_NOTE = "#53535366"
+
+        @Volatile
+        private var activePreviewInstance: WeakReference<CameraPickerFabricView>? = null
+
+        fun getActiveInstance(): CameraPickerFabricView? {
+            val view = activePreviewInstance?.get() ?: return null
+            return if (!view.isDisposed && view.isAttached) view else null
+        }
     }
 
     // Subviews inflated from view_camera_picker.xml
@@ -163,6 +172,7 @@ class CameraPickerFabricView(
     private var enablePhotoProp = true
     private var enableVideoProp = true
     private var enableVideoNoteProp = true
+    private var previewOnlyProp = false
     private var isActiveProp = true
 
     // UI & mode state
@@ -392,6 +402,9 @@ class CameraPickerFabricView(
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (previewOnlyProp) {
+            return super.dispatchTouchEvent(event)
+        }
         if (galleryClipContainer.visibility == View.VISIBLE) {
             val location = IntArray(2)
             galleryClipContainer.getLocationOnScreen(location)
@@ -416,6 +429,7 @@ class CameraPickerFabricView(
         super.onAttachedToWindow()
         if (isDisposed) return
         isAttached = true
+        activePreviewInstance = WeakReference(this)
         previewView.implementationMode =
             if (isHardwareAccelerated) PreviewView.ImplementationMode.COMPATIBLE
             else PreviewView.ImplementationMode.PERFORMANCE
@@ -444,6 +458,9 @@ class CameraPickerFabricView(
 
     override fun onDetachedFromWindow() {
         isAttached = false
+        if (activePreviewInstance?.get() === this) {
+            activePreviewInstance = null
+        }
         pauseCameraSession()
         restoreSystemBars()
         restoreRefreshRate()
@@ -502,6 +519,26 @@ class CameraPickerFabricView(
         }
     }
 
+    fun setPreviewOnly(previewOnly: Boolean) {
+        if (previewOnlyProp == previewOnly) return
+        previewOnlyProp = previewOnly
+        topBar.visibility = if (previewOnly) View.GONE else View.VISIBLE
+        bottomContainer.visibility = if (previewOnly) View.GONE else View.VISIBLE
+        if (previewOnly) {
+            restoreSystemBars()
+        }
+    }
+
+    fun captureCurrentPreviewBitmap(): Bitmap? {
+        if (isDisposed || !isAttached || !isActiveProp) return null
+        return previewView.bitmap
+    }
+
+    fun switchCameraFromExternal() {
+        if (isDisposed || !isAttached || !isActiveProp) return
+        toggleCamera()
+    }
+
     fun setActive(active: Boolean) {
         if (isActiveProp == active) return
         isActiveProp = active
@@ -525,6 +562,9 @@ class CameraPickerFabricView(
     fun cleanup() {
         if (isDisposed) return
         isDisposed = true
+        if (activePreviewInstance?.get() === this) {
+            activePreviewInstance = null
+        }
         picker?.unregister()
         picker = null
         isAttached = false
@@ -1933,7 +1973,7 @@ class CameraPickerFabricView(
     }
 
     private fun hideSystemBars() {
-        if (systemBarsHidden) return
+        if (systemBarsHidden || previewOnlyProp) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             post {
                 if (isDisposed || !isAttached || !isActiveProp) return@post

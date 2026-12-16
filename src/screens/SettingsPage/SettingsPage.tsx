@@ -48,6 +48,8 @@ import {
     setResponseTone,
     setTemperature,
     setThermalGuard,
+    setTopK,
+    setTopP,
     setUnloadOnBackground,
     unloadModel,
 } from '../../store/slices/llmSlice';
@@ -59,7 +61,7 @@ import {
 } from '../../services/personalizationService';
 import { formatPersonalizationContext } from '../../prompts/contextBuilders';
 import liveAudioService from '../../services/liveAudioService';
-import { ThemeMode, setTheme } from '../../store/slices/themeSlice';
+import { ThemeMode, setAppLocale, setTheme } from '../../store/slices/themeSlice';
 import LLMService, { ThermalStatusInfo } from '../../services/llmService';
 import {
     clearAllSessions,
@@ -81,6 +83,10 @@ import DeleteIcon from '../../static/images/SVG/DeleteIcon';
 import AgentToolSettings from '../../components/AgentToolSettings';
 import AssistantSettingsSection from '../../components/AssistantSettingsSection';
 import PersonalizationSettingsSection from '../../components/PersonalizationSettingsSection';
+import DiagnosticsBenchmarkModal from '../../components/DiagnosticsBenchmarkModal';
+import AboutModal from '../../components/AboutModal';
+import ApiServerModal from '../../components/ApiServerModal';
+import { APP_LOCALES, type AppLocale, useAppTranslation } from '../../i18n';
 import MonochromeSegmentedPills from '../../components/MonochromeSegmentedPills';
 import { areToolsAvailable, getToolsEnabled, subscribeToolsEnabled } from '../../agentCore/toolRuntime';
 
@@ -95,6 +101,7 @@ export type SettingsCategoryId =
 export interface SettingsPageProps {
     onBack: () => void;
     initialCategory?: SettingsCategoryId;
+    onReplayOnboarding?: () => void;
 }
 
 type CategoryId = SettingsCategoryId;
@@ -119,6 +126,11 @@ const THEME_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'light', label: 'Light' },
 ];
 
+const LANGUAGE_OPTIONS: { key: AppLocale; label: string }[] = APP_LOCALES.map(item => ({
+    key: item.code,
+    label: item.nativeLabel,
+}));
+
 const CONTEXT_CAPS: { key: ContextCap; label: string }[] = [
     { key: 2048, label: '2048' },
     { key: 4096, label: '4096' },
@@ -136,6 +148,22 @@ const TEMP_OPTIONS = [
     { value: 0.5, label: '0.5 Balanced' },
     { value: 0.7, label: '0.7 Standard' },
     { value: 0.9, label: '0.9 Creative' },
+];
+
+const TOP_K_OPTIONS: Array<{ key: string; val: number | null; label: string }> = [
+    { key: 'auto', val: null, label: 'Auto' },
+    { key: '20', val: 20, label: '20' },
+    { key: '40', val: 40, label: '40' },
+    { key: '64', val: 64, label: '64' },
+    { key: '100', val: 100, label: '100' },
+];
+
+const TOP_P_OPTIONS: Array<{ key: string; val: number | null; label: string }> = [
+    { key: 'auto', val: null, label: 'Auto' },
+    { key: '0.8', val: 0.8, label: '0.80' },
+    { key: '0.9', val: 0.9, label: '0.90' },
+    { key: '0.95', val: 0.95, label: '0.95' },
+    { key: '1', val: 1.0, label: '1.00' },
 ];
 
 const TONE_OPTIONS: { key: ResponseTone; label: string }[] = [
@@ -542,7 +570,11 @@ const TemperatureChip = memo(
     },
 );
 
-const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) => {
+const SettingsPage: React.FC<SettingsPageProps> = ({
+    onBack,
+    initialCategory,
+    onReplayOnboarding,
+}) => {
     const { mode } = useTheme();
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
@@ -551,6 +583,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const dispatch = useDispatch();
 
     const currentThemeMode = useSelector((state: RootState) => state.theme.themeMode);
+    const currentLocale: AppLocale = useSelector((state: RootState) => state.theme?.locale ?? 'en');
+    const { t } = useAppTranslation();
     const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
     const loadedModelId = useSelector((state: RootState) => state.llm.loadedModelId);
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
@@ -561,6 +595,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
 
     const selectedContextCap = inferencePrefs.contextCap;
     const temperature = inferencePrefs.temperature;
+    const topK = inferencePrefs.topK ?? null;
+    const topP = inferencePrefs.topP ?? null;
     const documentChunkSize = inferencePrefs.documentChunkSize;
     const responseTone = inferencePrefs.responseTone;
     const idleUnloadMinutes = inferencePrefs.idleUnloadMinutes ?? 2;
@@ -574,6 +610,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const [cacheSizeBytes, setCacheSizeBytes] = useState(0);
     const [isClearingCache, setIsClearingCache] = useState(false);
     const [isUnloadingNow, setIsUnloadingNow] = useState(false);
+    const [diagModalState, setDiagModalState] = useState<{
+        visible: boolean;
+        tab: 'benchmarks' | 'diagnostics';
+    }>({ visible: false, tab: 'benchmarks' });
+    const [aboutModalVisible, setAboutModalVisible] = useState(false);
+    const [apiModalState, setApiModalState] = useState<{
+        visible: boolean;
+        tab: 'remote' | 'local';
+    }>({ visible: false, tab: 'remote' });
     const [thermalStatus, setThermalStatus] = useState<ThermalStatusInfo>({
         status: 0,
         label: 'Cool',
@@ -777,6 +822,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
         [dispatch],
     );
 
+    const handleSelectLocale = useCallback(
+        (selectedLocale: AppLocale) => {
+            dispatch(setAppLocale(selectedLocale));
+        },
+        [dispatch],
+    );
+
     const handleSelectBackend = useCallback(
         (backend: BackendType) => {
             dispatch(setPreferredBackend(backend));
@@ -794,6 +846,27 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
     const handleSelectTemp = useCallback(
         (tempVal: number) => {
             dispatch(setTemperature(tempVal));
+        },
+        [dispatch],
+    );
+
+    const handleStepTemp = useCallback(
+        (delta: number) => {
+            dispatch(setTemperature(Math.round((temperature + delta) * 100) / 100));
+        },
+        [dispatch, temperature],
+    );
+
+    const handleSelectTopK = useCallback(
+        (val: number | null) => {
+            dispatch(setTopK(val));
+        },
+        [dispatch],
+    );
+
+    const handleSelectTopP = useCallback(
+        (val: number | null) => {
+            dispatch(setTopP(val));
         },
         [dispatch],
     );
@@ -1084,12 +1157,17 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
 
     const agentSummaryPill = areToolsAvailable && toolsEnabledState ? 'TOOLS ON' : 'LOCAL';
 
-    const appearanceSummaryPill =
+    const appearanceThemeLabel =
         currentThemeMode === 'dark'
             ? 'Dark'
             : currentThemeMode === 'light'
             ? 'Light'
             : 'System';
+    const appearanceLocaleMeta = APP_LOCALES.find(item => item.code === currentLocale);
+    const appearanceSummaryPill =
+        currentLocale === 'en' || !appearanceLocaleMeta
+            ? appearanceThemeLabel
+            : `${appearanceThemeLabel} · ${appearanceLocaleMeta.nativeLabel}`;
 
     const engineSummaryPill = `${preferredBackend} · ${selectedContextCap}`;
     const personalizationSummaryPill = personalization.enabled
@@ -1132,10 +1210,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
 
                     <View style={styles.headerTitleCol}>
                         <Text style={[styles.headerTitle, monochromeTheme.primaryText]}>
-                            Settings
+                            {t('settingsTitle')}
                         </Text>
                         <Text style={[styles.headerSubtitle, monochromeTheme.secondaryText]}>
-                            System &amp; Engine Configuration
+                            {t('settingsSubtitle')}
                         </Text>
                     </View>
 
@@ -1157,7 +1235,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                     {/* 1. Appearance */}
                     <GlassCategorySection
                         id="appearance"
-                        title="Appearance"
+                        title={t('catAppearance')}
                         summaryPill={appearanceSummaryPill}
                         defaultExpanded={initialCategory === 'appearance'}
                         isDark={isDark}
@@ -1169,7 +1247,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                         pillTextStyle={monochromeTheme.secondaryText}
                         dividerStyle={monochromeTheme.dividerLine}>
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                            Color Theme
+                            {t('colorThemeTitle')}
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
                             Monochrome interface calibrated to system contrast or manual preference
@@ -1181,12 +1259,27 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                             isDark={isDark}
                             accessibilityLabel="Color Theme"
                         />
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                            {t('appLanguageTitle')}
+                        </Text>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            {t('appLanguageHint')}
+                        </Text>
+                        <MonochromeSegmentedPills
+                            options={LANGUAGE_OPTIONS}
+                            selectedKey={currentLocale}
+                            onSelect={handleSelectLocale}
+                            isDark={isDark}
+                            accessibilityLabel={t('appLanguageTitle')}
+                        />
                     </GlassCategorySection>
 
                     {/* 2. Personalization & Cross-Session Memory */}
                     <GlassCategorySection
                         id="personalization"
-                        title="Personalization & Memory"
+                        title={t('catPersonalization')}
                         summaryPill={personalizationSummaryPill}
                         defaultExpanded={initialCategory === 'personalization'}
                         isDark={isDark}
@@ -1203,7 +1296,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                     {/* 3. AI Engine & Inference */}
                     <GlassCategorySection
                         id="engine"
-                        title="AI Engine & Inference"
+                        title={t('catEngine')}
                         summaryPill={engineSummaryPill}
                         defaultExpanded={!initialCategory || initialCategory === 'engine'}
                         isDark={isDark}
@@ -1290,6 +1383,97 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                                     selectedTextStyle={monochromeTheme.invertedPrimaryText}
                                 />
                             ))}
+                            <Pressable
+                                onPress={() => handleStepTemp(-0.05)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Decrease temperature"
+                                style={[styles.tempChip, monochromeTheme.pillIdle]}>
+                                <Text style={[styles.tempChipText, monochromeTheme.primaryText]}>-0.05</Text>
+                            </Pressable>
+                            <Pressable
+                                onPress={() => handleStepTemp(0.05)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Increase temperature"
+                                style={[styles.tempChip, monochromeTheme.pillIdle]}>
+                                <Text style={[styles.tempChipText, monochromeTheme.primaryText]}>+0.05</Text>
+                            </Pressable>
+                        </View>
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <View style={styles.metricHeaderRow}>
+                            <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                                Top-K Sampling
+                            </Text>
+                            <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
+                                {topK === null ? 'Model Default' : topK}
+                            </Text>
+                        </View>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Limits token candidates considered per step (LiteRT SamplerConfig)
+                        </Text>
+                        <View style={styles.tempWrapRow}>
+                            {TOP_K_OPTIONS.map(opt => {
+                                const selected = topK === opt.val;
+                                return (
+                                    <Pressable
+                                        key={opt.key}
+                                        onPress={() => handleSelectTopK(opt.val)}
+                                        accessibilityRole="radio"
+                                        accessibilityState={{ selected }}
+                                        style={[
+                                            styles.tempChip,
+                                            selected ? monochromeTheme.pillActive : monochromeTheme.pillIdle,
+                                        ]}>
+                                        <Text
+                                            style={[
+                                                styles.tempChipText,
+                                                selected ? monochromeTheme.invertedPrimaryText : monochromeTheme.secondaryText,
+                                            ]}>
+                                            {opt.label}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <View style={styles.metricHeaderRow}>
+                            <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                                Top-P (Nucleus) Sampling
+                            </Text>
+                            <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
+                                {topP === null ? 'Model Default' : topP.toFixed(2)}
+                            </Text>
+                        </View>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Cumulative probability threshold for token sampling
+                        </Text>
+                        <View style={styles.tempWrapRow}>
+                            {TOP_P_OPTIONS.map(opt => {
+                                const selected =
+                                    opt.val === null
+                                        ? topP === null
+                                        : topP !== null && Math.abs(topP - opt.val) < 0.01;
+                                return (
+                                    <Pressable
+                                        key={opt.key}
+                                        onPress={() => handleSelectTopP(opt.val)}
+                                        accessibilityRole="radio"
+                                        accessibilityState={{ selected }}
+                                        style={[
+                                            styles.tempChip,
+                                            selected ? monochromeTheme.pillActive : monochromeTheme.pillIdle,
+                                        ]}>
+                                        <Text
+                                            style={[
+                                                styles.tempChipText,
+                                                selected ? monochromeTheme.invertedPrimaryText : monochromeTheme.secondaryText,
+                                            ]}>
+                                            {opt.label}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
                         </View>
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
@@ -1389,12 +1573,42 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                                 </Text>
                             </Pressable>
                         ) : null}
+
+                        <Pressable
+                            testID="settings-open-benchmarks-btn"
+                            onPress={() => setDiagModalState({ visible: true, tab: 'benchmarks' })}
+                            accessibilityRole="button"
+                            accessibilityLabel="Open Benchmark Suite"
+                            style={[
+                                styles.purgeButton,
+                                styles.unloadModelButton,
+                                monochromeTheme.pillIdle,
+                            ]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                {t('benchmarkSuiteBtn')}
+                            </Text>
+                        </Pressable>
+
+                        <Pressable
+                            testID="settings-open-api-servers-btn"
+                            onPress={() => setApiModalState({ visible: true, tab: 'remote' })}
+                            accessibilityRole="button"
+                            accessibilityLabel="Open Local and Remote OpenAI API"
+                            style={[
+                                styles.purgeButton,
+                                styles.unloadModelButton,
+                                monochromeTheme.pillIdle,
+                            ]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                {t('apiServersBtn')}
+                            </Text>
+                        </Pressable>
                     </GlassCategorySection>
 
                     {/* 3. Voice & Hands-Free Assistant */}
                     <GlassCategorySection
                         id="voice"
-                        title="Voice & Hands-Free Assistant"
+                        title={t('catVoice')}
                         summaryPill={voiceSummaryPill}
                         isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
@@ -1411,7 +1625,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                     {areToolsAvailable ? (
                         <GlassCategorySection
                             id="agent"
-                            title="Online Tools"
+                            title={t('catOnlineTools')}
                             summaryPill={agentSummaryPill}
                             isDark={isDark}
                             cardStyle={monochromeTheme.cardBase}
@@ -1428,7 +1642,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                     {/* 5. Storage, Data & Privacy */}
                     <GlassCategorySection
                         id="storage"
-                        title="Storage, Data & Privacy"
+                        title={t('catStorage')}
                         summaryPill={totalDownloadedSizeGB}
                         isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
@@ -1503,6 +1717,17 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                         </Pressable>
 
                         <Pressable
+                            testID="settings-open-diagnostics-btn"
+                            onPress={() => setDiagModalState({ visible: true, tab: 'diagnostics' })}
+                            accessibilityRole="button"
+                            accessibilityLabel="Open Device Diagnostics and RAM Purge"
+                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                {t('diagnosticsBtn')}
+                            </Text>
+                        </Pressable>
+
+                        <Pressable
                             onPress={handleClearCache}
                             disabled={isClearingCache}
                             accessibilityRole="button"
@@ -1527,7 +1752,16 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                     </GlassCategorySection>
 
                     <Pressable accessibilityRole="link" onPress={openPrivacyPolicy} style={styles.footerWrap}>
-                        <Text style={monochromeTheme.primaryText}>Privacy policy</Text>
+                        <Text style={monochromeTheme.primaryText}>{t('privacyPolicyLink')}</Text>
+                    </Pressable>
+                    <Pressable
+                        testID="settings-open-about-btn"
+                        accessibilityRole="button"
+                        onPress={() => setAboutModalVisible(true)}
+                        style={styles.footerWrap}>
+                        <Text style={monochromeTheme.primaryText}>
+                            {t('aboutAppBtn')}
+                        </Text>
                     </Pressable>
                     <View style={styles.footerWrap}>
                         <Text style={[styles.footerText, monochromeTheme.secondaryText]}>
@@ -1536,6 +1770,24 @@ const SettingsPage: React.FC<SettingsPageProps> = ({ onBack, initialCategory }) 
                     </View>
                 </ScrollView>
             </View>
+
+            <DiagnosticsBenchmarkModal
+                visible={diagModalState.visible}
+                initialTab={diagModalState.tab}
+                onClose={() => setDiagModalState(prev => ({ ...prev, visible: false }))}
+            />
+
+            <AboutModal
+                visible={aboutModalVisible}
+                onClose={() => setAboutModalVisible(false)}
+                onReplayOnboarding={() => onReplayOnboarding?.()}
+            />
+
+            <ApiServerModal
+                visible={apiModalState.visible}
+                initialTab={apiModalState.tab}
+                onClose={() => setApiModalState(prev => ({ ...prev, visible: false }))}
+            />
         </View>
     );
 };

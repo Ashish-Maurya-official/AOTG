@@ -67,6 +67,9 @@ import {
 } from '../store/slices/llmSlice';
 import CustomModelConfigModal from './CustomModelConfigModal';
 import HfHubBrowserModal from './HfHubBrowserModal';
+import DiagnosticsBenchmarkModal from './DiagnosticsBenchmarkModal';
+import ApiServerModal from './ApiServerModal';
+import { saveBenchmarkRun } from '../services/benchmarkHistoryService';
 import LLMService, {
     DownloadErrorEvent,
     resolveBackendChain,
@@ -112,6 +115,8 @@ interface ModelSelectorModalProps {
     onClose: () => void;
     selectedModelId: string;
     onSelectModel: (modelId: string) => void;
+    initialHfRepoId?: string | null;
+    onClearInitialHfRepo?: () => void;
 }
 
 type CategoryFilter = 'all' | 'ready' | 'vision' | 'coder' | 'reasoning' | 'audio';
@@ -977,6 +982,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     onClose,
     selectedModelId: _selectedModelId,
     onSelectModel,
+    initialHfRepoId = null,
+    onClearInitialHfRepo,
 }) => {
     const { mode } = useTheme();
     const isDark = mode === 'dark';
@@ -1404,9 +1411,17 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const [unloadingModelId, setUnloadingModelId] = useState<string | null>(null);
     const [configuringModel, setConfiguringModel] = useState<ModelInfo | null>(null);
     const [hfModalVisible, setHfModalVisible] = useState(false);
+
+    useEffect(() => {
+        if (visible && initialHfRepoId) {
+            setHfModalVisible(true);
+        }
+    }, [initialHfRepoId, visible]);
     const [ramSnapshot, setRamSnapshot] = useState<DeviceMemorySnapshot | null>(null);
     const [benchmarkingModelId, setBenchmarkingModelId] = useState<string | null>(null);
     const [benchmarkResult, setBenchmarkResult] = useState<{ modelId: string; res: BenchmarkResult } | null>(null);
+    const [benchSuiteVisible, setBenchSuiteVisible] = useState(false);
+    const [apiServerVisible, setApiServerVisible] = useState(false);
 
     useEffect(() => {
         if (!visible) return;
@@ -2047,6 +2062,18 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     maxTokens: Math.min(contextCap, model.maxContextLength || contextCap),
                 });
                 setBenchmarkResult({ modelId: model.id, res });
+                saveBenchmarkRun({
+                    modelId: model.id,
+                    modelName: model.name,
+                    backend: concreteBackend,
+                    presetId: 'balanced',
+                    prefillTokens: 64,
+                    decodeTokens: 64,
+                    maxTokens: Math.min(contextCap, model.maxContextLength || contextCap),
+                    prefillTokPerSec: res.lastPrefillTokensPerSecond || 0,
+                    decodeTokPerSec: res.lastDecodeTokensPerSecond || 0,
+                    ttftMs: Math.round((res.timeToFirstTokenInSecond || 0) * 1000),
+                }).catch(() => {});
             } catch (err: any) {
                 notifyAlert('Benchmark Failed', err?.message || 'Native benchmark unavailable on this model.');
             } finally {
@@ -2522,6 +2549,30 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                             <View style={styles.headerRightControls}>
                                 <Pressable
                                     hitSlop={8}
+                                    testID="models-api-server-btn"
+                                    onPress={() => setApiServerVisible(true)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Open API Server Controls"
+                                    style={getImportBtnStyle}>
+                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
+                                        API
+                                    </Text>
+                                </Pressable>
+
+                                <Pressable
+                                    hitSlop={8}
+                                    testID="models-benchmark-suite-btn"
+                                    onPress={() => setBenchSuiteVisible(true)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Open Benchmark Suite"
+                                    style={getImportBtnStyle}>
+                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
+                                        Bench
+                                    </Text>
+                                </Pressable>
+
+                                <Pressable
+                                    hitSlop={8}
                                     onPress={() => setHfModalVisible(true)}
                                     accessibilityRole="button"
                                     accessibilityLabel="Browse Hugging Face Hub"
@@ -2625,8 +2676,24 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
 
             <HfHubBrowserModal
                 visible={hfModalVisible}
-                onClose={() => setHfModalVisible(false)}
+                initialRepoId={initialHfRepoId}
+                onClose={() => {
+                    setHfModalVisible(false);
+                    onClearInitialHfRepo?.();
+                }}
                 onDownloadHfFile={handleDownloadHfFile}
+            />
+
+            <DiagnosticsBenchmarkModal
+                visible={benchSuiteVisible}
+                onClose={() => setBenchSuiteVisible(false)}
+                initialTab="benchmarks"
+            />
+
+            <ApiServerModal
+                visible={apiServerVisible}
+                onClose={() => setApiServerVisible(false)}
+                initialTab="remote"
             />
 
             <FrostedToastOverlay active={visible} />

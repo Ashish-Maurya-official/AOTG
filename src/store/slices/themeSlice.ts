@@ -1,16 +1,20 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { type AppLocale, isValidAppLocale } from '../../i18n';
 
 export const THEME_STORAGE_KEY = '@aotg/theme_mode';
+export const LOCALE_STORAGE_KEY = '@aotg/app_locale';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
 export interface ThemeState {
   themeMode: ThemeMode;
+  locale?: AppLocale;
 }
 
 const initialState: ThemeState = {
   themeMode: 'system',
+  locale: 'en',
 };
 
 /**
@@ -37,6 +41,21 @@ export async function savePersistedTheme(mode: ThemeMode): Promise<void> {
   } catch {}
 }
 
+export async function loadPersistedLocale(): Promise<AppLocale | null> {
+  try {
+    const raw = await AsyncStorage.getItem(LOCALE_STORAGE_KEY);
+    return isValidAppLocale(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePersistedLocale(locale: AppLocale): Promise<void> {
+  try {
+    await AsyncStorage.setItem(LOCALE_STORAGE_KEY, locale);
+  } catch {}
+}
+
 const themeSlice = createSlice({
   name: 'theme',
   initialState,
@@ -44,6 +63,12 @@ const themeSlice = createSlice({
     setTheme: (state, action: PayloadAction<ThemeMode>) => {
       state.themeMode = action.payload;
       savePersistedTheme(action.payload);
+    },
+
+    setAppLocale: (state, action: PayloadAction<AppLocale>) => {
+      const next = isValidAppLocale(action.payload) ? action.payload : 'en';
+      state.locale = next;
+      savePersistedLocale(next);
     },
 
     toggleTheme: {
@@ -62,6 +87,6 @@ const themeSlice = createSlice({
   },
 });
 
-export const { setTheme, toggleTheme } = themeSlice.actions;
+export const { setTheme, setAppLocale, toggleTheme } = themeSlice.actions;
 
 export default themeSlice.reducer;

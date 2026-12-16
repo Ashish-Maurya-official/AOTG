@@ -42,6 +42,8 @@ import {
     ChatSession,
     ChatSessionSummary,
     deleteSession,
+    duplicateSession,
+    exportSelectedSessionsArchiveJson,
     formatSessionAsMarkdown,
     loadSessionById,
     loadSessionIndex,
@@ -623,13 +625,31 @@ interface DrawerChatItemProps {
     onPress: (id: string) => void;
     onOpenActions?: (item: ChatItemData) => void;
     onDelete?: (id: string, title: string) => void;
+    selectionMode?: boolean;
+    isSelected?: boolean;
+    onToggleSelect?: (id: string) => void;
 }
 
 const DrawerChatItem = memo(
-    ({ item, primaryInk, mutedInk, themeStyles, onPress, onOpenActions, onDelete }: DrawerChatItemProps) => {
+    ({
+        item,
+        primaryInk,
+        mutedInk,
+        themeStyles,
+        onPress,
+        onOpenActions,
+        onDelete,
+        selectionMode = false,
+        isSelected = false,
+        onToggleSelect,
+    }: DrawerChatItemProps) => {
         const handlePress = useCallback(() => {
+            if (selectionMode) {
+                onToggleSelect?.(item.id);
+                return;
+            }
             onPress(item.id);
-        }, [item.id, onPress]);
+        }, [item.id, onPress, onToggleSelect, selectionMode]);
 
         const handleLongPress = useCallback(() => {
             onOpenActions?.(item);
@@ -654,17 +674,34 @@ const DrawerChatItem = memo(
         const getRowStyle = useCallback(
             ({ pressed }: { pressed: boolean }) => [
                 styles.chatItem,
-                item.isActive ? themeStyles.chatActiveRow : styles.chatItemInactive,
+                item.isActive || isSelected ? themeStyles.chatActiveRow : styles.chatItemInactive,
                 pressed ? styles.chatItemPressed : null,
             ],
-            [item.isActive, themeStyles.chatActiveRow],
+            [isSelected, item.isActive, themeStyles.chatActiveRow],
         );
 
         return (
-            <Pressable style={getRowStyle} onPress={handlePress} onLongPress={handleLongPress}>
-                {item.isActive ? <View style={[styles.activeAccentBar, themeStyles.accentBar]} /> : null}
+            <Pressable
+                style={getRowStyle}
+                onPress={handlePress}
+                onLongPress={selectionMode ? undefined : handleLongPress}
+                accessibilityState={selectionMode ? { selected: isSelected } : undefined}>
+                {item.isActive && !selectionMode ? (
+                    <View style={[styles.activeAccentBar, themeStyles.accentBar]} />
+                ) : null}
                 <View style={styles.chatIconWrapper}>
-                    {item.pinned ? (
+                    {selectionMode ? (
+                        <View
+                            style={[
+                                styles.selectCheckbox,
+                                { borderColor: isSelected ? primaryInk : mutedInk },
+                                isSelected ? [styles.selectCheckboxChecked, { backgroundColor: primaryInk }] : null,
+                            ]}>
+                            {isSelected ? (
+                                <Text style={[styles.selectCheckMark, themeStyles.pillSolidText]}>✓</Text>
+                            ) : null}
+                        </View>
+                    ) : item.pinned ? (
                         <PinGlyphIcon color={primaryInk} size={14} />
                     ) : (
                         <ChatBubbleIcon color={item.isActive ? primaryInk : mutedInk} size={15} />
@@ -673,7 +710,7 @@ const DrawerChatItem = memo(
                 <Text
                     style={[
                         styles.chatTitle,
-                        item.isActive ? themeStyles.primaryText : themeStyles.secondaryText,
+                        item.isActive || isSelected ? themeStyles.primaryText : themeStyles.secondaryText,
                         item.isActive ? styles.chatTitleActive : null,
                     ]}
                     numberOfLines={1}
@@ -683,7 +720,7 @@ const DrawerChatItem = memo(
                 <Text style={[styles.chatTime, item.isActive ? themeStyles.primaryText : themeStyles.secondaryText]}>
                     {item.time}
                 </Text>
-                {onOpenActions ? (
+                {!selectionMode && onOpenActions ? (
                     <Pressable
                         hitSlop={8}
                         accessibilityRole="button"
@@ -693,7 +730,7 @@ const DrawerChatItem = memo(
                         <MoreHorizontalIcon size={13} color={mutedInk} />
                     </Pressable>
                 ) : null}
-                {onDelete ? (
+                {!selectionMode && onDelete ? (
                     <Pressable
                         hitSlop={8}
                         accessibilityRole="button"
@@ -764,6 +801,8 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     const [actionTarget, setActionTarget] = useState<ChatItemData | null>(null);
     const [isRenaming, setIsRenaming] = useState(false);
     const [renameDraft, setRenameDraft] = useState('');
+    const [isSelectionMode, setIsSelectionMode] = useState(false);
+    const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
     const [isPointerActive, setIsPointerActive] = useState(isVisible);
     const [isOpenSettled, setIsOpenSettled] = useState(isVisible);
     const [isAppActive, setIsAppActive] = useState(
@@ -950,6 +989,13 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         }
         prevVisibleRef.current = isVisible;
     }, [closeDrawer, isVisible, openDrawer]);
+
+    useEffect(() => {
+        if (!isVisible) {
+            setIsSelectionMode((prev) => (prev ? false : prev));
+            setSelectedSessionIds((prev) => (prev.size === 0 ? prev : new Set()));
+        }
+    }, [isVisible]);
 
     useEffect(() => {
         if (!isVisible && !isClosingRef.current) {
@@ -1145,12 +1191,114 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         });
     }, [actionTarget, historyFilter, refreshHistory, searchQuery]);
 
+    const handleDuplicateAction = useCallback(async () => {
+        if (!actionTarget || typeof duplicateSession !== 'function') return;
+        const target = actionTarget;
+        setActionTarget(null);
+        setIsRenaming(false);
+        const cloned = await duplicateSession(target.id);
+        if (cloned) {
+            refreshHistory(searchQuery, historyFilter);
+            showAppToast({
+                title: 'Conversation duplicated',
+                message: cloned.title,
+                tone: 'info',
+                durationMs: 2000,
+            });
+        }
+    }, [actionTarget, historyFilter, refreshHistory, searchQuery]);
+
     const handleDeleteFromActions = useCallback(() => {
         if (!actionTarget) return;
         const target = actionTarget;
         setActionTarget(null);
         handleDeleteChat(target.id, target.title);
     }, [actionTarget, handleDeleteChat]);
+
+    const handleToggleSelectionMode = useCallback(() => {
+        setIsSelectionMode((prev) => {
+            if (prev) {
+                setSelectedSessionIds(new Set());
+            }
+            return !prev;
+        });
+    }, []);
+
+    const handleToggleSelectSession = useCallback((id: string) => {
+        setSelectedSessionIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) {
+                next.delete(id);
+            } else {
+                next.add(id);
+            }
+            return next;
+        });
+    }, []);
+
+    const visibleSessionIds = useMemo(
+        () => sessions.map((s) => s.id),
+        [sessions],
+    );
+
+    const handleToggleSelectAllVisible = useCallback(() => {
+        setSelectedSessionIds((prev) => {
+            if (visibleSessionIds.length > 0 && visibleSessionIds.every((id) => prev.has(id))) {
+                return new Set();
+            }
+            return new Set(visibleSessionIds);
+        });
+    }, [visibleSessionIds]);
+
+    const handleBulkExportJson = useCallback(async () => {
+        const ids = Array.from(selectedSessionIds);
+        if (ids.length === 0 || typeof exportSelectedSessionsArchiveJson !== 'function') return;
+        try {
+            const archiveJson = await exportSelectedSessionsArchiveJson(ids);
+            await Share.share({
+                title: `AOTG Chats (${ids.length})`,
+                message: archiveJson,
+            });
+            setIsSelectionMode(false);
+            setSelectedSessionIds(new Set());
+        } catch {
+            showAppToast({
+                title: 'Export failed',
+                message: 'Could not export selected conversations.',
+                tone: 'error',
+            });
+        }
+    }, [selectedSessionIds]);
+
+    const handleBulkDelete = useCallback(() => {
+        const ids = Array.from(selectedSessionIds);
+        if (ids.length === 0) return;
+        notifyAlert(
+            `Delete ${ids.length} Conversation${ids.length === 1 ? '' : 's'}`,
+            'This will permanently remove the selected chats from device storage.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Delete',
+                    style: 'destructive',
+                    onPress: async () => {
+                        for (const id of ids) {
+                            await deleteSession(id);
+                            onDeleteSession?.(id);
+                        }
+                        setIsSelectionMode(false);
+                        setSelectedSessionIds(new Set());
+                        refreshHistory(searchQuery, historyFilter);
+                        showAppToast({
+                            title: `Deleted ${ids.length} conversation${ids.length === 1 ? '' : 's'}`,
+                            tone: 'info',
+                            durationMs: 2000,
+                        });
+                    },
+                },
+            ],
+        );
+    }, [historyFilter, onDeleteSession, refreshHistory, searchQuery, selectedSessionIds]);
 
     const handleSelectAllFilter = useCallback(() => setHistoryFilter('all'), []);
     const handleSelectPinnedFilter = useCallback(() => setHistoryFilter('pinned'), []);
@@ -1159,6 +1307,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
     const showFilterStrip = useMemo(
         () =>
+            sessions.length > 0 ||
             historyFilter !== 'all' ||
             sessions.some((s) => Boolean(s.pinned) || Boolean(s.archived)),
         [historyFilter, sessions],
@@ -1472,10 +1621,23 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     onPress={handleSelectChat}
                     onOpenActions={handleOpenActions}
                     onDelete={handleDeleteChat}
+                    selectionMode={isSelectionMode}
+                    isSelected={selectedSessionIds.has(item.chat.id)}
+                    onToggleSelect={handleToggleSelectSession}
                 />
             );
         },
-        [handleDeleteChat, handleOpenActions, handleSelectChat, mutedInk, primaryInk, themeStyles],
+        [
+            handleDeleteChat,
+            handleOpenActions,
+            handleSelectChat,
+            handleToggleSelectSession,
+            isSelectionMode,
+            mutedInk,
+            primaryInk,
+            selectedSessionIds,
+            themeStyles,
+        ],
     );
 
     const emptyHistoryComponent = useMemo(
@@ -1721,6 +1883,23 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                     Archived
                                 </Text>
                             </Pressable>
+                            <Pressable
+                                testID="drawer-select-mode-btn"
+                                onPress={handleToggleSelectionMode}
+                                accessibilityRole="button"
+                                style={[
+                                    styles.filterChip,
+                                    styles.filterSelectChip,
+                                    isSelectionMode ? themeStyles.pillSolid : themeStyles.pillSubtle,
+                                ]}>
+                                <Text
+                                    style={[
+                                        styles.filterChipText,
+                                        isSelectionMode ? themeStyles.pillSolidText : themeStyles.secondaryText,
+                                    ]}>
+                                    {isSelectionMode ? 'Done' : 'Select'}
+                                </Text>
+                            </Pressable>
                         </View>
                     ) : null}
                 </View>
@@ -1731,6 +1910,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     style={styles.historyList}
                     contentContainerStyle={styles.historyContentContainer}
                     data={historyEntries}
+                    extraData={isSelectionMode ? selectedSessionIds : undefined}
                     keyExtractor={keyExtractor}
                     renderItem={renderHistoryItem}
                     ListEmptyComponent={emptyHistoryComponent}
@@ -1739,6 +1919,53 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     maxToRenderPerBatch={10}
                     windowSize={5}
                 />
+
+                {isSelectionMode ? (
+                    <View
+                        testID="drawer-bulk-action-bar"
+                        style={[styles.bulkActionBar, themeStyles.subSurface]}>
+                        <View style={styles.bulkActionHeader}>
+                            <Text style={[styles.bulkActionCount, themeStyles.primaryText]}>
+                                {selectedSessionIds.size} selected
+                            </Text>
+                            <Pressable onPress={handleToggleSelectAllVisible} accessibilityRole="button">
+                                <Text style={[styles.bulkActionLink, themeStyles.secondaryText]}>
+                                    {visibleSessionIds.length > 0 && visibleSessionIds.every((id) => selectedSessionIds.has(id))
+                                        ? 'Clear All'
+                                        : 'Select All'}
+                                </Text>
+                            </Pressable>
+                        </View>
+                        <View style={styles.bulkActionBtnsRow}>
+                            <Pressable
+                                testID="drawer-bulk-export-btn"
+                                disabled={selectedSessionIds.size === 0}
+                                onPress={handleBulkExportJson}
+                                style={[
+                                    styles.bulkActionBtn,
+                                    themeStyles.pillSolid,
+                                    selectedSessionIds.size === 0 ? styles.bulkActionDisabled : null,
+                                ]}>
+                                <Text style={[styles.bulkActionBtnText, themeStyles.pillSolidText]}>
+                                    Export JSON
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                testID="drawer-bulk-delete-btn"
+                                disabled={selectedSessionIds.size === 0}
+                                onPress={handleBulkDelete}
+                                style={[
+                                    styles.bulkActionBtn,
+                                    styles.bulkActionDangerBtn,
+                                    selectedSessionIds.size === 0 ? styles.bulkActionDisabled : null,
+                                ]}>
+                                <Text style={[styles.bulkActionBtnText, styles.bulkActionDangerText]}>
+                                    Delete ({selectedSessionIds.size})
+                                </Text>
+                            </Pressable>
+                        </View>
+                    </View>
+                ) : null}
 
                 {/* Isolated Telemetry & Device Controls Footer */}
                 <DrawerTelemetryFooter
@@ -1842,6 +2069,13 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
                                         Export Markdown
+                                    </Text>
+                                </Pressable>
+                                <Pressable
+                                    onPress={handleDuplicateAction}
+                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                        Duplicate Conversation
                                     </Text>
                                 </Pressable>
                                 <Pressable
@@ -2441,6 +2675,72 @@ const styles = StyleSheet.create({
     renameBtnText: {
         fontSize: 12.5,
         fontWeight: '700',
+    },
+    filterSelectChip: {
+        marginLeft: 'auto',
+    },
+    selectCheckbox: {
+        width: 17,
+        height: 17,
+        borderRadius: 5,
+        borderWidth: 1.5,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    selectCheckboxChecked: {
+        borderWidth: 0,
+    },
+    selectCheckMark: {
+        fontSize: 10.5,
+        fontWeight: '800',
+        lineHeight: 13,
+    },
+    bulkActionBar: {
+        marginHorizontal: 16,
+        marginBottom: 8,
+        borderRadius: 12,
+        borderWidth: 1,
+        padding: 10,
+        gap: 8,
+    },
+    bulkActionHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+    },
+    bulkActionCount: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    bulkActionLink: {
+        fontSize: 11.5,
+        fontWeight: '700',
+    },
+    bulkActionBtnsRow: {
+        flexDirection: 'row',
+        gap: 8,
+    },
+    bulkActionBtn: {
+        flex: 1,
+        borderRadius: 10,
+        paddingVertical: 8,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    bulkActionDangerBtn: {
+        backgroundColor: 'rgba(239, 68, 68, 0.14)',
+        borderWidth: 1,
+        borderColor: 'rgba(239, 68, 68, 0.35)',
+    },
+    bulkActionDangerText: {
+        color: '#EF4444',
+    },
+    bulkActionBtnText: {
+        fontSize: 12,
+        fontWeight: '700',
+    },
+    bulkActionDisabled: {
+        opacity: 0.45,
     },
 });
 

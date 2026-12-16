@@ -47,6 +47,9 @@ class LiveAudioModule(
         private const val EVENT_ERROR = "onError"
         private const val EVENT_ASSISTANT_STATE_CHANGED = "onAssistantStateChanged"
         private const val EVENT_OPEN_LIVE_TALK_REQUESTED = "onOpenLiveTalkRequested"
+        private const val EVENT_SPEAK_STATE_CHANGED = "onSpeakStateChanged"
+        private const val EVENT_DICTATION_RESULT = "onDictationResult"
+        private const val EVENT_DICTATION_STATE_CHANGED = "onDictationStateChanged"
 
         @Volatile
         private var activeModuleInstance: LiveAudioModule? = null
@@ -154,6 +157,28 @@ class LiveAudioModule(
                 putString("assistantMode", assistantMode)
                 putBoolean("standbyPaused", standbyPaused)
                 putString("launchTrigger", trigger)
+            })
+        }
+
+        override fun onSpeakStateChanged(messageId: String, state: String, error: String?) {
+            sendEvent(EVENT_SPEAK_STATE_CHANGED, Arguments.createMap().apply {
+                putString("messageId", messageId)
+                putString("state", state)
+                if (error != null) putString("error", error)
+            })
+        }
+
+        override fun onDictationResult(text: String, isFinal: Boolean) {
+            sendEvent(EVENT_DICTATION_RESULT, Arguments.createMap().apply {
+                putString("text", text)
+                putBoolean("isFinal", isFinal)
+            })
+        }
+
+        override fun onDictationStateChanged(state: String, error: String?) {
+            sendEvent(EVENT_DICTATION_STATE_CHANGED, Arguments.createMap().apply {
+                putString("state", state)
+                if (error != null) putString("error", error)
             })
         }
     }
@@ -496,6 +521,18 @@ class LiveAudioModule(
             promise.reject("ERR_ASSISTANT_TOOL_CATALOG", "Invalid assistant tool catalog", t)
         }
     }
+
+    override fun speakMessageText(messageId: String, text: String, promise: Promise) =
+        LiveTalkCoordinator.speakMessageText(messageId, text, promise)
+
+    override fun stopSpeakingMessage(promise: Promise) =
+        LiveTalkCoordinator.stopSpeakingMessage(promise)
+
+    override fun startDictation(language: String, allowExternal: Boolean, promise: Promise) =
+        LiveTalkCoordinator.startDictation(language, allowExternal, promise)
+
+    override fun stopDictation(promise: Promise) =
+        LiveTalkCoordinator.stopDictation(promise)
 
     override fun addListener(eventName: String) {
         listenerCount++

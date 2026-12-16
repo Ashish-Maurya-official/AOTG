@@ -19,6 +19,7 @@ export interface NativeProps extends ViewProps {
   enablePhoto?: CodegenTypes.WithDefault<boolean, true>;
   enableVideo?: CodegenTypes.WithDefault<boolean, true>;
   enableVideoNote?: CodegenTypes.WithDefault<boolean, true>;
+  previewOnly?: CodegenTypes.WithDefault<boolean, false>;
   active?: CodegenTypes.WithDefault<boolean, true>;
   onMediaCaptured?: CodegenTypes.DirectEventHandler<MediaCapturedEvent>;
   onGalleryPickerRequested?: CodegenTypes.DirectEventHandler<Readonly<{}>>;

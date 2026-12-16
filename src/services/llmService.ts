@@ -13,9 +13,9 @@ import {
   extractLastTwoChats,
   type SeedTurn,
 } from '../prompts/contextBuilders';
-import type { ChatMessage } from './chatStorageService';
+import type { ChatMessage, MessageMetrics } from './chatStorageService';
 
-export type { ContextUsage, ThermalStatusInfo, ModelMetadataResult, BenchmarkResult };
+export type { ContextUsage, ThermalStatusInfo, ModelMetadataResult, BenchmarkResult, MessageMetrics };
 
 export interface ModelUnloadedEvent {
   modelPath: string;
@@ -35,6 +35,8 @@ export interface ConversationConfigOptions {
   seedHistory?: SeedTurn[];
   enableThinking?: boolean;
   temperature?: number;
+  topK?: number | null;
+  topP?: number | null;
   enableTools?: boolean;
 }
 
@@ -85,6 +87,7 @@ export interface TokenEvent {
 export interface GenerationCompleteEvent {
   fullText: string;
   isFinished: boolean;
+  metrics?: MessageMetrics;
 }
 
 export interface GenerationErrorEvent {
@@ -212,6 +215,63 @@ export function resolveBackendChain(
 class LLMServiceImpl {
   private eventEmitter: NativeEventEmitter | null = null;
   private requestSequence = 0;
+  private lastGenerationMetrics: MessageMetrics | null = null;
+
+  public consumeLastGenerationMetrics(): MessageMetrics | null {
+    const val = this.lastGenerationMetrics;
+    this.lastGenerationMetrics = null;
+    return val;
+  }
+
+  private normalizeMetricsPayload(
+    raw: any,
+    startedAtMs: number,
+    firstTokenAtMs: number,
+    fullText: string,
+  ): MessageMetrics | undefined {
+    const m = raw?.metrics;
+    const approxTokens = fullText.trim() ? Math.max(1, Math.round(fullText.length / 3.6)) : 0;
+    const ttftMs =
+      m && typeof m.ttftMs === 'number' && Number.isFinite(m.ttftMs) && m.ttftMs > 0
+        ? Math.round(m.ttftMs)
+        : firstTokenAtMs > startedAtMs
+          ? Math.round(firstTokenAtMs - startedAtMs)
+          : undefined;
+    const elapsedSec =
+      firstTokenAtMs > 0
+        ? Math.max(0.05, (Date.now() - firstTokenAtMs) / 1000)
+        : Math.max(0.05, (Date.now() - startedAtMs) / 1000);
+    const decodeTokPerSec =
+      m && typeof m.decodeTokPerSec === 'number' && Number.isFinite(m.decodeTokPerSec) && m.decodeTokPerSec > 0
+        ? Math.round(m.decodeTokPerSec * 10) / 10
+        : approxTokens > 0
+          ? Math.round((approxTokens / elapsedSec) * 10) / 10
+          : undefined;
+    const decodeTokens =
+      m && typeof m.decodeTokens === 'number' && m.decodeTokens > 0
+        ? Math.round(m.decodeTokens)
+        : approxTokens || undefined;
+    const prefillTokPerSec =
+      m && typeof m.prefillTokPerSec === 'number' && Number.isFinite(m.prefillTokPerSec) && m.prefillTokPerSec > 0
+        ? Math.round(m.prefillTokPerSec * 10) / 10
+        : undefined;
+    const prefillTokens =
+      m && typeof m.prefillTokens === 'number' && m.prefillTokens > 0
+        ? Math.round(m.prefillTokens)
+        : undefined;
+    const wasInterrupted = Boolean(m?.wasInterrupted);
+    if (!ttftMs && !decodeTokPerSec && !decodeTokens && !wasInterrupted) {
+      return undefined;
+    }
+    return {
+      ...(ttftMs !== undefined ? { ttftMs } : {}),
+      ...(decodeTokPerSec !== undefined ? { decodeTokPerSec } : {}),
+      ...(prefillTokPerSec !== undefined ? { prefillTokPerSec } : {}),
+      ...(prefillTokens !== undefined ? { prefillTokens } : {}),
+      ...(decodeTokens !== undefined ? { decodeTokens } : {}),
+      ...(wasInterrupted ? { wasInterrupted: true } : {}),
+    };
+  }
 
   constructor() {
     if (Platform.OS === 'android') {
@@ -588,12 +648,16 @@ class LLMServiceImpl {
     const subscriptions: { remove: () => void }[] = [];
     // Guard against double-firing if an event arrives twice in edge cases.
     let settled = false;
+    const startedAtMs = Date.now();
+    let firstTokenAtMs = 0;
+    this.lastGenerationMetrics = null;
 
     if (this.eventEmitter) {
       if (onToken) {
         subscriptions.push(
           this.eventEmitter.addListener('onToken', (data: any) => {
             if (data.requestId !== requestId || settled) return;
+            if (!firstTokenAtMs) firstTokenAtMs = Date.now();
             onToken(data as TokenEvent);
           })
         );
@@ -609,10 +673,12 @@ class LLMServiceImpl {
               subscriptions.forEach(sub => sub.remove());
               const footer = formatSourceFooter(data.sourcesJson, data.fullText);
               const fullText = data.fullText + footer;
+              const metrics = this.normalizeMetricsPayload(data, startedAtMs, firstTokenAtMs, data.fullText || '');
+              this.lastGenerationMetrics = metrics ?? null;
               try {
                 if (footer) onToken?.({ token: footer, text: fullText, isFinished: false });
               } finally {
-                onComplete?.({ ...data, fullText });
+                onComplete?.({ ...data, fullText, ...(metrics ? { metrics } : {}) });
               }
             }
           )
@@ -712,6 +778,9 @@ class LLMServiceImpl {
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
     const requestId = `${Date.now()}-${++this.requestSequence}`;
+    const startedAtMs = Date.now();
+    let firstTokenAtMs = 0;
+    this.lastGenerationMetrics = null;
     return new Promise(async (resolve, reject) => {
       const subscriptions: {remove: () => void}[] = [];
       let settled = false;
@@ -725,6 +794,7 @@ class LLMServiceImpl {
         subscriptions.push(
           this.eventEmitter.addListener('onToken', (data: any) => {
             if (data.requestId !== requestId || settled) return;
+            if (!firstTokenAtMs) firstTokenAtMs = Date.now();
             if (onStream) onStream(data.token);
           })
         );
@@ -734,6 +804,8 @@ class LLMServiceImpl {
             settled = true;
             cleanup();
             const footer = formatSourceFooter(data.sourcesJson, data.fullText);
+            const metrics = this.normalizeMetricsPayload(data, startedAtMs, firstTokenAtMs, data.fullText || '');
+            this.lastGenerationMetrics = metrics ?? null;
             try {
               if (footer) onStream?.(footer);
             } finally {
@@ -778,6 +850,9 @@ class LLMServiceImpl {
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
     const requestId = `${Date.now()}-${++this.requestSequence}`;
+    const startedAtMs = Date.now();
+    let firstTokenAtMs = 0;
+    this.lastGenerationMetrics = null;
     return new Promise(async (resolve, reject) => {
       const subscriptions: {remove: () => void}[] = [];
       let settled = false;
@@ -791,6 +866,7 @@ class LLMServiceImpl {
         subscriptions.push(
           this.eventEmitter.addListener('onToken', (data: any) => {
             if (data.requestId !== requestId || settled) return;
+            if (!firstTokenAtMs) firstTokenAtMs = Date.now();
             if (onStream) onStream(data.token);
           })
         );
@@ -800,6 +876,8 @@ class LLMServiceImpl {
             settled = true;
             cleanup();
             const footer = formatSourceFooter(data.sourcesJson, data.fullText);
+            const metrics = this.normalizeMetricsPayload(data, startedAtMs, firstTokenAtMs, data.fullText || '');
+            this.lastGenerationMetrics = metrics ?? null;
             try {
               if (footer) onStream?.(footer);
             } finally {
@@ -907,7 +985,16 @@ class LLMServiceImpl {
       return this.resetConversation();
     }
     try {
-      return await NativeLLM.configureConversation(JSON.stringify(opts));
+      const payload: Record<string, unknown> = {
+        ...(opts.systemInstruction !== undefined ? { systemInstruction: opts.systemInstruction } : {}),
+        ...(opts.seedHistory !== undefined ? { seedHistory: opts.seedHistory } : {}),
+        ...(opts.enableThinking !== undefined ? { enableThinking: opts.enableThinking } : {}),
+        ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
+        ...(typeof opts.topK === 'number' ? { topK: opts.topK } : {}),
+        ...(typeof opts.topP === 'number' ? { topP: opts.topP } : {}),
+        ...(opts.enableTools !== undefined ? { enableTools: opts.enableTools } : {}),
+      };
+      return await NativeLLM.configureConversation(JSON.stringify(payload));
     } catch (err) {
       console.error('[LLMService] configureConversation error:', err);
       return false;
@@ -948,6 +1035,8 @@ class LLMServiceImpl {
     opts?: {
       enableThinking?: boolean;
       temperature?: number;
+      topK?: number | null;
+      topP?: number | null;
       enableTools?: boolean;
       excludeMessageId?: string;
       maxHistoryTokens?: number;
@@ -968,6 +1057,8 @@ class LLMServiceImpl {
         seedHistory,
         enableThinking: opts?.enableThinking ?? false,
         temperature: opts?.temperature ?? 0.7,
+        ...(typeof opts?.topK === 'number' ? { topK: opts.topK } : {}),
+        ...(typeof opts?.topP === 'number' ? { topP: opts.topP } : {}),
         enableTools: opts?.enableTools ?? false,
       },
     );

@@ -41,6 +41,7 @@ import {
   LiveTtsEnginePref,
   setAssistantConfigState,
   setAssistantModeStatus,
+  setAutoSpeakChat,
   setLiveLanguage,
   setPhononDownloadProgress,
   setSpeechModelDownloadProgress,
@@ -710,6 +711,16 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     [persistAssistantConfig],
   );
 
+  const handleToggleAutoSpeakChat = useCallback(
+    async (val: boolean) => {
+      dispatch(setAutoSpeakChat(val));
+      if (typeof liveAudioService.saveAutoSpeakPreference === 'function') {
+        await liveAudioService.saveAutoSpeakPreference(val);
+      }
+    },
+    [dispatch],
+  );
+
   const handleSelectRoute = useCallback(
     async (route: LiveOutputRoute) => {
       await persistAssistantConfig({ speakerRoute: route });
@@ -1374,6 +1385,24 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         isDark={isDark}
         accessibilityLabel="Standby Auto-Sleep Timeout"
       />
+
+      {/* Auto-Speak Replies in Standard Chat */}
+      <View style={dividerStyle} />
+      <View style={styles.toggleRow}>
+        <View style={styles.toggleTextCol}>
+          <Text style={titleStyle}>Auto-Speak Chat Replies</Text>
+          <Text style={subtitleStyle}>
+            Automatically read completed assistant responses aloud in regular chat using your active TTS voice
+          </Text>
+        </View>
+        <Switch
+          testID="assistant-auto-speak-switch"
+          value={Boolean(liveTalk.autoSpeakChat)}
+          onValueChange={handleToggleAutoSpeakChat}
+          thumbColor={liveTalk.autoSpeakChat ? monochromeStrongInk : switchThumbOff}
+          trackColor={switchTrackColor}
+        />
+      </View>
 
       {/* Online Tools in Background */}
       <View style={dividerStyle} />

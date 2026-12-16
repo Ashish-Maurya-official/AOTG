@@ -88,6 +88,25 @@ export function buildHfResolveUrl(repoId: string, rfilename: string): string {
   return `https://huggingface.co/${encodeRepoId(repoId)}/resolve/main/${encodeFilePath(rfilename)}`;
 }
 
+export function buildHfRepoPageUrl(repoId: string): string {
+  return `https://huggingface.co/${encodeRepoId(repoId)}`;
+}
+
+export type HfSortOption = 'downloads' | 'likes' | 'lastModified';
+export type HfFamilyFilter = 'all' | 'gemma' | 'qwen' | 'vision' | 'coder';
+
+export function matchesHfFamilyFilter(
+  repo: Pick<HfModelRepoSummary, 'repoId' | 'tags'>,
+  family: HfFamilyFilter,
+): boolean {
+  if (family === 'all') return true;
+  const hay = `${repo.repoId} ${repo.tags.join(' ')}`.toLowerCase();
+  if (family === 'vision') {
+    return /vision|multimodal|image-text|gemma-?4|gemma-?3n|-vl\b/.test(hay);
+  }
+  return hay.includes(family);
+}
+
 async function resolveOptionalToken(explicit?: string): Promise<string> {
   if (explicit && explicit.trim()) return explicit.trim();
   return getHuggingFaceToken().catch(() => '');
@@ -95,14 +114,29 @@ async function resolveOptionalToken(explicit?: string): Promise<string> {
 
 export async function searchHuggingFaceLiteRtModels(
   query: string,
-  opts?: { limit?: number; token?: string; signal?: AbortSignal },
+  opts?: {
+    limit?: number;
+    token?: string;
+    signal?: AbortSignal;
+    sort?: HfSortOption;
+    family?: HfFamilyFilter;
+  },
 ): Promise<HfModelRepoSummary[]> {
   const limit = Math.max(1, Math.min(30, opts?.limit ?? 15));
+  const sort = opts?.sort || 'downloads';
+  const family = opts?.family || 'all';
   const cleanQuery = query.trim();
-  const effectiveSearch = cleanQuery || 'litertlm';
+  const baseSearch = cleanQuery || 'litertlm';
+  const familyHint =
+    family === 'all' || baseSearch.toLowerCase().includes(family)
+      ? ''
+      : family === 'vision'
+        ? ' gemma'
+        : ` ${family}`;
+  const effectiveSearch = `${baseSearch}${familyHint}`.trim();
   const params = new URLSearchParams({
     search: effectiveSearch,
-    sort: 'downloads',
+    sort,
     direction: '-1',
     limit: String(limit * 2),
     full: 'true',
@@ -149,7 +183,7 @@ export async function searchHuggingFaceLiteRtModels(
     if (!looksLiteRt) continue;
 
     const slashIdx = repoId.indexOf('/');
-    mapped.push({
+    const summary: HfModelRepoSummary = {
       repoId,
       author: slashIdx > 0 ? repoId.slice(0, slashIdx) : '',
       name: slashIdx >= 0 ? repoId.slice(slashIdx + 1) : repoId,
@@ -159,12 +193,21 @@ export async function searchHuggingFaceLiteRtModels(
       tags,
       lastModified: typeof item.lastModified === 'string' ? item.lastModified : undefined,
       compatibleFilesCount: compatCount,
-    });
+    };
+    if (matchesHfFamilyFilter(summary, family)) {
+      mapped.push(summary);
+    }
   }
 
   mapped.sort((a, b) => {
     const compatDiff = Number(b.compatibleFilesCount > 0) - Number(a.compatibleFilesCount > 0);
     if (compatDiff !== 0) return compatDiff;
+    if (sort === 'likes') return b.likes - a.likes;
+    if (sort === 'lastModified') {
+      const bt = b.lastModified ? Date.parse(b.lastModified) || 0 : 0;
+      const at = a.lastModified ? Date.parse(a.lastModified) || 0 : 0;
+      return bt - at;
+    }
     return b.downloads - a.downloads;
   });
 

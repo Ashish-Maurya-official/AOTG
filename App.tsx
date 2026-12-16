@@ -21,6 +21,7 @@ function App() {
   const isDarkMode = useColorScheme() === 'dark';
   const [currentScreen, setCurrentScreen] = useState<Screen>('home');
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<SettingsCategoryId | undefined>(undefined);
+  const [onboardingReplaySeq, setOnboardingReplaySeq] = useState(0);
 
   useEffect(() => {
     loadPersistedPalsState()
@@ -68,12 +69,17 @@ function App() {
             <HomePage
               onOpenSettings={navigateToSettings}
               onOpenPersonalization={navigateToPersonalization}
+              onboardingReplaySeq={onboardingReplaySeq}
             />
           </View>
           {currentScreen === 'settings' ? (
             <SettingsPage
               onBack={navigateToHome}
               initialCategory={settingsInitialCategory}
+              onReplayOnboarding={() => {
+                setOnboardingReplaySeq(s => s + 1);
+                navigateToHome();
+              }}
             />
           ) : null}
           <FrostedNotificationHost />

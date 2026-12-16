@@ -1,0 +1,161 @@
+import { useSelector } from 'react-redux';
+import type { RootState } from '../store/store';
+
+export type AppLocale = 'en' | 'hi' | 'es' | 'ar';
+
+export interface LocaleOption {
+  code: AppLocale;
+  label: string;
+  nativeLabel: string;
+  rtl: boolean;
+}
+
+export const APP_LOCALES: LocaleOption[] = [
+  { code: 'en', label: 'English', nativeLabel: 'English', rtl: false },
+  { code: 'hi', label: 'Hindi', nativeLabel: 'हिन्दी', rtl: false },
+  { code: 'es', label: 'Spanish', nativeLabel: 'Español', rtl: false },
+  { code: 'ar', label: 'Arabic', nativeLabel: 'العربية', rtl: true },
+];
+
+export interface TranslationDictionary {
+  settingsTitle: string;
+  settingsSubtitle: string;
+  catAppearance: string;
+  catPersonalization: string;
+  catEngine: string;
+  catVoice: string;
+  catOnlineTools: string;
+  catStorage: string;
+  colorThemeTitle: string;
+  appLanguageTitle: string;
+  appLanguageHint: string;
+  messagePlaceholder: string;
+  modelsButton: string;
+  benchmarkSuiteBtn: string;
+  apiServersBtn: string;
+  diagnosticsBtn: string;
+  privacyPolicyLink: string;
+  aboutAppBtn: string;
+  newChatLabel: string;
+  liveVisionLabel: string;
+}
+
+const EN_DICT: TranslationDictionary = {
+  settingsTitle: 'Settings',
+  settingsSubtitle: 'System & Engine Configuration',
+  catAppearance: 'Appearance',
+  catPersonalization: 'Personalization & Memory',
+  catEngine: 'AI Engine & Inference',
+  catVoice: 'Voice & Hands-Free Assistant',
+  catOnlineTools: 'Online Tools',
+  catStorage: 'Storage, Data & Privacy',
+  colorThemeTitle: 'Color Theme',
+  appLanguageTitle: 'Interface Language',
+  appLanguageHint: 'Applies localized labels across menus and chat controls',
+  messagePlaceholder: 'Message AI...',
+  modelsButton: 'Models',
+  benchmarkSuiteBtn: 'Benchmark Suite & History',
+  apiServersBtn: 'Local & Remote OpenAI API',
+  diagnosticsBtn: 'Hardware Diagnostics & Purge RAM',
+  privacyPolicyLink: 'Privacy policy',
+  aboutAppBtn: 'About, OSS Notices & Welcome Guide',
+  newChatLabel: 'New Chat',
+  liveVisionLabel: 'Live Vision',
+};
+
+const DICTIONARIES: Record<AppLocale, TranslationDictionary> = {
+  en: EN_DICT,
+  hi: {
+    settingsTitle: 'सेटिंग्स',
+    settingsSubtitle: 'सिस्टम और इंजन कॉन्फ़िगरेशन',
+    catAppearance: 'रूप और भाषा',
+    catPersonalization: 'निजीकरण और मेमोरी',
+    catEngine: 'एआई इंजन और इन्फरेंस',
+    catVoice: 'वॉइस और हैंड्स-फ़्री असिस्टेंट',
+    catOnlineTools: 'ऑनलाइन टूल्स',
+    catStorage: 'स्टोरेज, डेटा और गोपनीयता',
+    colorThemeTitle: 'कलर थीम',
+    appLanguageTitle: 'इंटरफ़ेस भाषा',
+    appLanguageHint: 'मेनू और चैट नियंत्रणों पर चयनित भाषा लागू करता है',
+    messagePlaceholder: 'AI को संदेश लिखें...',
+    modelsButton: 'मॉडल्स',
+    benchmarkSuiteBtn: 'बेंचमार्क सूट और इतिहास',
+    apiServersBtn: 'लोकल और रिमोट OpenAI API',
+    diagnosticsBtn: 'हार्डवेयर डायग्नोस्टिक्स और RAM साफ़ करें',
+    privacyPolicyLink: 'गोपनीयता नीति',
+    aboutAppBtn: 'ऐप परिचय, लाइसेंस और गाइड',
+    newChatLabel: 'नई चैट',
+    liveVisionLabel: 'लाइव विज़न',
+  },
+  es: {
+    settingsTitle: 'Ajustes',
+    settingsSubtitle: 'Configuración del sistema y motor',
+    catAppearance: 'Apariencia',
+    catPersonalization: 'Personalización y memoria',
+    catEngine: 'Motor de IA e inferencia',
+    catVoice: 'Voz y asistente manos libres',
+    catOnlineTools: 'Herramientas en línea',
+    catStorage: 'Almacenamiento, datos y privacidad',
+    colorThemeTitle: 'Tema de color',
+    appLanguageTitle: 'Idioma de la interfaz',
+    appLanguageHint: 'Aplica etiquetas traducidas en los menús y el chat',
+    messagePlaceholder: 'Escribe un mensaje...',
+    modelsButton: 'Modelos',
+    benchmarkSuiteBtn: 'Suite de benchmarks e historial',
+    apiServersBtn: 'API OpenAI local y remota',
+    diagnosticsBtn: 'Diagnóstico de hardware y liberar RAM',
+    privacyPolicyLink: 'Política de privacidad',
+    aboutAppBtn: 'Acerca de, licencias y guía',
+    newChatLabel: 'Nuevo chat',
+    liveVisionLabel: 'Visión en vivo',
+  },
+  ar: {
+    settingsTitle: 'الإعدادات',
+    settingsSubtitle: 'تكوين النظام والمحرك',
+    catAppearance: 'المظهر واللغة',
+    catPersonalization: 'التخصيص والذاكرة',
+    catEngine: 'محرك الذكاء الاصطناعي والاستدلال',
+    catVoice: 'الصوت والمساعد الحر',
+    catOnlineTools: 'الأدوات المتصلة',
+    catStorage: 'التخزين والبيانات والخصوصية',
+    colorThemeTitle: 'مظهر الألوان',
+    appLanguageTitle: 'لغة الواجهة',
+    appLanguageHint: 'تطبيق اللغة المختارة على القوائم وعناصر التحكم',
+    messagePlaceholder: 'راسل الذكاء الاصطناعي...',
+    modelsButton: 'النماذج',
+    benchmarkSuiteBtn: 'مقياس الأداء والسجل',
+    apiServersBtn: 'خادم OpenAI المحلي والبعيد',
+    diagnosticsBtn: 'تشخيص العتاد وتحرير الذاكرة',
+    privacyPolicyLink: 'سياسة الخصوصية',
+    aboutAppBtn: 'حول التطبيق والتراخيص والدليل',
+    newChatLabel: 'محادثة جديدة',
+    liveVisionLabel: 'الرؤية المباشرة',
+  },
+};
+
+export function isValidAppLocale(raw: unknown): raw is AppLocale {
+  return raw === 'en' || raw === 'hi' || raw === 'es' || raw === 'ar';
+}
+
+export function isRtlLocale(locale: AppLocale | undefined | null): boolean {
+  return locale === 'ar';
+}
+
+export function translate(
+  locale: AppLocale | undefined | null,
+  key: keyof TranslationDictionary,
+): string {
+  const dict = locale && DICTIONARIES[locale] ? DICTIONARIES[locale] : EN_DICT;
+  return dict[key] ?? EN_DICT[key];
+}
+
+export function useAppTranslation() {
+  const locale = useSelector(
+    (state: RootState) => (isValidAppLocale(state.theme?.locale) ? state.theme.locale : 'en'),
+  );
+  return {
+    locale,
+    isRtl: isRtlLocale(locale),
+    t: (key: keyof TranslationDictionary) => translate(locale, key),
+  };
+}

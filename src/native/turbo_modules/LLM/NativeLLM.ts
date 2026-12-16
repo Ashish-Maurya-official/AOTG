@@ -62,6 +62,15 @@ export interface ThermalStatusInfo {
   isSevere: boolean;
 }
 
+export interface LocalServerStatusResult {
+  running: boolean;
+  url: string;
+  port: number;
+  allowLan: boolean;
+  modelLoaded: boolean;
+  modelName: string;
+}
+
 export interface Spec extends TurboModule {
   downloadModel(modelId: string, url: string, fileName: string): Promise<string>;
   pauseDownload(modelId: string): Promise<boolean>;
@@ -104,6 +113,13 @@ export interface Spec extends TurboModule {
   getThermalStatus(): Promise<ThermalStatusInfo>;
   getModelMetadata?(modelPath: string): Promise<ModelMetadataResult | null>;
   runBenchmark?(configJson: string): Promise<BenchmarkResult>;
+  startLocalServer?(
+    port: number,
+    allowLan: boolean,
+    bearerToken: string,
+  ): Promise<LocalServerStatusResult>;
+  stopLocalServer?(): Promise<boolean>;
+  getLocalServerStatus?(): Promise<LocalServerStatusResult>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }

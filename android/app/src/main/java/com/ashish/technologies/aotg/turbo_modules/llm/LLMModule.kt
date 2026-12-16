@@ -85,12 +85,28 @@ class LLMModule(
             })
         }
 
-        override fun emitGenerationComplete(requestId: String, fullText: String, sourcesJson: String) {
+        private fun metricsToWritableMap(metrics: LLMEngineRuntime.GenerationMetrics): com.facebook.react.bridge.WritableMap =
+            Arguments.createMap().apply {
+                putDouble("ttftMs", metrics.ttftMs)
+                putDouble("decodeTokPerSec", metrics.decodeTokPerSec)
+                putDouble("prefillTokPerSec", metrics.prefillTokPerSec)
+                putInt("prefillTokens", metrics.prefillTokens)
+                putInt("decodeTokens", metrics.decodeTokens)
+                putBoolean("wasInterrupted", metrics.wasInterrupted)
+            }
+
+        override fun emitGenerationComplete(
+            requestId: String,
+            fullText: String,
+            sourcesJson: String,
+            metrics: LLMEngineRuntime.GenerationMetrics?
+        ) {
             sendEvent(EVENT_ON_GENERATION_COMPLETE, Arguments.createMap().apply {
                 putString("requestId", requestId)
                 putString("fullText", fullText)
                 putString("sourcesJson", sourcesJson)
                 putBoolean("isFinished", true)
+                metrics?.let { putMap("metrics", metricsToWritableMap(it)) }
             })
         }
 
@@ -101,7 +117,12 @@ class LLMModule(
             })
         }
 
-        override fun emitGenerationStopped(requestId: String, reason: String, partialText: String) {
+        override fun emitGenerationStopped(
+            requestId: String,
+            reason: String,
+            partialText: String,
+            metrics: LLMEngineRuntime.GenerationMetrics?
+        ) {
             sendEvent(EVENT_ON_GENERATION_STOPPED, Arguments.createMap().apply {
                 putString("requestId", requestId)
                 putString("reason", reason)
@@ -110,6 +131,7 @@ class LLMModule(
                 putString("requestId", requestId)
                 putString("fullText", partialText)
                 putBoolean("isFinished", true)
+                metrics?.let { putMap("metrics", metricsToWritableMap(it)) }
             })
         }
 
@@ -259,6 +281,7 @@ class LLMModule(
     override fun onHostDestroy() = Unit
 
     override fun invalidate() {
+        LocalOpenAiServer.stop()
         LLMEngineRuntime.detachEventSink(runtimeEventSink)
         LLMEngineRuntime.onUiModuleInvalidated()
         ModelDownloadService.clearEventListenerIfMatches(downloadEventListener)
@@ -771,6 +794,41 @@ class LLMModule(
 
     override fun runBenchmark(configJson: String, promise: Promise) =
         LLMEngineRuntime.runBenchmark(configJson, promise)
+
+    override fun startLocalServer(
+        port: Double,
+        allowLan: Boolean,
+        bearerToken: String,
+        promise: Promise
+    ) {
+        val result = LocalOpenAiServer.start(port.toInt(), allowLan, bearerToken)
+        result.fold(
+            onSuccess = { st ->
+                promise.resolve(serverStatusToMap(st))
+            },
+            onFailure = { err ->
+                promise.reject("ERR_LOCAL_SERVER", err.message ?: "Failed to start local server", err)
+            }
+        )
+    }
+
+    override fun stopLocalServer(promise: Promise) {
+        promise.resolve(LocalOpenAiServer.stop())
+    }
+
+    override fun getLocalServerStatus(promise: Promise) {
+        promise.resolve(serverStatusToMap(LocalOpenAiServer.getStatus()))
+    }
+
+    private fun serverStatusToMap(st: LocalOpenAiServer.ServerStatus): WritableMap =
+        Arguments.createMap().apply {
+            putBoolean("running", st.running)
+            putString("url", st.url)
+            putInt("port", st.port)
+            putBoolean("allowLan", st.allowLan)
+            putBoolean("modelLoaded", st.modelLoaded)
+            putString("modelName", st.modelName)
+        }
 
     override fun addListener(eventName: String) {
         listenerCount++

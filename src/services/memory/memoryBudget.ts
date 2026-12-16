@@ -1,5 +1,8 @@
 import { NativeModules, Platform } from 'react-native';
-import NativeMemory from '../../native/turbo_modules/Memory/NativeMemory';
+import NativeMemory, {
+  type DeviceDiagnosticsResult,
+  type PurgeAllocatorResult,
+} from '../../native/turbo_modules/Memory/NativeMemory';
 
 function getAsyncStorage(): {
   getItem: (key: string) => Promise<string | null>;
@@ -344,4 +347,64 @@ export async function assessVoiceMemoryFit(params: {
 
 export function resetCalibrationCacheForTests(): void {
   inMemoryCalibration = null;
+}
+
+let activeKeepAwakeCount = 0;
+
+export async function acquireScreenKeepAwake(): Promise<boolean> {
+  activeKeepAwakeCount += 1;
+  if (activeKeepAwakeCount === 1 && typeof NativeMemory?.setKeepScreenOn === 'function') {
+    try {
+      return await NativeMemory.setKeepScreenOn(true);
+    } catch {
+      return false;
+    }
+  }
+  return activeKeepAwakeCount > 0;
+}
+
+export async function releaseScreenKeepAwake(): Promise<boolean> {
+  if (activeKeepAwakeCount <= 0) {
+    activeKeepAwakeCount = 0;
+    return true;
+  }
+  activeKeepAwakeCount -= 1;
+  if (activeKeepAwakeCount === 0 && typeof NativeMemory?.setKeepScreenOn === 'function') {
+    try {
+      return await NativeMemory.setKeepScreenOn(false);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function getKeepAwakeCountForTesting(): number {
+  return activeKeepAwakeCount;
+}
+
+export function resetKeepAwakeForTesting(): void {
+  activeKeepAwakeCount = 0;
+}
+
+export async function purgeNativeAllocatorWithStats(): Promise<PurgeAllocatorResult | null> {
+  try {
+    if (typeof NativeMemory?.purgeNativeAllocator === 'function') {
+      return await NativeMemory.purgeNativeAllocator();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function readDeviceDiagnostics(): Promise<DeviceDiagnosticsResult | null> {
+  try {
+    if (typeof NativeMemory?.getDeviceDiagnostics === 'function') {
+      return await NativeMemory.getDeviceDiagnostics();
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }

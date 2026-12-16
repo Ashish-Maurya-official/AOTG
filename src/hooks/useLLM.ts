@@ -2,6 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { RootState } from '../store/store';
 import { setIsGenerating as setReduxIsGenerating } from '../store/slices/llmSlice';
+import { acquireScreenKeepAwake, releaseScreenKeepAwake } from '../services/memory/memoryBudget';
 import LLMService, { BackendType, TokenEvent } from '../services/llmService';
 import { InitializeResult } from '../native/turbo_modules/LLM/NativeLLM';
 
@@ -32,6 +33,14 @@ export const useLLM = (): UseLLMReturn => {
   const [activeBackend, setActiveBackend] = useState<string | null>(null);
   const [streamedText, setStreamedText] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isGenerating) return;
+    acquireScreenKeepAwake().catch(() => {});
+    return () => {
+      releaseScreenKeepAwake().catch(() => {});
+    };
+  }, [isGenerating]);
 
   const cleanupRef = useRef<(() => void) | null>(null);
   const activeCallSeqRef = useRef(0);

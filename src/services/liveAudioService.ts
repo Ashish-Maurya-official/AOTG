@@ -90,6 +90,26 @@ export interface TtsDownloadProgressEvent {
   error?: string;
 }
 
+export type StandaloneSpeakState = 'preparing' | 'speaking' | 'stopped' | 'error';
+
+export interface SpeakStateChangedEvent {
+  messageId: string;
+  state: StandaloneSpeakState;
+  error?: string;
+}
+
+export interface DictationResultEvent {
+  text: string;
+  isFinal: boolean;
+}
+
+export type DictationState = 'listening' | 'processing' | 'idle' | 'error';
+
+export interface DictationStateChangedEvent {
+  state: DictationState;
+  error?: string;
+}
+
 export interface LiveTtsPreferences {
   ttsEngine: LiveTtsEnginePref;
   voiceId: string;
@@ -131,6 +151,7 @@ type SessionOptions = Omit<LiveAudioSessionConfig, 'spokenInstructions'> & {
 };
 
 const LIVE_TTS_PREFS_STORAGE_KEY = '@aotg/live_tts_prefs';
+const CHAT_AUTO_SPEAK_STORAGE_KEY = '@aotg/chat_auto_speak';
 const DEFAULT_TTS_PREFERENCES: LiveTtsPreferences = {
   ttsEngine: 'auto',
   voiceId: 'easton',
@@ -298,6 +319,46 @@ class LiveAudioServiceImpl {
     if (!this.isSupported() || !NativeLiveAudio) return language;
     const applied = await NativeLiveAudio.setLanguage(language);
     return applied === 'en' || applied === 'hi' ? applied : 'auto';
+  }
+
+  public async loadAutoSpeakPreference(): Promise<boolean> {
+    try {
+      const raw = await AsyncStorage.getItem(CHAT_AUTO_SPEAK_STORAGE_KEY);
+      return raw === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  public async saveAutoSpeakPreference(enabled: boolean): Promise<void> {
+    try {
+      await AsyncStorage.setItem(CHAT_AUTO_SPEAK_STORAGE_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  public async speakMessageText(messageId: string, text: string): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.speakMessageText(messageId, text);
+  }
+
+  public async stopSpeakingMessage(): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.stopSpeakingMessage();
+  }
+
+  public async startDictation(
+    language: LiveLanguage = 'auto',
+    allowExternal: boolean = true,
+  ): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.startDictation(language, allowExternal);
+  }
+
+  public async stopDictation(): Promise<boolean> {
+    if (!this.isSupported() || !NativeLiveAudio) return false;
+    return NativeLiveAudio.stopDictation();
   }
 
   public buildSpokenInstructions(
@@ -489,6 +550,36 @@ class LiveAudioServiceImpl {
     if (!this.eventEmitter) return () => {};
     const sub = this.eventEmitter.addListener('onTtsConfigChanged', (data: any) => {
       callback(withCatalog(data));
+    });
+    return () => sub.remove();
+  }
+
+  public onSpeakStateChanged(
+    callback: (event: SpeakStateChangedEvent) => void
+  ): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onSpeakStateChanged', (data: any) => {
+      callback(data as SpeakStateChangedEvent);
+    });
+    return () => sub.remove();
+  }
+
+  public onDictationResult(
+    callback: (event: DictationResultEvent) => void
+  ): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onDictationResult', (data: any) => {
+      callback(data as DictationResultEvent);
+    });
+    return () => sub.remove();
+  }
+
+  public onDictationStateChanged(
+    callback: (event: DictationStateChangedEvent) => void
+  ): () => void {
+    if (!this.eventEmitter) return () => {};
+    const sub = this.eventEmitter.addListener('onDictationStateChanged', (data: any) => {
+      callback(data as DictationStateChangedEvent);
     });
     return () => sub.remove();
   }

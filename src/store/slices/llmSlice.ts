@@ -9,6 +9,8 @@ export type IdleUnloadMinutes = 0 | 1 | 2 | 5;
 export interface InferencePrefs {
   contextCap: ContextCap;
   temperature: number;
+  topK: number | null;
+  topP: number | null;
   documentChunkSize: number;
   streamingMode: StreamingMode;
   responseTone: ResponseTone;
@@ -24,6 +26,8 @@ export const PREFERRED_BACKEND_STORAGE_KEY = '@aotg/preferred_backend';
 export const DEFAULT_INFERENCE_PREFS: InferencePrefs = {
   contextCap: 4096,
   temperature: 0.7,
+  topK: null,
+  topP: null,
   documentChunkSize: 512,
   streamingMode: 'Smooth Typewriter',
   responseTone: 'concise',
@@ -44,6 +48,14 @@ function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
     typeof candidate.temperature === 'number' && Number.isFinite(candidate.temperature) && candidate.temperature >= 0 && candidate.temperature <= 1.5
       ? Math.round(candidate.temperature * 100) / 100
       : DEFAULT_INFERENCE_PREFS.temperature;
+  const topK =
+    typeof candidate.topK === 'number' && Number.isInteger(candidate.topK) && candidate.topK >= 1 && candidate.topK <= 200
+      ? candidate.topK
+      : DEFAULT_INFERENCE_PREFS.topK;
+  const topP =
+    typeof candidate.topP === 'number' && Number.isFinite(candidate.topP) && candidate.topP >= 0.05 && candidate.topP <= 1.0
+      ? Math.round(candidate.topP * 100) / 100
+      : DEFAULT_INFERENCE_PREFS.topP;
   const documentChunkSize =
     candidate.documentChunkSize === 256 || candidate.documentChunkSize === 512 || candidate.documentChunkSize === 1024
       ? candidate.documentChunkSize
@@ -78,6 +90,8 @@ function sanitizeInferencePrefs(raw: unknown): InferencePrefs {
   return {
     contextCap,
     temperature,
+    topK,
+    topP,
     documentChunkSize,
     streamingMode,
     responseTone,
@@ -2588,6 +2602,26 @@ const llmSlice = createSlice({
       state.inferencePrefs.temperature = val;
       savePersistedInferencePrefs({ ...state.inferencePrefs });
     },
+    setTopK: (state, action: PayloadAction<number | null>) => {
+      const val =
+        action.payload === null
+          ? null
+          : Number.isFinite(action.payload)
+            ? Math.max(1, Math.min(200, Math.round(action.payload)))
+            : DEFAULT_INFERENCE_PREFS.topK;
+      state.inferencePrefs.topK = val;
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
+    setTopP: (state, action: PayloadAction<number | null>) => {
+      const val =
+        action.payload === null
+          ? null
+          : Number.isFinite(action.payload)
+            ? Math.max(0.05, Math.min(1.0, Math.round(action.payload * 100) / 100))
+            : DEFAULT_INFERENCE_PREFS.topP;
+      state.inferencePrefs.topP = val;
+      savePersistedInferencePrefs({ ...state.inferencePrefs });
+    },
     setDocumentChunkSize: (state, action: PayloadAction<number>) => {
       if (action.payload === 256 || action.payload === 512 || action.payload === 1024) {
         state.inferencePrefs.documentChunkSize = action.payload;
@@ -2659,6 +2693,8 @@ export const {
   hydrateInferencePrefs,
   setContextCap,
   setTemperature,
+  setTopK,
+  setTopP,
   setDocumentChunkSize,
   setStreamingMode,
   setResponseTone,

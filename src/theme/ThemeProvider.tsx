@@ -11,7 +11,12 @@ import { useDispatch, useSelector } from 'react-redux';
 import lightTheme from './lightTheme';
 import darkTheme from './darkTheme';
 import { RootState } from '../store/store';
-import { loadPersistedTheme, setTheme } from '../store/slices/themeSlice';
+import {
+  loadPersistedLocale,
+  loadPersistedTheme,
+  setAppLocale,
+  setTheme,
+} from '../store/slices/themeSlice';
 
 export type ThemeType = typeof lightTheme;
 
@@ -33,6 +38,11 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
     loadPersistedTheme().then((persisted) => {
       if (!cancelled && persisted) {
         dispatch(setTheme(persisted));
+      }
+    });
+    loadPersistedLocale().then((persistedLoc) => {
+      if (!cancelled && persistedLoc) {
+        dispatch(setAppLocale(persistedLoc));
       }
     });
     return () => {

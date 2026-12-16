@@ -236,3 +236,29 @@ it('syncs lifecycle config, reads thermal status, and delivers unload/thermal ev
   expect(DeviceEventEmitter.listenerCount('onModelUnloaded')).toBe(0);
   expect(DeviceEventEmitter.listenerCount('onThermalStateChanged')).toBe(0);
 });
+
+it('captures native BenchmarkInfo generation metrics and exposes consumeLastGenerationMetrics once', async () => {
+  const req = LLMService.generate('metrics test');
+  const requestId = native.startGeneration.mock.calls[0][1];
+  DeviceEventEmitter.emit('onGenerationComplete', {
+    requestId,
+    fullText: 'Hello world',
+    metrics: {
+      ttftMs: 142.4,
+      decodeTokPerSec: 21.37,
+      prefillTokPerSec: 88.2,
+      prefillTokens: 24,
+      decodeTokens: 12,
+      wasInterrupted: false,
+    },
+  });
+  await expect(req).resolves.toBe('Hello world');
+  expect(LLMService.consumeLastGenerationMetrics()).toEqual({
+    ttftMs: 142,
+    decodeTokPerSec: 21.4,
+    prefillTokPerSec: 88.2,
+    prefillTokens: 24,
+    decodeTokens: 12,
+  });
+  expect(LLMService.consumeLastGenerationMetrics()).toBeNull();
+});

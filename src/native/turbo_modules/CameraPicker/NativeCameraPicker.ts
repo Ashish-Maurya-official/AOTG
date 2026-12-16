@@ -7,6 +7,12 @@ export interface CameraPermissionsStatus {
   photoLibrary: string;
 }
 
+export interface SnapshotFrameResult {
+  path: string;
+  width: number;
+  height: number;
+}
+
 export interface Spec extends TurboModule {
   checkPermissions(): Promise<CameraPermissionsStatus>;
   requestPermissions(
@@ -15,6 +21,8 @@ export interface Spec extends TurboModule {
   ): Promise<CameraPermissionsStatus>;
   cleanupTempMedia(): Promise<boolean>;
   openAppSettings(): Promise<boolean>;
+  captureSnapshotFrame(maxDimPx: number): Promise<SnapshotFrameResult | null>;
+  flipPreviewCamera(): Promise<boolean>;
 }
 
 export default TurboModuleRegistry.getEnforcing<Spec>('CameraPicker');

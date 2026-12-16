@@ -24,8 +24,12 @@ jest.mock('../../../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStora
 import { configureStore } from '@reduxjs/toolkit';
 import palReducer, {
   BUILT_IN_PALS,
+  buildPalEffectiveSystemPrompt,
   deleteCustomPal,
+  exportPalPresetJson,
   hydratePals,
+  parseDraftedPalJson,
+  parseImportedPalJson,
   resolveActivePal,
   selectPal,
   upsertCustomPal,
@@ -33,7 +37,9 @@ import palReducer, {
 import {
   clearIncognitoSessions,
   createSession,
+  duplicateSession,
   exportAllSessionsArchiveJson,
+  exportSelectedSessionsArchiveJson,
   importSessionsArchiveJson,
   isIncognitoSessionId,
   loadSessions,
@@ -73,6 +79,40 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
 
     store.dispatch(hydratePals({ activePalId: 'nonexistent', customPals: [] }));
     expect(store.getState().pal.activePalId).toBe(BUILT_IN_PALS[0].id);
+
+    // Rich roleplay fields + JSON export/import round-trip + AI draft parser
+    store.dispatch(
+      upsertCustomPal({
+        id: 'pal_rp_test',
+        name: 'Detective Vega',
+        kind: 'roleplay',
+        greeting: 'Rain lashes the window. What case do we have?',
+        suggestedPrompts: ['Inspect the ledger', 'Check alibi timelines'],
+        accentColor: '#3B82F6',
+        topK: 32,
+        topP: 0.9,
+        systemPrompt: 'Respond sharply in character.',
+        roleplayFields: {
+          aiRole: 'Lead Detective',
+          userRole: 'Partner',
+          world: '1990s Neo-Noir harbor precinct',
+        },
+      }),
+    );
+    const rp = resolveActivePal('pal_rp_test', store.getState().pal.customPals);
+    expect(buildPalEffectiveSystemPrompt(rp)).toContain('Your Role: Lead Detective');
+    expect(buildPalEffectiveSystemPrompt(rp)).toContain('Respond sharply in character.');
+    const exportedJson = exportPalPresetJson(rp);
+    const parsedImport = parseImportedPalJson(exportedJson);
+    expect(parsedImport.kind).toBe('roleplay');
+    expect(parsedImport.suggestedPrompts).toEqual(['Inspect the ledger', 'Check alibi timelines']);
+
+    const drafted = parseDraftedPalJson(
+      '```json\n{"description":"Code helper","systemPrompt":"Write Rust safely.","greeting":"Hi!","suggestedPrompts":["Check ownership"]}\n```',
+      'Rust Coach',
+    );
+    expect(drafted.systemPrompt).toBe('Write Rust safely.');
+    expect(drafted.suggestedPrompts).toEqual(['Check ownership']);
   });
 
   it('keeps incognito sessions memory-only and supports bulk JSON backup excluding incognito', async () => {
@@ -109,5 +149,16 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
     expect(res.importedCount).toBe(1);
     const restored = await loadSessions();
     expect(restored.some((s) => s.id === regular.id)).toBe(true);
+
+    // Duplicate session & selective archive export
+    const copy = await duplicateSession(regular.id);
+    expect(copy).not.toBeNull();
+    expect(copy?.id).not.toBe(regular.id);
+    expect(copy?.title).toContain('(Copy)');
+    expect(copy?.messages).toHaveLength(1);
+
+    const selectiveJson = await exportSelectedSessionsArchiveJson([regular.id, copy!.id, 'missing_id']);
+    const parsedSelective = JSON.parse(selectiveJson);
+    expect(parsedSelective.sessionCount).toBe(2);
   });
 });

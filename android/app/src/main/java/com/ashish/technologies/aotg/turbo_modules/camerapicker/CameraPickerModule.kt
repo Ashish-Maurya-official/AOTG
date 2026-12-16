@@ -3,6 +3,7 @@ package com.ashish.technologies.aotg.turbo_modules.camerapicker
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -11,6 +12,7 @@ import com.ashish.technologies.aotg.turbo_modules.llm.AppCacheManager
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.module.annotations.ReactModule
 import com.facebook.react.modules.core.PermissionAwareActivity
@@ -19,6 +21,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 @ReactModule(name = CameraPickerModule.NAME)
@@ -30,6 +34,8 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var lastSnapshotFile: File? = null
 
     override fun getName(): String = NAME
 
@@ -105,6 +111,69 @@ class CameraPickerModule(context: ReactApplicationContext) : NativeCameraPickerS
             promise.resolve(true)
         } catch (_: Exception) {
             promise.resolve(false)
+        }
+    }
+
+    override fun captureSnapshotFrame(maxDimPx: Double, promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            val preview = CameraPickerFabricView.getActiveInstance()
+            val rawBitmap = preview?.captureCurrentPreviewBitmap()
+            if (rawBitmap == null) {
+                promise.resolve(null)
+                return@runOnUiThread
+            }
+            val targetMax = maxDimPx.toInt().coerceIn(128, 2048)
+            ioScope.launch {
+                var scaledBitmap: Bitmap? = null
+                try {
+                    val (targetW, targetH) = CameraPickerHelpers.computeScaledDimensions(
+                        rawBitmap.width,
+                        rawBitmap.height,
+                        targetMax
+                    )
+                    val outBitmap = if (targetW != rawBitmap.width || targetH != rawBitmap.height) {
+                        Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true).also {
+                            scaledBitmap = it
+                        }
+                    } else {
+                        rawBitmap
+                    }
+                    val dir = AppCacheManager.getMediaTempDir(reactApplicationContext).apply { mkdirs() }
+                    val file = File(dir, "lvframe_${System.currentTimeMillis()}.jpg")
+                    FileOutputStream(file).use { stream ->
+                        outBitmap.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+                    }
+                    val previous = lastSnapshotFile
+                    lastSnapshotFile = file
+                    if (previous != null && previous.absolutePath != file.absolutePath) {
+                        runCatching { previous.delete() }
+                    }
+                    promise.resolve(Arguments.createMap().apply {
+                        putString("path", file.absolutePath)
+                        putInt("width", targetW)
+                        putInt("height", targetH)
+                    })
+                } catch (_: Exception) {
+                    promise.resolve(null)
+                } finally {
+                    scaledBitmap?.recycle()
+                    if (!rawBitmap.isRecycled) {
+                        rawBitmap.recycle()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun flipPreviewCamera(promise: Promise) {
+        UiThreadUtil.runOnUiThread {
+            val preview = CameraPickerFabricView.getActiveInstance()
+            if (preview == null) {
+                promise.resolve(false)
+                return@runOnUiThread
+            }
+            preview.switchCameraFromExternal()
+            promise.resolve(true)
         }
     }
 

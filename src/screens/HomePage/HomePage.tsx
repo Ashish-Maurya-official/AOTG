@@ -15,6 +15,7 @@ import {
     Image,
     Keyboard,
     KeyboardAvoidingView,
+    Linking,
     Modal,
     Platform,
     Pressable,
@@ -61,6 +62,7 @@ import {
     setThinkingEnabled,
     setUnloadOnBackground,
     unloadModel,
+    type ModelInfo,
 } from '../../store/slices/llmSlice';
 import {
     deleteMemoriesByIds,
@@ -81,6 +83,7 @@ import {
 import ModelSelectorModal from '../../components/ModelSelectorModal';
 import LiveTalkModal from '../../components/LiveTalkModal';
 import CameraPickerModal from '../../components/CameraPickerModal';
+import LiveVisionModal from '../../components/LiveVisionModal';
 import { FrostedToastOverlay } from '../../components/FrostedNotificationHost';
 import type { CameraMediaResult } from '../../services/cameraPickerService';
 import AgentToolActivity from '../../components/AgentToolActivity';
@@ -97,10 +100,28 @@ import {
     subscribeToolActivity,
     subscribeToolsEnabled,
 } from '../../agentCore/toolRuntime';
-import { resolveActivePal, type PalPreset } from '../../store/slices/palSlice';
+import {
+    BUILT_IN_PALS,
+    buildPalEffectiveSystemPrompt,
+    resolveActivePal,
+    selectPal,
+    type PalPreset,
+} from '../../store/slices/palSlice';
+import QuickGenerationSheet from '../../components/QuickGenerationSheet';
+import WelcomeOnboardingModal, { loadOnboardingCompleted } from '../../components/WelcomeOnboardingModal';
+import { parseAotgDeepLink } from '../../services/deepLinkService';
 import { assessModelMemoryFit, type MemoryFitLevel } from '../../services/memory/memoryBudget';
 import { setContextCap, type ContextCap } from '../../store/slices/llmSlice';
 import { wrapUntrustedWebEvidence } from '../../plugins/web/untrustedContent';
+import { useAppTranslation } from '../../i18n';
+import {
+    DEFAULT_REMOTE_SERVERS_STATE,
+    loadRemoteServerApiKey,
+    loadRemoteServersState,
+    streamRemoteChatCompletion,
+    subscribeRemoteServersChanged,
+    type RemoteServerConfigState,
+} from '../../services/remoteServerService';
 import { extractSourceHost, mergeUniqueSources, splitSourceFooter } from '../../agentCore/sourceFooter';
 import type { EvidenceSource, TaskStageKind, ToolActivity, ToolProgressUpdate } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
@@ -109,6 +130,8 @@ import { confirmOnlineTools } from '../../services/onlineConsent';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
 import liveAudioService from '../../services/liveAudioService';
+import { setAutoSpeakChat } from '../../store/slices/liveTalkSlice';
+import { openAppPermissionSettings, requestPermission } from '../../services/permissionService';
 import LLMService, {
     resolveBackendChain,
     uriToLocalFilePath,
@@ -150,6 +173,7 @@ import {
     saveActiveSessionId,
     createSession,
     updateSessionSummary,
+    type MessageMetrics,
 } from '../../services/chatStorageService';
 import { findMatchingCatalogModel } from '../../utils/modelMatching';
 import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
@@ -172,7 +196,7 @@ import ShareIcon from '../../static/images/SVG/ShareIcon';
 import EditIcon from '../../static/images/SVG/EditIcon';
 import Clipboard from '@react-native-clipboard/clipboard';
 import KeyEvent from 'react-native-keyevent';
-import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon } from '../../components/SharedIcons';
+import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon, SpeakerIcon } from '../../components/SharedIcons';
 
 const { width, height: windowHeight } = Dimensions.get('window');
 const isTablet = width >= 768;
@@ -356,6 +380,12 @@ interface ChatMessageItemProps {
     onCopy: (id: string, text: string) => void;
     onShare: (text: string) => void;
     onRegenerate: (id: string) => void;
+    onRegenerateWithModel?: (id: string) => void;
+    hasAlternateModels?: boolean;
+    speechSupported?: boolean;
+    speakingMessageId?: string | null;
+    speakingStatus?: 'preparing' | 'speaking' | null;
+    onToggleSpeak?: (id: string, text: string) => void;
     onEdit: (id: string, text: string, attachment?: Attachment) => void;
     onImagePress: (uri: string) => void;
     showThinking?: boolean;
@@ -377,6 +407,12 @@ const ChatMessageItem = memo(({
     onCopy,
     onShare,
     onRegenerate,
+    onRegenerateWithModel,
+    hasAlternateModels = false,
+    speechSupported = false,
+    speakingMessageId = null,
+    speakingStatus = null,
+    onToggleSpeak,
     onEdit,
     onImagePress,
     showThinking,
@@ -394,7 +430,7 @@ const ChatMessageItem = memo(({
         [footerSources, msg.role, msg.toolActivity?.sources]
     );
     const hasThinkTag = useMemo(
-        () => (msg.role === 'assistant' ? /<(?:think|thinking|reasoning)\b/i.test(bodyText) : false),
+        () => (msg.role === 'assistant' ? inspectThinkingBlocks(bodyText).hasThinking : false),
         [bodyText, msg.role]
     );
     const hasVisibleBody = useMemo(
@@ -423,6 +459,13 @@ const ChatMessageItem = memo(({
     const handleRegeneratePress = useCallback(() => {
         onRegenerate(msg.id);
     }, [msg.id, onRegenerate]);
+    const handleRegenerateWithModelPress = useCallback(() => {
+        onRegenerateWithModel?.(msg.id);
+    }, [msg.id, onRegenerateWithModel]);
+    const isThisMessageSpeaking = speakingMessageId === msg.id && (speakingStatus === 'preparing' || speakingStatus === 'speaking');
+    const handleToggleSpeakPress = useCallback(() => {
+        onToggleSpeak?.(msg.id, bodyText || msg.text);
+    }, [bodyText, msg.id, msg.text, onToggleSpeak]);
     const handleEditPress = useCallback(() => {
         onEdit(msg.id, msg.text, msg.attachment);
     }, [msg.attachment, msg.id, msg.text, onEdit]);
@@ -550,6 +593,11 @@ const ChatMessageItem = memo(({
                             <Text style={[styles.assistantModelTag, { color: colors.secondaryText }]}>
                                 {displayModelName} · {displayBackendName}
                             </Text>
+                            {msg.metrics?.wasInterrupted ? (
+                                <View style={[styles.telemetryBadge, { backgroundColor: surfaceTokens.actionBtnBg, borderColor: surfaceTokens.actionBtnBorder }]}>
+                                    <Text style={[styles.telemetryBadgeText, { color: colors.secondaryText }]}>Stopped</Text>
+                                </View>
+                            ) : null}
                         </>
                     )}
                 </View>
@@ -621,6 +669,8 @@ const ChatMessageItem = memo(({
                         </Pressable>
                         <Pressable
                             onPress={handleRegeneratePress}
+                            onLongPress={hasAlternateModels ? handleRegenerateWithModelPress : undefined}
+                            delayLongPress={300}
                             hitSlop={8}
                             disabled={isGenerating}
                             style={[
@@ -632,6 +682,50 @@ const ChatMessageItem = memo(({
                             ]}>
                             <ReloadIcon size={14} color={isGenerating ? colors.border : colors.secondaryText} />
                         </Pressable>
+                        {hasAlternateModels && onRegenerateWithModel ? (
+                            <Pressable
+                                testID={`retry-with-model-${msg.id}`}
+                                onPress={handleRegenerateWithModelPress}
+                                hitSlop={8}
+                                disabled={isGenerating}
+                                style={[
+                                    styles.actionCircleBtn,
+                                    styles.actionCopiedPill,
+                                    {
+                                        backgroundColor: surfaceTokens.actionBtnBg,
+                                        borderColor: surfaceTokens.actionBtnBorder,
+                                    },
+                                ]}>
+                                <Text style={[styles.actionLabel, { color: isGenerating ? colors.border : colors.secondaryText }]}>
+                                    Retry with…
+                                </Text>
+                            </Pressable>
+                        ) : null}
+                        {speechSupported && onToggleSpeak ? (
+                            <Pressable
+                                testID={`speak-message-${msg.id}`}
+                                onPress={handleToggleSpeakPress}
+                                hitSlop={8}
+                                style={[
+                                    styles.actionCircleBtn,
+                                    isThisMessageSpeaking ? styles.actionCopiedPill : null,
+                                    {
+                                        backgroundColor: surfaceTokens.actionBtnBg,
+                                        borderColor: isThisMessageSpeaking ? colors.primary : surfaceTokens.actionBtnBorder,
+                                    },
+                                ]}>
+                                {isThisMessageSpeaking ? (
+                                    <>
+                                        <StopIcon color={colors.primary} size={9} />
+                                        <Text style={[styles.actionLabel, { color: colors.primary }]}>
+                                            {speakingStatus === 'preparing' ? 'Loading' : 'Stop'}
+                                        </Text>
+                                    </>
+                                ) : (
+                                    <SpeakerIcon size={14} color={colors.secondaryText} />
+                                )}
+                            </Pressable>
+                        ) : null}
                         <ReportResponse text={bodyText} />
                     </View>
 
@@ -646,6 +740,18 @@ const ChatMessageItem = memo(({
                         />
                     ) : null}
                 </View>
+            ) : null}
+
+            {!isLiveStreaming && msg.metrics && (msg.metrics.decodeTokPerSec || msg.metrics.ttftMs || msg.metrics.decodeTokens) ? (
+                <Text style={[styles.telemetryLine, { color: colors.secondaryText }]}>
+                    {[
+                        msg.metrics.decodeTokPerSec ? `${msg.metrics.decodeTokPerSec.toFixed(1)} tok/s` : null,
+                        msg.metrics.ttftMs ? `TTFT ${Math.round(msg.metrics.ttftMs)} ms` : null,
+                        msg.metrics.decodeTokens ? `${msg.metrics.decodeTokens} tok` : null,
+                    ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                </Text>
             ) : null}
         </View>
     );
@@ -663,9 +769,11 @@ function getPersonalizationDigest(p?: UserPersonalizationState): string {
 const HomePage = ({
     onOpenSettings,
     onOpenPersonalization,
+    onboardingReplaySeq = 0,
 }: {
     onOpenSettings?: () => void;
     onOpenPersonalization?: () => void;
+    onboardingReplaySeq?: number;
 }) => {
     const theme = useTheme();
     const { colors } = theme;
@@ -673,6 +781,7 @@ const HomePage = ({
     const dispatch = useDispatch();
     const { width: windowWidth } = useWindowDimensions();
     const isWideLayout = windowWidth >= 768;
+    const { isRtl, t } = useAppTranslation();
 
     // Redux LLM Model State
     const selectedModelId = useSelector(
@@ -683,6 +792,9 @@ const HomePage = ({
     );
     const loadingModelId = useSelector(
         (state: RootState) => state.llm.loadingModelId
+    );
+    const loadedModelId = useSelector(
+        (state: RootState) => state.llm.loadedModelId
     );
     const preferredBackend = useSelector(
         (state: RootState) => state.llm.preferredBackend
@@ -715,6 +827,20 @@ const HomePage = ({
         modelStatuses[selectedModelId]?.status || 'not_downloaded';
 
     const [isModelModalVisible, setIsModelModalVisible] = useState(false);
+    const [isQuickSheetVisible, setIsQuickSheetVisible] = useState(false);
+    const [regenerateModelModalMsgId, setRegenerateModelModalMsgId] = useState<string | null>(null);
+    const [speakingMsgState, setSpeakingMsgState] = useState<{
+        messageId: string;
+        status: 'preparing' | 'speaking';
+    } | null>(null);
+    const [dictationState, setDictationState] = useState<'idle' | 'listening' | 'processing'>('idle');
+    const [remoteServerState, setRemoteServerState] = useState<RemoteServerConfigState>(
+        DEFAULT_REMOTE_SERVERS_STATE,
+    );
+    const [remoteStreamedText, setRemoteStreamedText] = useState('');
+    const dictationBaseTextRef = useRef('');
+    const autoSpeakChatRef = useRef(false);
+    const activeTurnModelMetaRef = useRef<{ modelName: string; backend: string } | null>(null);
     const [isDrawerVisible, setIsDrawerVisible] = useState(false);
     const [inputText, setInputText] = useState('');
     const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -733,6 +859,9 @@ const HomePage = ({
     } | null>(null);
     const [isPlusMenuVisible, setIsPlusMenuVisible] = useState(false);
     const [isCameraModalVisible, setIsCameraModalVisible] = useState(false);
+    const [isLiveVisionVisible, setIsLiveVisionVisible] = useState(false);
+    const [isOnboardingVisible, setIsOnboardingVisible] = useState(false);
+    const [initialHfRepoId, setInitialHfRepoId] = useState<string | null>(null);
     const [isAppActive, setIsAppActive] = useState(
         () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
     );
@@ -779,6 +908,8 @@ const HomePage = ({
         toolsEnabled: boolean;
         useThinking: boolean;
         temperature: number;
+        topK?: number | null;
+        topP?: number | null;
         responseTone: string;
         personalizationKey: string;
         palId: string;
@@ -855,6 +986,8 @@ const HomePage = ({
                             const ok = await LLMService.rehydrateConversation(prepareChatHistory(session.messages).history, sys, {
                                 enableThinking: prefs.thinkingEnabled,
                                 temperature: activePalRef.current?.temperature ?? prefs.temperature,
+                                topK: prefs.topK ?? undefined,
+                                topP: prefs.topP ?? undefined,
                                 enableTools: canNativeTools,
                                 maxHistoryTokens,
                                 maxPairs: 8,
@@ -868,6 +1001,8 @@ const HomePage = ({
                                     toolsEnabled: canNativeTools,
                                     useThinking: prefs.thinkingEnabled,
                                     temperature: activePalRef.current?.temperature ?? prefs.temperature,
+                                    topK: prefs.topK ?? null,
+                                    topP: prefs.topP ?? null,
                                     responseTone: prefs.responseTone,
                                     personalizationKey: getPersonalizationDigest(persState),
                                     palId: activePalRef.current.id,
@@ -933,6 +1068,64 @@ const HomePage = ({
         if (selectedModel?.supportedBackends?.length) return selectedModel.supportedBackends[0];
         return 'GPU';
     }, [activeBackend, preferredBackend, selectedModel]);
+
+    const remoteActiveInfo = useMemo(() => {
+        if (
+            !remoteServerState?.enabled ||
+            !remoteServerState.activeProfileId ||
+            !remoteServerState.activeModelId
+        ) {
+            return null;
+        }
+        const profile = remoteServerState.profiles.find(
+            (p) => p.id === remoteServerState.activeProfileId,
+        );
+        if (!profile) return null;
+        return {
+            profileId: profile.id,
+            profileName: profile.name,
+            baseUrl: profile.baseUrl,
+            modelId: remoteServerState.activeModelId,
+        };
+    }, [remoteServerState]);
+
+    useEffect(() => {
+        let cancelled = false;
+        if (typeof loadRemoteServersState === 'function') {
+            loadRemoteServersState()
+                .then((loaded) => {
+                    if (!cancelled && loaded) {
+                        setRemoteServerState(loaded);
+                    }
+                })
+                .catch(() => {});
+        }
+        const unsubscribeRemote =
+            typeof subscribeRemoteServersChanged === 'function'
+                ? subscribeRemoteServersChanged((nextState) => {
+                      if (!cancelled && nextState) {
+                          setRemoteServerState(nextState);
+                      }
+                  })
+                : () => {};
+        return () => {
+            cancelled = true;
+            unsubscribeRemote();
+        };
+    }, []);
+
+    const retryAvailableModels = useMemo(
+        () =>
+            allModels.filter((m) => {
+                if (m.isEmbedding || m.isASR || m.isOCR || m.isExperimental || m.isDraftModel) {
+                    return false;
+                }
+                const status = modelStatuses[m.id]?.status;
+                return status === 'downloaded' || status === 'loaded';
+            }),
+        [allModels, modelStatuses],
+    );
+    const hasAlternateModels = retryAvailableModels.length >= 2;
 
     // Stable refs for handlers used inside the key listener so the
     // effect never needs to re-register when these callbacks change.
@@ -1040,12 +1233,14 @@ const HomePage = ({
 
             // 2. Sync catalog models & configure first available downloaded embedding model
             let resolvedEmbedPath = '';
+            let anyDownloadedInScan = false;
             for (const model of AVAILABLE_MODELS) {
                 if (cancelled) return;
                 const externalPath = externalPaths[model.id];
                 if (externalPath) {
                     const exists = await LLMService.checkFileExists(externalPath);
                     if (exists) {
+                        anyDownloadedInScan = true;
                         if (model.isEmbedding && !resolvedEmbedPath) resolvedEmbedPath = externalPath;
                         dispatch(syncModelStatus({ modelId: model.id, isDownloaded: true, localPath: externalPath }));
                         dispatch(setExternalPath({ modelId: model.id, externalPath }));
@@ -1062,6 +1257,7 @@ const HomePage = ({
                                 }
                             }
                         }
+                        if (check.isDownloaded) anyDownloadedInScan = true;
                         if (model.isEmbedding && check.isDownloaded && check.localPath && !resolvedEmbedPath) {
                             resolvedEmbedPath = check.localPath;
                         }
@@ -1078,6 +1274,7 @@ const HomePage = ({
                             }
                         }
                     }
+                    if (check.isDownloaded) anyDownloadedInScan = true;
                     if (model.isEmbedding && check.isDownloaded && check.localPath && !resolvedEmbedPath) {
                         resolvedEmbedPath = check.localPath;
                     }
@@ -1093,6 +1290,7 @@ const HomePage = ({
                 if (externalPath) {
                     const exists = await LLMService.checkFileExists(externalPath);
                     if (exists) {
+                        anyDownloadedInScan = true;
                         if (cm.isEmbedding && !resolvedEmbedPath) resolvedEmbedPath = externalPath;
                         dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: externalPath }));
                         dispatch(setExternalPath({ modelId: cm.id, externalPath }));
@@ -1100,6 +1298,7 @@ const HomePage = ({
                         await removeExternalModelPath(cm.id);
                         const check = await LLMService.checkModelStatus(cm.fileName);
                         if (check.isDownloaded) {
+                            anyDownloadedInScan = true;
                             if (cm.isEmbedding && check.localPath && !resolvedEmbedPath) resolvedEmbedPath = check.localPath;
                             dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: check.localPath }));
                         } else {
@@ -1110,6 +1309,7 @@ const HomePage = ({
                 } else {
                     const check = await LLMService.checkModelStatus(cm.fileName);
                     if (check.isDownloaded) {
+                        anyDownloadedInScan = true;
                         if (cm.isEmbedding && check.localPath && !resolvedEmbedPath) resolvedEmbedPath = check.localPath;
                         dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: check.localPath }));
                     } else {
@@ -1120,6 +1320,12 @@ const HomePage = ({
             }
             if (!cancelled && resolvedEmbedPath && typeof documentService.configureEmbeddingModel === 'function') {
                 documentService.configureEmbeddingModel(resolvedEmbedPath).catch(() => {});
+            }
+            if (!cancelled) {
+                const done = await loadOnboardingCompleted().catch(() => true);
+                if (!cancelled && !done && !anyDownloadedInScan) {
+                    setIsOnboardingVisible(true);
+                }
             }
         })();
         return () => {
@@ -1369,7 +1575,7 @@ const HomePage = ({
 
     const handleStopGeneration = useCallback(async () => {
         turnAbortControllerRef.current?.abort();
-        return stopGeneration();
+        return stopGeneration().catch(() => {});
     }, [stopGeneration]);
 
     const messagesRef = useRef<ChatMessage[]>(messages);
@@ -1391,6 +1597,7 @@ const HomePage = ({
         turnAbortControllerRef.current?.abort();
         bgIdleAbortRef.current?.abort();
         resetStreamedText();
+        setRemoteStreamedText('');
         streamedTextRef.current = '';
         setStreamingAssistantId(null);
         if (isGenerating) {
@@ -1444,6 +1651,7 @@ const HomePage = ({
         turnAbortControllerRef.current?.abort();
         bgIdleAbortRef.current?.abort();
         resetStreamedText();
+        setRemoteStreamedText('');
         streamedTextRef.current = '';
         setStreamingAssistantId(null);
         if (isGenerating) {
@@ -1493,6 +1701,8 @@ const HomePage = ({
                 const ok = await LLMService.rehydrateConversation(prepareChatHistory(found.messages || []).history, sys, {
                     enableThinking: useThinking,
                     temperature: activePalRef.current?.temperature ?? inferencePrefs.temperature,
+                    topK: inferencePrefs.topK ?? undefined,
+                    topP: inferencePrefs.topP ?? undefined,
                     enableTools: canUseTools,
                     maxHistoryTokens,
                     maxPairs: 8,
@@ -1506,6 +1716,8 @@ const HomePage = ({
                         toolsEnabled: canUseTools,
                         useThinking,
                         temperature: activePalRef.current?.temperature ?? inferencePrefs.temperature,
+                        topK: inferencePrefs.topK ?? null,
+                        topP: inferencePrefs.topP ?? null,
                         responseTone: inferencePrefs.responseTone,
                         personalizationKey: getPersonalizationDigest(persState),
                         palId: activePalRef.current.id,
@@ -1530,6 +1742,8 @@ const HomePage = ({
         inferencePrefs.contextCap,
         inferencePrefs.responseTone,
         inferencePrefs.temperature,
+        inferencePrefs.topK,
+        inferencePrefs.topP,
         useThinking,
         discardDraftTempFile,
     ]);
@@ -1541,6 +1755,7 @@ const HomePage = ({
             turnAbortControllerRef.current?.abort();
             bgIdleAbortRef.current?.abort();
             resetStreamedText();
+            setRemoteStreamedText('');
             streamedTextRef.current = '';
             setStreamingAssistantId(null);
             if (isGenerating) {
@@ -1617,10 +1832,198 @@ const HomePage = ({
         onSessionTurnsPersisted: handleLiveTurnsPersisted,
     });
 
+    const isSpeechSupported = useMemo(
+        () => Boolean(liveAudioService?.isSupported?.()),
+        [],
+    );
+    autoSpeakChatRef.current = Boolean(liveTalk?.autoSpeakChat);
+
+    useEffect(() => {
+        if (typeof liveAudioService?.loadAutoSpeakPreference === 'function') {
+            liveAudioService
+                .loadAutoSpeakPreference()
+                .then((enabled) => {
+                    dispatch(setAutoSpeakChat(Boolean(enabled)));
+                })
+                .catch(() => {});
+        }
+        const unsubSpeak =
+            typeof liveAudioService?.onSpeakStateChanged === 'function'
+                ? liveAudioService.onSpeakStateChanged((ev) => {
+                    if (ev.state === 'preparing' || ev.state === 'speaking') {
+                        setSpeakingMsgState({ messageId: ev.messageId, status: ev.state });
+                    } else {
+                        setSpeakingMsgState(null);
+                        if (ev.state === 'error') {
+                            showAppToast({
+                                title: 'Speech unavailable',
+                                message: ev.error || 'Could not read message aloud.',
+                                tone: 'error',
+                            });
+                        }
+                    }
+                })
+                : () => {};
+        const unsubDictationState =
+            typeof liveAudioService?.onDictationStateChanged === 'function'
+                ? liveAudioService.onDictationStateChanged((ev) => {
+                    if (ev.state === 'listening' || ev.state === 'processing') {
+                        setDictationState(ev.state);
+                    } else {
+                        setDictationState('idle');
+                        if (ev.state === 'error' && ev.error) {
+                            showAppToast({
+                                title: 'Dictation unavailable',
+                                message: ev.error,
+                                tone: 'error',
+                            });
+                        }
+                    }
+                })
+                : () => {};
+        const unsubDictationResult =
+            typeof liveAudioService?.onDictationResult === 'function'
+                ? liveAudioService.onDictationResult((ev) => {
+                    const piece = ev.text.trim();
+                    if (!piece) return;
+                    const prefix = dictationBaseTextRef.current.trim();
+                    const combined = prefix ? `${prefix} ${piece}` : piece;
+                    setInputText(combined);
+                    if (ev.isFinal) {
+                        dictationBaseTextRef.current = combined;
+                    }
+                })
+                : () => {};
+        return () => {
+            unsubSpeak();
+            unsubDictationState();
+            unsubDictationResult();
+            liveAudioService?.stopSpeakingMessage?.().catch?.(() => {});
+            liveAudioService?.stopDictation?.().catch?.(() => {});
+        };
+    }, [dispatch]);
+
+    const handleToggleSpeakMessage = useCallback(
+        async (msgId: string, text: string) => {
+            if (!isSpeechSupported) return;
+            if (speakingMsgState?.messageId === msgId) {
+                setSpeakingMsgState(null);
+                await liveAudioService.stopSpeakingMessage?.().catch(() => {});
+                return;
+            }
+            if (typeof liveAudioService.speakMessageText === 'function') {
+                const ok = await liveAudioService.speakMessageText(msgId, text).catch(() => false);
+                if (!ok) {
+                    showAppToast({
+                        title: 'Cannot speak right now',
+                        message: 'Finish Live Talk or choose a non-empty message.',
+                        tone: 'info',
+                    });
+                }
+            }
+        },
+        [isSpeechSupported, speakingMsgState],
+    );
+
+    const handleToggleDictation = useCallback(async () => {
+        if (isGenerating) return;
+        if (dictationState === 'listening' || dictationState === 'processing') {
+            await liveAudioService?.stopDictation?.().catch(() => {});
+            setDictationState('idle');
+            return;
+        }
+        if (!liveAudioService?.isSupported?.() || typeof liveAudioService.startDictation !== 'function') {
+            showAppToast({
+                title: 'Dictation unavailable',
+                message: 'Voice dictation requires Android speech recognition.',
+                tone: 'info',
+            });
+            return;
+        }
+        const perm = await requestPermission('microphone').catch(() => 'denied' as const);
+        if (perm === 'blocked') {
+            notifyAlert(
+                'Microphone Access Needed',
+                'Allow microphone access in App Settings to use voice dictation.',
+                [
+                    { text: 'Cancel', style: 'cancel' },
+                    { text: 'Open Settings', onPress: () => openAppPermissionSettings() },
+                ],
+            );
+            return;
+        }
+        if (perm !== 'granted') return;
+
+        await liveAudioService?.stopSpeakingMessage?.().catch?.(() => {});
+        dictationBaseTextRef.current = inputText;
+        setDictationState('listening');
+        try {
+            await liveAudioService.startDictation(liveTalk?.language || 'auto', true);
+        } catch (err: any) {
+            setDictationState('idle');
+            showAppToast({
+                title: 'Dictation error',
+                message: err?.message || 'Could not start voice dictation.',
+                tone: 'error',
+            });
+        }
+    }, [dictationState, inputText, isGenerating, liveTalk?.language]);
+
     const handleMicPress = useCallback(() => {
         if (isGenerating) return;
+        liveAudioService?.stopSpeakingMessage?.().catch?.(() => {});
+        liveAudioService?.stopDictation?.().catch?.(() => {});
+        setDictationState('idle');
         openLiveTalk();
     }, [isGenerating, openLiveTalk]);
+
+    useEffect(() => {
+        if (onboardingReplaySeq > 0) {
+            setIsOnboardingVisible(true);
+        }
+    }, [onboardingReplaySeq]);
+
+    const applyDeepLinkUrl = useCallback(
+        (rawUrl: string | null | undefined) => {
+            const parsed = parseAotgDeepLink(rawUrl);
+            if (!parsed) return;
+            if (parsed.kind === 'chat') {
+                if (parsed.palId) {
+                    dispatch(selectPal(parsed.palId));
+                }
+                if (parsed.prompt) {
+                    setInputText(parsed.prompt);
+                }
+                return;
+            }
+            if (parsed.kind === 'hub') {
+                if (parsed.repoId) {
+                    setInitialHfRepoId(parsed.repoId);
+                }
+                setIsModelModalVisible(true);
+                return;
+            }
+            if (parsed.kind === 'live_talk') {
+                openLiveTalk();
+            }
+        },
+        [dispatch, openLiveTalk],
+    );
+
+    useEffect(() => {
+        if (typeof Linking?.getInitialURL === 'function') {
+            Linking.getInitialURL().then(applyDeepLinkUrl).catch(() => {});
+        }
+        const sub =
+            typeof Linking?.addEventListener === 'function'
+                ? Linking.addEventListener('url', (event) => {
+                    applyDeepLinkUrl(event?.url);
+                })
+                : null;
+        return () => {
+            sub?.remove?.();
+        };
+    }, [applyDeepLinkUrl]);
 
     // Sync downloaded/resolved localPath when assistant default model updates in HomePage
     useEffect(() => {
@@ -1811,6 +2214,58 @@ const HomePage = ({
         setIsCameraModalVisible(true);
     }, []);
 
+    const handleOpenLiveVision = useCallback(() => {
+        Keyboard.dismiss();
+        setIsPlusMenuVisible(false);
+        liveAudioService?.stopSpeakingMessage?.().catch?.(() => {});
+        setIsLiveVisionVisible(true);
+    }, []);
+
+    const handleCloseLiveVision = useCallback(() => {
+        setIsLiveVisionVisible(false);
+        conversationMetaRef.current = null;
+    }, []);
+
+    const handleEnsureLiveVisionModelLoaded = useCallback(async (): Promise<boolean> => {
+        if (currentStatus === 'loaded') return true;
+        if (currentStatus !== 'downloaded') return false;
+        const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
+        try {
+            const exists = await LLMService.checkFileExists(modelPath);
+            if (!exists) return false;
+            const targetBackend =
+                resolveBackendChain(modelPath, preferredBackend, selectedModel.supportedBackends)[0] || 'CPU';
+            dispatch(startLoadingModel({ modelId: selectedModel.id, backend: targetBackend }));
+            const res = await loadModel(
+                modelPath,
+                preferredBackend,
+                selectedModel.supportedBackends,
+                selectedModel.supportsVision,
+                selectedModel.maxContextLength,
+                selectedModel.supportsAudio,
+                selectedModel.supportsFunctionCalling,
+                inferencePrefs.contextCap,
+            );
+            dispatch(setLoadedModel({ modelId: selectedModel.id, backend: res.actualBackend }));
+            return true;
+        } catch {
+            dispatch(setModelLoadFailed({ modelId: selectedModel.id, error: 'Failed to load vision model' }));
+            return false;
+        }
+    }, [
+        currentStatus,
+        dispatch,
+        inferencePrefs.contextCap,
+        loadModel,
+        modelStatuses,
+        preferredBackend,
+        selectedModel,
+    ]);
+
+    const handleSaveLiveVisionObservation = useCallback((prompt: string, obs: string) => {
+        setInputText(`Based on what you saw ("${prompt}"): ${obs}\n\n`);
+    }, []);
+
     const handleCloseCamera = useCallback(() => {
         setIsCameraModalVisible(false);
     }, []);
@@ -1853,6 +2308,7 @@ const HomePage = ({
         appendAssistantMessage: saveReply,
         personalizationOverride,
         skipAutoMemory = false,
+        modelOverride,
     }: {
         userMessage: ChatMessage;
         priorMessages: ChatMessage[];
@@ -1861,11 +2317,25 @@ const HomePage = ({
         appendAssistantMessage: (
             msgText: string,
             customId?: string,
-            toolActivity?: ToolActivity
+            toolActivity?: ToolActivity,
+            metrics?: MessageMetrics
         ) => Promise<void>;
         personalizationOverride?: UserPersonalizationState;
         skipAutoMemory?: boolean;
+        modelOverride?: ModelInfo;
     }) => {
+        const turnModel = modelOverride ?? selectedModel;
+        const turnModelStatus = modelStatuses[turnModel.id]?.status || 'not_downloaded';
+        let turnBackendName =
+            turnModel.id === selectedModel.id
+                ? currentBackendName
+                : preferredBackend && preferredBackend !== 'AUTO'
+                    ? preferredBackend
+                    : turnModel.supportedBackends?.[0] || 'GPU';
+        activeTurnModelMetaRef.current = {
+            modelName: turnModel.name,
+            backend: turnBackendName,
+        };
         const turnSeq = ++activeTurnSeqRef.current;
         const isSuperseded = () => activeTurnSeqRef.current !== turnSeq;
         // Keep app notices visible without counting them as answers in future prompts.
@@ -1874,57 +2344,178 @@ const HomePage = ({
         isTurnInFlightRef.current = true;
         setStreamingAssistantId(assistantMsgId);
         resetStreamedText();
+        setRemoteStreamedText('');
         streamedTextRef.current = '';
 
         try {
         const query = userMessage.text.trim();
         const attachment = userMessage.attachment ?? null;
-
-        if (selectedModel.isEmbedding) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" is an embedding model used for feature extraction, not a conversational assistant. It does not support standard chat.`
-            );
-            return;
-        }
-
-        if (selectedModel.isASR || selectedModel.isOCR) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" is an Audio/Image recognition model, not a conversational language model. It cannot be used for chat.`
-            );
-            return;
-        }
-
-        if (selectedModel.isExperimental) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" uses an experimental multi-prefill architecture which is not currently supported by the stable on-device engine.`
-            );
-            return;
-        }
-
-        if (selectedModel.isDraftModel) {
-            await appendAssistantMessage(
-                `"${selectedModel.name}" is a draft model designed for speculative decoding and is not intended for standalone conversational chat.`
-            );
-            return;
-        }
-
         const isImageAttachment = !!attachment && SUPPORTED_IMAGE_TYPES.includes(attachment.type.toLowerCase());
         const isAudioAttachment = !!attachment && SUPPORTED_AUDIO_TYPES.includes(attachment.type.toLowerCase());
         const isVideoAttachment = !!attachment && isVideoAttachmentData(attachment);
         const isDocumentAttachment = !!attachment && !isImageAttachment && !isAudioAttachment && !isVideoAttachment;
-        const modelSupportsVision = !!selectedModel.supportsVision;
-        const modelSupportsAudio = !!selectedModel.supportsAudio;
+
+        if (remoteActiveInfo && !modelOverride) {
+            if (isImageAttachment || isAudioAttachment || isVideoAttachment) {
+                await appendAssistantMessage(
+                    'Remote OpenAI server mode currently supports text conversations. Disable the remote endpoint or switch back to a local model for image, audio, or video inputs.'
+                );
+                return;
+            }
+            activeTurnModelMetaRef.current = {
+                modelName: remoteActiveInfo.modelId,
+                backend: remoteActiveInfo.profileName,
+            };
+            const turnController = new AbortController();
+            turnAbortControllerRef.current = turnController;
+            resetStreamedText();
+            setRemoteStreamedText('');
+            streamedTextRef.current = '';
+            setChatToolActivity(undefined);
+            turnToolActivityRef.current = null;
+            dispatch(setIsGenerating(true));
+
+            try {
+                const currentPal = activePalRef.current;
+                const activePersonalization = personalizationOverride ?? personalizationRef.current;
+                const rawPersSummary = formatPersonalizationContext(activePersonalization, 420);
+                const effectivePalPrompt = currentPal ? buildPalEffectiveSystemPrompt(currentPal) : '';
+                const palInstruction = effectivePalPrompt
+                    ? `Active Persona (${currentPal.name}): ${effectivePalPrompt}`
+                    : '';
+                const personalizationSummary = [rawPersSummary, palInstruction].filter(Boolean).join('\n');
+                const recent = prepareChatHistory(priorMessages);
+                const plan = planChatTurn(
+                    {
+                        ...recent,
+                        mode: 'chat_direct',
+                        question: query || 'Hello',
+                        context: {
+                            timestamp: formatCurrentTimestamp(new Date()),
+                            toolsEnabled: false,
+                            prefs: {
+                                responseTone: inferencePrefs.responseTone,
+                                ...(personalizationSummary ? { personalizationSummary } : {}),
+                            },
+                            sessionSummary: activeRollingSummaryRef.current,
+                        },
+                    },
+                    Math.max(4096, inferencePrefs.contextCap || 4096),
+                );
+                const openAiMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
+                    ...(plan.systemInstruction ? [{ role: 'system' as const, content: plan.systemInstruction }] : []),
+                    ...plan.seed.turns.map((m) => ({
+                        role: (m.role === 'assistant' ? 'assistant' : 'user') as 'assistant' | 'user',
+                        content: m.text,
+                    })),
+                    { role: 'user', content: plan.prompt || query },
+                ];
+                const apiKey = await loadRemoteServerApiKey(remoteActiveInfo.profileId).catch(() => '');
+                const result = await streamRemoteChatCompletion({
+                    baseUrl: remoteActiveInfo.baseUrl,
+                    apiKey,
+                    model: remoteActiveInfo.modelId,
+                    messages: openAiMessages,
+                    temperature: currentPal?.temperature ?? inferencePrefs.temperature,
+                    topP: currentPal?.topP ?? inferencePrefs.topP ?? null,
+                    topK: currentPal?.topK ?? inferencePrefs.topK ?? null,
+                    signal: turnController.signal,
+                    onToken: (delta) => {
+                        if (isSuperseded()) return;
+                        streamedTextRef.current += delta;
+                        setRemoteStreamedText(streamedTextRef.current);
+                    },
+                });
+                if (isSuperseded()) return;
+                const finalText = sanitizeResponseOutput(result.text || streamedTextRef.current);
+                if (!finalText.trim() && !turnController.signal.aborted) {
+                    throw new Error('Remote server returned an empty response.');
+                }
+                const remoteMetrics: MessageMetrics = {
+                    ttftMs: result.ttftMs,
+                    decodeTokPerSec: result.decodeTokPerSec,
+                    decodeTokens: result.decodeTokens,
+                    ...(turnController.signal.aborted ? { wasInterrupted: true } : {}),
+                };
+                await saveReply(finalText, undefined, undefined, remoteMetrics);
+                if (
+                    !turnController.signal.aborted &&
+                    !isSuperseded() &&
+                    finalText.trim().length > 0 &&
+                    autoSpeakChatRef.current &&
+                    liveAudioService?.isSupported?.() &&
+                    typeof liveAudioService.speakMessageText === 'function'
+                ) {
+                    liveAudioService.speakMessageText(assistantMsgId, finalText).catch(() => {});
+                }
+                return;
+            } catch (remoteErr: any) {
+                if (isSuperseded()) return;
+                if (turnController.signal.aborted && !streamedTextRef.current) {
+                    return;
+                }
+                await appendAssistantMessage(
+                    streamedTextRef.current ||
+                    remoteErr?.message ||
+                    'Could not complete request on remote OpenAI server.',
+                );
+                return;
+            } finally {
+                activeTurnModelMetaRef.current = null;
+                if (turnAbortControllerRef.current === turnController) {
+                    turnAbortControllerRef.current = null;
+                }
+                if (!isSuperseded()) {
+                    setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
+                    resetStreamedText();
+                    setRemoteStreamedText('');
+                    streamedTextRef.current = '';
+                    dispatch(setIsGenerating(false));
+                }
+            }
+        }
+
+        if (turnModel.isEmbedding) {
+            await appendAssistantMessage(
+                `"${turnModel.name}" is an embedding model used for feature extraction, not a conversational assistant. It does not support standard chat.`
+            );
+            return;
+        }
+
+        if (turnModel.isASR || turnModel.isOCR) {
+            await appendAssistantMessage(
+                `"${turnModel.name}" is an Audio/Image recognition model, not a conversational language model. It cannot be used for chat.`
+            );
+            return;
+        }
+
+        if (turnModel.isExperimental) {
+            await appendAssistantMessage(
+                `"${turnModel.name}" uses an experimental multi-prefill architecture which is not currently supported by the stable on-device engine.`
+            );
+            return;
+        }
+
+        if (turnModel.isDraftModel) {
+            await appendAssistantMessage(
+                `"${turnModel.name}" is a draft model designed for speculative decoding and is not intended for standalone conversational chat.`
+            );
+            return;
+        }
+
+        const modelSupportsVision = !!turnModel.supportsVision;
+        const modelSupportsAudio = !!turnModel.supportsAudio;
 
         if (isImageAttachment && !modelSupportsVision) {
             await appendAssistantMessage(
-                `"${selectedModel.name}" doesn't support image input. Please select a vision-capable model to process images, or send a text-only message.`
+                `"${turnModel.name}" doesn't support image input. Please select a vision-capable model to process images, or send a text-only message.`
             );
             return;
         }
 
         if (isAudioAttachment && !modelSupportsAudio) {
             await appendAssistantMessage(
-                `"${selectedModel.name}" doesn't support audio input. Please select an audio-capable model (e.g. Gemma 4) to process audio files, or send a text-only message.`
+                `"${turnModel.name}" doesn't support audio input. Please select an audio-capable model (e.g. Gemma 4) to process audio files, or send a text-only message.`
             );
             return;
         }
@@ -1936,59 +2527,64 @@ const HomePage = ({
             return;
         }
 
-        if (currentStatus !== 'loaded') {
-            if (currentStatus === 'loading' || !!loadingModelId || isAutoLoadingRef.current) {
+        if (turnModelStatus !== 'loaded') {
+            if (turnModelStatus === 'loading' || !!loadingModelId || isAutoLoadingRef.current) {
                 const activeLoadingModel = loadingModelId
-                    ? allModels.find((m) => m.id === loadingModelId)?.name || selectedModel.name
-                    : selectedModel.name;
+                    ? allModels.find((m) => m.id === loadingModelId)?.name || turnModel.name
+                    : turnModel.name;
                 await appendAssistantMessage(
                     `"${activeLoadingModel}" is still loading. Please wait a moment and send your message again.`
                 );
                 return;
             }
-            if (currentStatus !== 'downloaded') {
+            if (turnModelStatus !== 'downloaded') {
                 await appendAssistantMessage(
-                    `"${selectedModel.name}" isn't downloaded yet. Open the model selector (top-right) to download and load it before chatting.`
+                    `"${turnModel.name}" isn't downloaded yet. Open the model selector (top-right) to download and load it before chatting.`
                 );
                 setIsModelModalVisible(true);
                 return;
             }
 
             isAutoLoadingRef.current = true;
-            const modelPath = modelStatuses[selectedModel.id]?.localPath || selectedModel.fileName;
+            const modelPath = modelStatuses[turnModel.id]?.localPath || turnModel.fileName;
             try {
                 const fileExists = await LLMService.checkFileExists(modelPath);
                 if (isSuperseded()) return;
                 if (!fileExists) {
-                    await removeExternalModelPath(selectedModel.id).catch(() => {});
-                    dispatch(clearExternalPath(selectedModel.id));
-                    if (customModels.some((m) => m.id === selectedModel.id)) {
-                        await removeCustomModelStorage(selectedModel.id).catch(() => {});
-                        dispatch(removeCustomModel(selectedModel.id));
+                    await removeExternalModelPath(turnModel.id).catch(() => {});
+                    dispatch(clearExternalPath(turnModel.id));
+                    if (customModels.some((m) => m.id === turnModel.id)) {
+                        await removeCustomModelStorage(turnModel.id).catch(() => {});
+                        dispatch(removeCustomModel(turnModel.id));
                     } else {
-                        dispatch(deleteModel(selectedModel.id));
+                        dispatch(deleteModel(turnModel.id));
                     }
                     await appendAssistantMessage(
-                        `"${selectedModel.name}" could not be found at ${modelPath}. It may have been moved or deleted from device storage. Please import or download it again.`
+                        `"${turnModel.name}" could not be found at ${modelPath}. It may have been moved or deleted from device storage. Please import or download it again.`
                     );
                     setIsModelModalVisible(true);
                     return;
+                }
+
+                if (loadedModelId && loadedModelId !== turnModel.id) {
+                    await LLMService.unloadModel().catch(() => {});
+                    dispatch(unloadModel());
                 }
 
                 const targetBackend =
                     resolveBackendChain(
                         modelPath,
                         preferredBackend,
-                        selectedModel.supportedBackends,
+                        turnModel.supportedBackends,
                     )[0] || 'CPU';
                 setAutoUnloadNotice(null);
-                dispatch(startLoadingModel({ modelId: selectedModel.id, backend: targetBackend }));
+                dispatch(startLoadingModel({ modelId: turnModel.id, backend: targetBackend }));
                 setChatToolActivity({
                     requestId: assistantMsgId,
                     generationId: assistantMsgId,
                     toolName: 'model_load',
                     stage: 'loading_model',
-                    statusLabel: `Loading ${selectedModel.name}`,
+                    statusLabel: `Loading ${turnModel.name}`,
                     detail: `Backend: ${targetBackend}`,
                     mode: 'chat',
                     state: 'running',
@@ -1997,18 +2593,23 @@ const HomePage = ({
                 const result = await loadModel(
                     modelPath,
                     preferredBackend,
-                    selectedModel.supportedBackends,
-                    selectedModel.supportsVision,
-                    selectedModel.maxContextLength,
-                    selectedModel.supportsAudio,
-                    selectedModel.supportsFunctionCalling,
+                    turnModel.supportedBackends,
+                    turnModel.supportsVision,
+                    turnModel.maxContextLength,
+                    turnModel.supportsAudio,
+                    turnModel.supportsFunctionCalling,
                     inferencePrefs.contextCap
                 );
                 if (isSuperseded()) return;
                 conversationMetaRef.current = null;
+                turnBackendName = result.actualBackend || targetBackend;
+                activeTurnModelMetaRef.current = {
+                    modelName: turnModel.name,
+                    backend: turnBackendName,
+                };
                 dispatch(
                     setLoadedModel({
-                        modelId: selectedModel.id,
+                        modelId: turnModel.id,
                         backend: result.actualBackend,
                     })
                 );
@@ -2018,12 +2619,12 @@ const HomePage = ({
                 setChatToolActivity(undefined);
                 dispatch(
                     setModelLoadFailed({
-                        modelId: selectedModel.id,
+                        modelId: turnModel.id,
                         error: loadErr?.message || 'Failed to load model',
                     })
                 );
                 await appendAssistantMessage(
-                    `Could not load ${selectedModel.name}: ${loadErr?.message || 'initialization failed'}. Try a different acceleration backend, or re-download the model from the selector.`
+                    `Could not load ${turnModel.name}: ${loadErr?.message || 'initialization failed'}. Try a different acceleration backend, or re-download the model from the selector.`
                 );
                 return;
             } finally {
@@ -2038,23 +2639,28 @@ const HomePage = ({
         const turnStartedAt = Date.now();
         turnStartedAtRef.current = turnStartedAt;
         resetStreamedText();
+        setRemoteStreamedText('');
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
         turnToolActivityRef.current = null;
         dispatch(setIsGenerating(true));
 
-        const canUseOnlineTools = toolsEnabled && !!(selectedModel.isInstruct || selectedModel.supportsFunctionCalling);
-        const canUseModelTools = Boolean(selectedModel.supportsFunctionCalling);
+        const canUseOnlineTools = toolsEnabled && !!(turnModel.isInstruct || turnModel.supportsFunctionCalling);
+        const canUseModelTools = Boolean(turnModel.supportsFunctionCalling);
         const isSessionIncognito = Boolean(
             isIncognitoModeRef.current || (sessionId && isIncognitoSessionId?.(sessionId)),
         );
         const currentPal = activePalRef.current;
         const effectiveTemperature = currentPal?.temperature ?? inferencePrefs.temperature;
+        const effectiveTopK = currentPal?.topK ?? inferencePrefs.topK ?? null;
+        const effectiveTopP = currentPal?.topP ?? inferencePrefs.topP ?? null;
+        const effectiveThinking = currentPal?.thinkingEnabled ?? useThinking;
         const activePersonalization = personalizationOverride ?? personalizationRef.current;
         const personalizationKey = getPersonalizationDigest(activePersonalization);
         const rawPersSummary = formatPersonalizationContext(activePersonalization, 420);
-        const palInstruction = currentPal?.systemPrompt?.trim()
-            ? `Active Persona (${currentPal.name}): ${currentPal.systemPrompt.trim()}`
+        const effectivePalPrompt = currentPal ? buildPalEffectiveSystemPrompt(currentPal) : '';
+        const palInstruction = effectivePalPrompt
+            ? `Active Persona (${currentPal.name}): ${effectivePalPrompt}`
             : '';
         const personalizationSummary = [rawPersSummary, palInstruction].filter(Boolean).join('\n');
         const promptPrefs: PromptPrefs = {
@@ -2150,8 +2756,8 @@ const HomePage = ({
                 const observed = observedLimitRef.current;
                 const limit = Math.min(
                     inferencePrefs.contextCap,
-                    usage.maxTokens || selectedModel.maxContextLength || inferencePrefs.contextCap,
-                    observed?.modelId === selectedModel.id ? observed.tokens : Infinity,
+                    usage.maxTokens || turnModel.maxContextLength || inferencePrefs.contextCap,
+                    observed?.modelId === turnModel.id ? observed.tokens : Infinity,
                 );
                 const turn: ChatTurn = {
                     ...recent, mode, question, evidence,
@@ -2165,7 +2771,7 @@ const HomePage = ({
                 return withContextRetry(limit, async (maxTokens, compact) => {
                     if (cancelled()) return '';
                     if (maxTokens < limit) {
-                        observedLimitRef.current = { modelId: selectedModel.id, tokens: maxTokens };
+                        observedLimitRef.current = { modelId: turnModel.id, tokens: maxTokens };
                     }
                     const plan = planChatTurn(turn, maxTokens, compact);
                     droppedMessages = plan.seed.droppedMessages;
@@ -2176,10 +2782,12 @@ const HomePage = ({
                         const configured = await LLMService.configureConversation({
                             systemInstruction: plan.systemInstruction,
                             seedHistory: plan.seed.turns,
-                            enableThinking: useThinking,
+                            enableThinking: effectiveThinking,
                             temperature: mode === 'chat_grounded'
                                 ? Math.min(effectiveTemperature, 0.3)
                                 : effectiveTemperature,
+                            ...(typeof effectiveTopK === 'number' ? { topK: effectiveTopK } : {}),
+                            ...(typeof effectiveTopP === 'number' ? { topP: effectiveTopP } : {}),
                             enableTools: mode === 'chat_direct' && canUseModelTools,
                         });
                         if (cancelled()) return '';
@@ -2573,8 +3181,10 @@ const HomePage = ({
                     meta.calendarDate !== calendarDate ||
                     Date.now() - meta.timestampMs > 15 * 60 * 1000 ||
                     meta.toolsEnabled !== canUseModelTools ||
-                    meta.useThinking !== useThinking ||
+                    meta.useThinking !== effectiveThinking ||
                     meta.temperature !== effectiveTemperature ||
+                    (meta.topK ?? null) !== effectiveTopK ||
+                    (meta.topP ?? null) !== effectiveTopP ||
                     meta.responseTone !== inferencePrefs.responseTone ||
                     meta.personalizationKey !== personalizationKey ||
                     meta.palId !== (currentPal?.id || 'pal_default') ||
@@ -2586,7 +3196,8 @@ const HomePage = ({
                     const liveUsageAfter = await LLMService.getContextUsage().catch(() => null);
                     conversationMetaRef.current = {
                         route: 'direct', timestampMs: now.getTime(), calendarDate,
-                        toolsEnabled: canUseModelTools, useThinking, temperature: effectiveTemperature,
+                        toolsEnabled: canUseModelTools, useThinking: effectiveThinking, temperature: effectiveTemperature,
+                        topK: effectiveTopK, topP: effectiveTopP,
                         responseTone: inferencePrefs.responseTone, personalizationKey,
                         palId: currentPal?.id || 'pal_default',
                         sessionId,
@@ -2607,7 +3218,29 @@ const HomePage = ({
                 response,
                 toolActivity?.sources?.length ? toolActivity.sources.length : undefined
             );
-            await saveReply(cleanedResponse, undefined, toolActivity);
+            const rawMetrics =
+                typeof LLMService.consumeLastGenerationMetrics === 'function'
+                    ? LLMService.consumeLastGenerationMetrics()
+                    : null;
+            const turnMetrics: MessageMetrics | undefined = rawMetrics
+                ? {
+                    ...rawMetrics,
+                    ...(turnController.signal.aborted ? { wasInterrupted: true } : {}),
+                }
+                : turnController.signal.aborted
+                    ? { wasInterrupted: true }
+                    : undefined;
+            await saveReply(cleanedResponse, undefined, toolActivity, turnMetrics);
+            if (
+                !turnController.signal.aborted &&
+                !isSuperseded() &&
+                cleanedResponse.trim().length > 0 &&
+                autoSpeakChatRef.current &&
+                liveAudioService?.isSupported?.() &&
+                typeof liveAudioService.speakMessageText === 'function'
+            ) {
+                liveAudioService.speakMessageText(assistantMsgId, cleanedResponse).catch(() => {});
+            }
 
             if (!turnController.signal.aborted && !isSuperseded() && response.trim().length > 0) {
                 const bgController = new AbortController();
@@ -2721,13 +3354,13 @@ const HomePage = ({
             const errMessage = String(err?.message || '');
             if (/context|exceeds the model|token ids are too long|too many tokens/i.test(errMessage)) {
                 const currentCap = inferencePrefs.contextCap || 4096;
-                const modelCeiling = Math.max(2048, selectedModel.maxContextLength || 8192);
+                const modelCeiling = Math.max(2048, turnModel.maxContextLength || 8192);
                 const rawSuggested: ContextCap | null =
                     currentCap < 4096 ? 4096 : currentCap < 8192 ? 8192 : null;
                 const suggestedCap: ContextCap | null =
                     rawSuggested && rawSuggested <= modelCeiling ? rawSuggested : null;
-                const statusBytes = modelStatuses[selectedModel.id]?.totalBytes || 0;
-                const sizeMatch = selectedModel.size.match(/([\d.]+)\s*(gb|mb)/i);
+                const statusBytes = modelStatuses[turnModel.id]?.totalBytes || 0;
+                const sizeMatch = turnModel.size.match(/([\d.]+)\s*(gb|mb)/i);
                 const parsedBytes = statusBytes > 0
                     ? statusBytes
                     : sizeMatch
@@ -2737,8 +3370,8 @@ const HomePage = ({
                     ? await assessModelMemoryFit({
                         fileSizeBytes: parsedBytes,
                         contextLength: suggestedCap,
-                        isVision: selectedModel.supportsVision,
-                        isAudio: selectedModel.supportsAudio,
+                        isVision: turnModel.supportsVision,
+                        isAudio: turnModel.supportsAudio,
                     }).catch(() => null)
                     : null;
                 setContextRecoveryModal({
@@ -2758,6 +3391,7 @@ const HomePage = ({
                 lastTool && lastTool.state !== 'idle' ? lastTool : undefined
             );
         } finally {
+            activeTurnModelMetaRef.current = null;
             setActiveTurnContext?.(null);
             if (turnAbortControllerRef.current === turnController) {
                 turnAbortControllerRef.current = null;
@@ -2765,6 +3399,7 @@ const HomePage = ({
             if (!isSuperseded()) {
                 setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
                 resetStreamedText();
+                setRemoteStreamedText('');
                 streamedTextRef.current = '';
                 setChatToolActivity(undefined);
                 dispatch(setIsGenerating(false));
@@ -2779,7 +3414,8 @@ const HomePage = ({
         selectedModel,
         allModels,
         customModels,
-        currentStatus,
+        currentBackendName,
+        loadedModelId,
         loadingModelId,
         dispatch,
         modelStatuses,
@@ -2788,6 +3424,8 @@ const HomePage = ({
         inferencePrefs.contextCap,
         inferencePrefs.responseTone,
         inferencePrefs.temperature,
+        inferencePrefs.topK,
+        inferencePrefs.topP,
         inferencePrefs.documentChunkSize,
         toolsEnabled,
         useThinking,
@@ -2796,12 +3434,13 @@ const HomePage = ({
         generate,
         generateWithVision,
         generateWithAudio,
+        remoteActiveInfo,
     ]);
 
     // Send Message / Generate Output
-    const handleSend = useCallback(async () => {
-        const query = inputText.trim();
-        const attachment = pendingAttachment;
+    const sendPrompt = useCallback(async (overrideText?: string) => {
+        const query = (overrideText !== undefined ? overrideText : inputText).trim();
+        const attachment = overrideText !== undefined ? null : pendingAttachment;
 
         // Need at least text or an attachment
         if ((!query && !attachment) || isGenerating || isTurnInFlightRef.current) return;
@@ -2809,12 +3448,18 @@ const HomePage = ({
         bgIdleAbortRef.current?.abort();
 
         // Clear input and previous streaming state immediately
+        liveAudioService?.stopSpeakingMessage?.().catch?.(() => {});
+        if (dictationState !== 'idle') {
+            liveAudioService?.stopDictation?.().catch?.(() => {});
+            setDictationState('idle');
+        }
         setInputText('');
         setIsMultiline(false);
         setPendingAttachment(null);
         setEditingMessageId(null);
         animateInputHeight(INPUT_HEIGHT_NORMAL);
         resetStreamedText();
+        setRemoteStreamedText('');
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
         setStreamingAssistantId(null);
@@ -2974,7 +3619,8 @@ const HomePage = ({
             const appendAssistantMessage = async (
                 msgText: string,
                 customId?: string,
-                toolActivity?: ToolActivity
+                toolActivity?: ToolActivity,
+                metrics?: MessageMetrics
             ) => {
                 if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
                     return;
@@ -2983,9 +3629,10 @@ const HomePage = ({
                     id: customId || assistantMsgId,
                     role: 'assistant',
                     text: msgText,
-                    modelName: selectedModel.name,
-                    backend: currentBackendName,
+                    modelName: activeTurnModelMetaRef.current?.modelName || selectedModel.name,
+                    backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
                     ...(toolActivity ? { toolActivity } : {}),
+                    ...(metrics ? { metrics } : {}),
                 };
                 if (activeSessionIdRef.current === currentSession?.id) {
                     setMessages((prev) => [...prev, msg]);
@@ -3017,6 +3664,7 @@ const HomePage = ({
         inputText,
         pendingAttachment,
         isGenerating,
+        dictationState,
         animateInputHeight,
         resetStreamedText,
         dispatch,
@@ -3024,6 +3672,16 @@ const HomePage = ({
         currentBackendName,
         executeRoutedTurn,
     ]);
+
+    const handleSend = useCallback(() => sendPrompt(), [sendPrompt]);
+
+    const handleOpenQuickSheet = useCallback(() => {
+        setIsQuickSheetVisible(true);
+    }, []);
+
+    const handleCloseQuickSheet = useCallback(() => {
+        setIsQuickSheetVisible(false);
+    }, []);
 
     // --- Message Action Handlers ---
 
@@ -3065,7 +3723,7 @@ const HomePage = ({
         }
     }, []);
 
-    const handleRegenerateMessage = useCallback(async (msgId: string) => {
+    const handleRegenerateMessage = useCallback(async (msgId: string, overrideModelId?: string) => {
         if (isGenerating || isTurnInFlightRef.current) return;
         const currentMessages = messagesRef.current;
 
@@ -3085,6 +3743,13 @@ const HomePage = ({
         const userMsg = currentMessages[userMsgIndex];
         isTurnInFlightRef.current = true;
 
+        const targetModel = overrideModelId
+            ? allModels.find((m) => m.id === overrideModelId) || selectedModel
+            : selectedModel;
+        if (overrideModelId && targetModel.id !== selectedModel.id) {
+            dispatch(setSelectedModel(targetModel.id));
+        }
+
         // Remove this assistant message and everything after it
         const remainingMessages = currentMessages.slice(0, msgIndex);
         const priorMessages = remainingMessages.slice(0, userMsgIndex);
@@ -3092,6 +3757,7 @@ const HomePage = ({
         setMessages(remainingMessages);
         conversationMetaRef.current = null;
         resetStreamedText();
+        setRemoteStreamedText('');
         streamedTextRef.current = '';
         setChatToolActivity(undefined);
         setStreamingAssistantId(null);
@@ -3115,7 +3781,8 @@ const HomePage = ({
             const appendAssistantMessage = async (
                 msgText: string,
                 customId?: string,
-                toolActivity?: ToolActivity
+                toolActivity?: ToolActivity,
+                metrics?: MessageMetrics
             ) => {
                 if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
                     return;
@@ -3124,9 +3791,10 @@ const HomePage = ({
                     id: customId || newAssistantId,
                     role: 'assistant',
                     text: msgText,
-                    modelName: selectedModel.name,
-                    backend: currentBackendName,
+                    modelName: activeTurnModelMetaRef.current?.modelName || targetModel.name,
+                    backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
                     ...(toolActivity ? { toolActivity } : {}),
+                    ...(metrics ? { metrics } : {}),
                 };
                 if (activeSessionIdRef.current === regenerateSessionId) {
                     setMessages((prev) => [...prev, msg]);
@@ -3147,12 +3815,25 @@ const HomePage = ({
                 sessionId: regenerateSessionId,
                 assistantMsgId: newAssistantId,
                 appendAssistantMessage,
+                modelOverride: targetModel,
             });
         } catch (err) {
             isTurnInFlightRef.current = false;
             throw err;
         }
-    }, [isGenerating, resetStreamedText, selectedModel.name, currentBackendName, executeRoutedTurn]);
+    }, [isGenerating, allModels, selectedModel, dispatch, resetStreamedText, currentBackendName, executeRoutedTurn]);
+
+    const handleOpenRegenerateWithModel = useCallback((msgId: string) => {
+        if (isGenerating || isTurnInFlightRef.current) return;
+        setRegenerateModelModalMsgId(msgId);
+    }, [isGenerating]);
+
+    const handleRetryWithChosenModel = useCallback((modelId: string) => {
+        const msgId = regenerateModelModalMsgId;
+        setRegenerateModelModalMsgId(null);
+        if (!msgId) return;
+        handleRegenerateMessage(msgId, modelId);
+    }, [handleRegenerateMessage, regenerateModelModalMsgId]);
 
     const handleEditMessage = useCallback((msgId: string, text: string, attachment?: Attachment) => {
         // Store the message ID — truncation happens on Send
@@ -3385,17 +4066,19 @@ const HomePage = ({
         [isDark],
     );
 
+    const activeStreamedText = remoteStreamedText || streamedText;
+
     const liveStreamingSplit = useMemo(
-        () => splitSourceFooter(streamedText),
-        [streamedText]
+        () => splitSourceFooter(activeStreamedText),
+        [activeStreamedText]
     );
     const liveHasVisibleBody = useMemo(
         () => stripThinkingTags(liveStreamingSplit.bodyText).trim().length > 0,
         [liveStreamingSplit.bodyText]
     );
     const liveHasThinkTag = useMemo(
-        () => inspectThinkingBlocks(streamedText).hasThinking,
-        [streamedText]
+        () => inspectThinkingBlocks(activeStreamedText).hasThinking,
+        [activeStreamedText]
     );
     const liveHeaderStage: TaskStageKind = liveHasVisibleBody
         ? 'answering'
@@ -3413,12 +4096,12 @@ const HomePage = ({
         return {
             id: streamingAssistantId || 'streaming-active',
             role: 'assistant',
-            text: streamedText,
-            modelName: selectedModel.name,
-            backend: currentBackendName,
+            text: activeStreamedText,
+            modelName: remoteActiveInfo ? remoteActiveInfo.modelId : selectedModel.name,
+            backend: remoteActiveInfo ? remoteActiveInfo.profileName : currentBackendName,
             ...(chatToolActivity ? { toolActivity: chatToolActivity } : {}),
         };
-    }, [chatToolActivity, currentBackendName, isGenerating, selectedModel.name, streamedText, streamingAssistantId]);
+    }, [activeStreamedText, chatToolActivity, currentBackendName, isGenerating, remoteActiveInfo, selectedModel.name, streamingAssistantId]);
 
     const liveTurnId = useMemo(() => {
         if (!liveAssistantMessage) return null;
@@ -3446,16 +4129,22 @@ const HomePage = ({
             useThinking,
             modelName: selectedModel.name,
             currentBackendName,
+            hasAlternateModels,
+            isSpeechSupported,
+            speakingMsgState,
         }),
         [
             copiedMessageId,
             currentBackendName,
+            hasAlternateModels,
             isAppActive,
             isGenerating,
+            isSpeechSupported,
             liveHeaderLabel,
             liveHeaderStage,
             liveTurnId,
             selectedModel.name,
+            speakingMsgState,
             useThinking,
         ],
     );
@@ -3479,6 +4168,12 @@ const HomePage = ({
                     onCopy={handleCopyMessage}
                     onShare={handleShareMessage}
                     onRegenerate={handleRegenerateMessage}
+                    onRegenerateWithModel={handleOpenRegenerateWithModel}
+                    hasAlternateModels={hasAlternateModels}
+                    speechSupported={isSpeechSupported}
+                    speakingMessageId={speakingMsgState?.messageId || null}
+                    speakingStatus={speakingMsgState?.messageId === item.id ? speakingMsgState.status : null}
+                    onToggleSpeak={handleToggleSpeakMessage}
                     onEdit={handleEditMessage}
                     onImagePress={setFullscreenImage}
                     showThinking={useThinking}
@@ -3491,15 +4186,20 @@ const HomePage = ({
             currentBackendName,
             handleCopyMessage,
             handleEditMessage,
+            handleOpenRegenerateWithModel,
             handleRegenerateMessage,
             handleShareMessage,
+            handleToggleSpeakMessage,
+            hasAlternateModels,
             isAppActive,
             isDark,
             isGenerating,
+            isSpeechSupported,
             liveHeaderLabel,
             liveHeaderStage,
             liveTurnId,
             selectedModel.name,
+            speakingMsgState,
             useThinking,
         ],
     );
@@ -3594,13 +4294,32 @@ const HomePage = ({
                                 <View style={[styles.headerPillBadge, { backgroundColor: colors.card, borderColor: colors.border }]}>
                                     <Text style={[styles.headerPillBadgeText, { color: secondaryTextColor }]}>Zero Disk</Text>
                                 </View>
-                            ) : activePal.id !== 'pal_default' ? (
-                                <View style={[styles.headerPillBadge, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                                    <Text numberOfLines={1} style={[styles.headerPillBadgeText, { color: colors.primary }]}>
-                                        {activePal.name}
+                            ) : (
+                                <Pressable
+                                    onPress={handleOpenQuickSheet}
+                                    accessibilityRole="button"
+                                    accessibilityLabel="Open Persona and Inference Quick Settings"
+                                    style={[
+                                        styles.headerPillBadge,
+                                        styles.headerPalBtn,
+                                        {
+                                            backgroundColor: colors.card,
+                                            borderColor: activePal.accentColor || colors.border,
+                                        },
+                                    ]}>
+                                    {activePal.accentColor ? (
+                                        <View style={[styles.headerPalDot, { backgroundColor: activePal.accentColor }]} />
+                                    ) : null}
+                                    <Text
+                                        numberOfLines={1}
+                                        style={[
+                                            styles.headerPillBadgeText,
+                                            { color: activePal.id !== 'pal_default' ? colors.primary : secondaryTextColor },
+                                        ]}>
+                                        {activePal.id !== 'pal_default' ? activePal.name : 'Tune'}
                                     </Text>
-                                </View>
-                            ) : null}
+                                </Pressable>
+                            )}
                         </View>
 
                         {/* LLM Model Selector Button */}
@@ -3622,7 +4341,9 @@ const HomePage = ({
                                     styles.modelSelectorText,
                                     { color: colors.text },
                                 ]}>
-                                {selectedModel.name}
+                                {remoteActiveInfo
+                                    ? `${remoteActiveInfo.modelId} · ${remoteActiveInfo.profileName}`
+                                    : selectedModel.name}
                             </Text>
                             <ChevronDownIcon color={secondaryTextColor} />
                         </Pressable>
@@ -3680,16 +4401,40 @@ const HomePage = ({
 
                             {/* Title & Subtitle */}
                             <Text style={[styles.title, { color: colors.text }]}>
-                                AOTG Sovereign Core
+                                {activePal.id !== 'pal_default' ? activePal.name : 'AOTG Sovereign Core'}
                             </Text>
                             <Text
                                 style={[
                                     styles.subtitle,
                                     { color: secondaryTextColor },
                                 ]}>
-                                Chat locally with a downloaded model.{'\n'}
-                                Downloads and online tools use the internet.
+                                {activePal.greeting
+                                    ? activePal.greeting
+                                    : 'Chat locally with a downloaded model.\nDownloads and online tools use the internet.'}
                             </Text>
+                            {(activePal.suggestedPrompts?.length || BUILT_IN_PALS[0].suggestedPrompts?.length) ? (
+                                <View style={styles.starterChipsWrap}>
+                                    {(activePal.suggestedPrompts?.length
+                                        ? activePal.suggestedPrompts
+                                        : BUILT_IN_PALS[0].suggestedPrompts || []
+                                    ).map((promptText, idx) => (
+                                        <Pressable
+                                            key={`${activePal.id}-sp-${idx}`}
+                                            onPress={() => sendPrompt(promptText)}
+                                            style={[
+                                                styles.starterChip,
+                                                {
+                                                    backgroundColor: colors.card,
+                                                    borderColor: colors.border,
+                                                },
+                                            ]}>
+                                            <Text numberOfLines={2} style={[styles.starterChipText, { color: colors.text }]}>
+                                                {promptText}
+                                            </Text>
+                                        </Pressable>
+                                    ))}
+                                </View>
+                            ) : null}
                         </View>
                     ) : (
                         <View style={{ flex: 1 }}>
@@ -3834,6 +4579,20 @@ const HomePage = ({
                                 </Pressable>
                             </View>
                         )}
+                        {dictationState !== 'idle' && (
+                            <View
+                                testID="dictation-active-banner"
+                                style={[styles.editingBanner, { borderBottomColor: colors.border }]}>
+                                <Text style={[styles.editingBannerText, { color: '#FF453A' }]}>
+                                    {dictationState === 'processing' ? 'Transcribing voice…' : 'Listening… Speak now'}
+                                </Text>
+                                <Pressable onPress={handleToggleDictation} hitSlop={8}>
+                                    <Text style={[styles.editingBannerCancel, { color: colors.primary }]}>
+                                        Done
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        )}
                         {/* Attachment Preview (above input row) */}
                         {pendingAttachment && (
                             <View style={styles.attachmentPreviewRow}>
@@ -3870,9 +4629,10 @@ const HomePage = ({
                                 style={[
                                     styles.input,
                                     { color: colors.text, maxHeight: 120 },
-                                    isMultiline ? { paddingLeft: 4, paddingRight: 4, minHeight: 40 } : { paddingLeft: 42, paddingRight: 42 }
+                                    isRtl ? { textAlign: 'right', writingDirection: 'rtl' } : null,
+                                    isMultiline ? { paddingLeft: 4, paddingRight: 4, minHeight: 40 } : { paddingLeft: 42, paddingRight: 78 }
                                 ]}
-                                placeholder="Message AI..."
+                                placeholder={t('messagePlaceholder')}
                                 placeholderTextColor={secondaryTextColor}
                                 value={inputText}
                                 onChangeText={(text) => {
@@ -3930,35 +4690,59 @@ const HomePage = ({
                                     </Pressable>
                                 </View>
 
-                                {/* Action Icon: Send / Stop / Mic / Progress */}
-                                <View style={{ width: 34, height: 34, backgroundColor: glassBgColor, borderRadius: 17 }} pointerEvents="auto">
-                                    {isProcessingDocument ? (
-                                        <Reanimated.View key="process" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
-                                            <ActivityIndicator size="small" color="#2DD4BF" />
-                                        </Reanimated.View>
-                                    ) : isGenerating ? (
-                                        <Reanimated.View key="stop" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                                {/* Action Icon: Dictate + Send / Stop / Live / Progress */}
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }} pointerEvents="auto">
+                                    {!isProcessingDocument && !isGenerating ? (
+                                        <View
+                                            style={{
+                                                width: 34,
+                                                height: 34,
+                                                backgroundColor: dictationState !== 'idle' ? 'rgba(255,69,58,0.16)' : glassBgColor,
+                                                borderRadius: 17,
+                                                justifyContent: 'center',
+                                                alignItems: 'center',
+                                            }}>
                                             <Pressable
-                                                onPress={handleStopGeneration}
+                                                testID="composer-dictate-btn"
+                                                accessibilityLabel="Voice dictation"
+                                                onPress={handleToggleDictation}
                                                 style={styles.iconButton}>
-                                                <StopIcon color="#FF453A" />
+                                                <MicIcon
+                                                    color={dictationState !== 'idle' ? '#FF453A' : inactiveIconColor}
+                                                    size={17}
+                                                />
                                             </Pressable>
-                                        </Reanimated.View>
-                                    ) : (inputText.trim().length > 0 || pendingAttachment) ? (
-                                        <Reanimated.View key="send" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
-                                            <Pressable
-                                                onPress={handleSend}
-                                                style={styles.iconButton}>
-                                                <SendIcon size={18} color={sendBtnBgAnim.interpolate({ inputRange: [0, 1], outputRange: [inactiveIconColor, colors.text] })} />
-                                            </Pressable>
-                                        </Reanimated.View>
-                                    ) : (
-                                        <Reanimated.View key="mic" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
-                                            <Pressable onPress={handleMicPress} style={styles.iconButton}>
-                                                <MicIcon color={inactiveIconColor} size={18} />
-                                            </Pressable>
-                                        </Reanimated.View>
-                                    )}
+                                        </View>
+                                    ) : null}
+                                    <View style={{ width: 34, height: 34, backgroundColor: glassBgColor, borderRadius: 17 }}>
+                                        {isProcessingDocument ? (
+                                            <Reanimated.View key="process" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                                                <ActivityIndicator size="small" color="#2DD4BF" />
+                                            </Reanimated.View>
+                                        ) : isGenerating ? (
+                                            <Reanimated.View key="stop" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                                                <Pressable
+                                                    onPress={handleStopGeneration}
+                                                    style={styles.iconButton}>
+                                                    <StopIcon color="#FF453A" />
+                                                </Pressable>
+                                            </Reanimated.View>
+                                        ) : (inputText.trim().length > 0 || pendingAttachment) ? (
+                                            <Reanimated.View key="send" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                                                <Pressable
+                                                    onPress={handleSend}
+                                                    style={styles.iconButton}>
+                                                    <SendIcon size={18} color={sendBtnBgAnim.interpolate({ inputRange: [0, 1], outputRange: [inactiveIconColor, colors.text] })} />
+                                                </Pressable>
+                                            </Reanimated.View>
+                                        ) : (
+                                            <Reanimated.View key="live" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
+                                                <Pressable accessibilityLabel="Open Live Talk" onPress={handleMicPress} style={styles.iconButton}>
+                                                    <LiveIcon color={inactiveIconColor} size={17} isAnimated={false} />
+                                                </Pressable>
+                                            </Reanimated.View>
+                                        )}
+                                    </View>
                                 </View>
                             </View>
                         </View>
@@ -4079,6 +4863,22 @@ const HomePage = ({
                                     </Pressable>
                                 </Reanimated.View>
 
+                                <Reanimated.View entering={FadeIn.delay(40).duration(200)} exiting={FadeOut.duration(150)}>
+                                    <View style={plusMenuDividerStyle} />
+                                </Reanimated.View>
+
+                                <Reanimated.View entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(150)}>
+                                    <Pressable
+                                        testID="plus-menu-live-vision"
+                                        style={getPlusMenuItemStyle}
+                                        onPress={handleOpenLiveVision}>
+                                        <LiveIcon size={22} color={selectedModel?.supportsVision ? colors.primary : colors.text} isAnimated={false} />
+                                        <Text style={[styles.plusMenuItemText, { color: colors.text }]}>
+                                            {t('liveVisionLabel')}
+                                        </Text>
+                                    </Pressable>
+                                </Reanimated.View>
+
                                 <Reanimated.View entering={FadeIn.delay(50).duration(200)} exiting={FadeOut.duration(150)}>
                                     <View style={plusMenuDividerStyle} />
                                 </Reanimated.View>
@@ -4131,6 +4931,19 @@ const HomePage = ({
                     onClose={closeModelSelector}
                     selectedModelId={selectedModelId}
                     onSelectModel={handleSelectModel}
+                    initialHfRepoId={initialHfRepoId}
+                    onClearInitialHfRepo={() => setInitialHfRepoId(null)}
+                />
+
+                <WelcomeOnboardingModal
+                    visible={isOnboardingVisible}
+                    onClose={() => setIsOnboardingVisible(false)}
+                    onOpenModels={openModelSelector}
+                    onOpenHfHub={() => {
+                        setInitialHfRepoId('litert-community');
+                        setIsModelModalVisible(true);
+                    }}
+                    onOpenPals={() => setIsQuickSheetVisible(true)}
                 />
 
                 {/* Live Audio Talk Modal */}
@@ -4177,6 +4990,18 @@ const HomePage = ({
                     onClose={handleCloseCamera}
                     onSelectMedia={handleCameraMediaSelected}
                     onOpenGallery={handleCameraOpenGallery}
+                />
+
+                {/* Live Vision Continuous Camera Frame Analysis Modal */}
+                <LiveVisionModal
+                    visible={isLiveVisionVisible}
+                    onClose={handleCloseLiveVision}
+                    modelName={selectedModel.name}
+                    supportsVision={Boolean(selectedModel.supportsVision)}
+                    isModelLoaded={currentStatus === 'loaded'}
+                    onEnsureModelLoaded={handleEnsureLiveVisionModelLoaded}
+                    onOpenModelSelector={openModelSelector}
+                    onSaveObservation={handleSaveLiveVisionObservation}
                 />
             </KeyboardAvoidingView>
 
@@ -4231,6 +5056,78 @@ const HomePage = ({
                                 >
                                     <Text style={[styles.recoverySecondaryText, { color: secondaryTextColor }]}>
                                         Dismiss
+                                    </Text>
+                                </Pressable>
+                            </View>
+                        </View>
+                    </View>
+                </Modal>
+            ) : null}
+
+            {/* Quick Persona & Generation Settings Sheet */}
+            <QuickGenerationSheet
+                visible={isQuickSheetVisible}
+                onClose={handleCloseQuickSheet}
+                supportsThinking={Boolean(selectedModel?.supportsThinking)}
+                onResetContext={handleFreshContextRecovery}
+                onOpenFullPersonalization={onOpenPersonalization}
+            />
+
+            {/* Regenerate with Different Model Modal */}
+            {regenerateModelModalMsgId !== null ? (
+                <Modal
+                    visible
+                    transparent
+                    animationType="fade"
+                    onRequestClose={() => setRegenerateModelModalMsgId(null)}
+                >
+                    <View style={styles.recoveryBackdrop}>
+                        <View style={[styles.recoveryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                            <Text style={[styles.recoveryTitle, { color: colors.text }]}>
+                                Retry Reply with Model
+                            </Text>
+                            <Text style={[styles.recoveryBody, { color: secondaryTextColor }]}>
+                                Choose which downloaded model should regenerate this response.
+                            </Text>
+                            <FlatList
+                                style={{ maxHeight: 280 }}
+                                contentContainerStyle={{ gap: 8 }}
+                                data={retryAvailableModels}
+                                keyExtractor={(candidate) => candidate.id}
+                                renderItem={({ item: candidate }) => {
+                                    const isCurrent = candidate.id === selectedModel.id;
+                                    return (
+                                        <Pressable
+                                            testID={`retry-model-option-${candidate.id}`}
+                                            style={[
+                                                styles.recoverySecondaryBtn,
+                                                {
+                                                    borderColor: isCurrent ? colors.primary : colors.border,
+                                                    backgroundColor: isCurrent
+                                                        ? (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(17,24,39,0.04)')
+                                                        : 'transparent',
+                                                    paddingHorizontal: 12,
+                                                },
+                                            ]}
+                                            onPress={() => handleRetryWithChosenModel(candidate.id)}
+                                        >
+                                            <Text style={[styles.recoverySecondaryText, { color: colors.text }]}>
+                                                {candidate.name}{isCurrent ? ' (Current)' : ''}
+                                            </Text>
+                                            <Text style={{ fontSize: 11, color: secondaryTextColor, marginTop: 2 }}>
+                                                {candidate.size} · {candidate.supportedBackends.join(' / ')}
+                                            </Text>
+                                        </Pressable>
+                                    );
+                                }}
+                            />
+                            <View style={styles.recoveryActions}>
+                                <Pressable
+                                    style={[styles.recoverySecondaryBtn, { borderColor: colors.border }]}
+                                    onPress={() => setRegenerateModelModalMsgId(null)}
+                                >
+                                    <Text style={[styles.recoverySecondaryText, { color: secondaryTextColor }]}>
+                                        Cancel
                                     </Text>
                                 </Pressable>
                             </View>
@@ -4382,6 +5279,35 @@ const styles = StyleSheet.create({
         textAlign: 'center',
         fontWeight: '400',
     },
+    headerPalBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+    },
+    headerPalDot: {
+        width: 7,
+        height: 7,
+        borderRadius: 3.5,
+    },
+    starterChipsWrap: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'center',
+        gap: 8,
+        marginTop: 18,
+        maxWidth: 420,
+    },
+    starterChip: {
+        borderRadius: 16,
+        borderWidth: 1,
+        paddingHorizontal: 13,
+        paddingVertical: 8,
+    },
+    starterChipText: {
+        fontSize: 12.5,
+        fontWeight: '500',
+        textAlign: 'center',
+    },
     // Chat Scroll Styles
     topGradient: {
         position: 'absolute',
@@ -4440,6 +5366,22 @@ const styles = StyleSheet.create({
         fontSize: 12,
         fontWeight: '600',
         letterSpacing: 0.2,
+    },
+    telemetryBadge: {
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+        borderWidth: 1,
+    },
+    telemetryBadgeText: {
+        fontSize: 10,
+        fontWeight: '600',
+    },
+    telemetryLine: {
+        fontSize: 11,
+        fontWeight: '500',
+        marginTop: 6,
+        letterSpacing: 0.1,
     },
     activeDot: {
         width: 6,

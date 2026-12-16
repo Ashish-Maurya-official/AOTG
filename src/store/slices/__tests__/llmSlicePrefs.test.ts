@@ -58,6 +58,8 @@ import reducer, {
   setTemperature,
   setThermalGuard,
   setThinkingEnabled,
+  setTopK,
+  setTopP,
   setUnloadOnBackground,
 } from '../llmSlice';
 import LLMService, { mapNativeErrorMessage } from '../../../services/llmService';
@@ -87,6 +89,20 @@ describe('llmSlice inferencePrefs persistence & reducers', () => {
 
     state = reducer(state, setTemperature(0.356));
     expect(state.inferencePrefs.temperature).toBe(0.36);
+
+    state = reducer(state, setTopK(40));
+    expect(state.inferencePrefs.topK).toBe(40);
+    state = reducer(state, setTopK(999));
+    expect(state.inferencePrefs.topK).toBe(200);
+    state = reducer(state, setTopK(null));
+    expect(state.inferencePrefs.topK).toBeNull();
+
+    state = reducer(state, setTopP(0.923));
+    expect(state.inferencePrefs.topP).toBe(0.92);
+    state = reducer(state, setTopP(2.0));
+    expect(state.inferencePrefs.topP).toBe(1.0);
+    state = reducer(state, setTopP(null));
+    expect(state.inferencePrefs.topP).toBeNull();
 
     state = reducer(state, setDocumentChunkSize(1024));
     expect(state.inferencePrefs.documentChunkSize).toBe(1024);
@@ -149,6 +165,8 @@ describe('llmSlice inferencePrefs persistence & reducers', () => {
       ...DEFAULT_INFERENCE_PREFS,
       contextCap: 2048 as const,
       temperature: 0.25,
+      topK: 32,
+      topP: 0.9,
       documentChunkSize: 256 as const,
       responseTone: 'balanced' as const,
     };
