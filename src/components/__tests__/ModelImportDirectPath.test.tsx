@@ -207,6 +207,8 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.mocked(loadExternalModelPaths).mockReset().mockResolvedValue({});
+    mockLlmService.checkFileExists.mockReset().mockResolvedValue(true);
     mockState.llm = llmReducer(undefined, { type: '@@INIT' });
     appStateListeners = [];
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });
@@ -330,7 +332,7 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       mockState.llm,
       setExternalPath({ modelId: catalogModel.id, externalPath: missingPath }),
     );
-    mockLlmService.checkFileExists.mockResolvedValueOnce(false);
+    mockLlmService.checkFileExists.mockResolvedValue(false);
 
     let renderer!: TestRenderer.ReactTestRenderer;
     await act(async () => {

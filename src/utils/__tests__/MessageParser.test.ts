@@ -271,8 +271,8 @@ describe('parseMessage', () => {
         expect(literalBlocks[0]).toMatchObject({ type: 'text', content: inlineCodeText });
     });
 
-    test('implements CommonMark fence boundaries and PocketPal inline code span parity', () => {
-        // PocketPal regression: ```foo``` bar on a single line is inline code, not an opener fence
+    test('implements CommonMark fence boundaries and inline code span parity', () => {
+        // Regression: ```foo``` bar on a single line is inline code, not an opener fence
         const inlineFenceBlocks = parseMessage('Inline ```foo``` bar prose');
         expect(inlineFenceBlocks).toHaveLength(1);
         expect(inlineFenceBlocks[0].type).toBe('text');

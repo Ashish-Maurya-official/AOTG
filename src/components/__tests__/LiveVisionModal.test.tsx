@@ -69,6 +69,21 @@ jest.mock('../../theme/ThemeProvider', () => ({
   }),
 }));
 
+jest.mock('react-native-svg', () => {
+  const mockReact = require('react');
+  class MockSvgElement extends mockReact.Component<Record<string, unknown>> {
+    render() {
+      return mockReact.createElement('SvgMock', this.props, this.props.children);
+    }
+  }
+  return {
+    __esModule: true,
+    default: MockSvgElement,
+    Svg: MockSvgElement,
+    Path: MockSvgElement,
+  };
+});
+
 jest.mock('../../static/images/SVG/CameraIcon', () => 'CameraIcon');
 
 import LiveVisionModal from '../LiveVisionModal';

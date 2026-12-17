@@ -41,8 +41,8 @@ export const PAL_ACCENT_COLORS = [
 export const BUILT_IN_PALS: PalPreset[] = [
   {
     id: 'pal_default',
-    name: 'AOTG Assistant',
-    description: 'Balanced private on-device AI assistant.',
+    name: 'General assistant',
+    description: 'Ask questions, draft messages, and work through everyday problems.',
     systemPrompt: '',
     kind: 'assistant',
     greeting: 'Ask anything privately—offline models, web search, documents, or code.',
@@ -248,7 +248,7 @@ const palSlice = createSlice({
       const entry: PalPreset = {
         id,
         name: cleanName,
-        description: (action.payload.description || '').trim() || 'Custom persona',
+        description: (action.payload.description || '').trim() || 'Custom profile',
         systemPrompt: action.payload.systemPrompt.trim(),
         ...(action.payload.kind ? { kind: action.payload.kind } : {}),
         ...(action.payload.greeting?.trim() ? { greeting: action.payload.greeting.trim() } : {}),
@@ -338,7 +338,7 @@ export function buildPalEffectiveSystemPrompt(pal: PalPreset): string {
 export function exportPalPresetJson(pal: PalPreset): string {
   return JSON.stringify(
     {
-      format: 'aotg_pal_v1',
+      format: 'assistant_profile_v1',
       name: pal.name,
       description: pal.description,
       systemPrompt: pal.systemPrompt,
@@ -360,12 +360,17 @@ export function exportPalPresetJson(pal: PalPreset): string {
 export function parseImportedPalJson(
   rawJson: string,
 ): Omit<PalPreset, 'id' | 'createdAt' | 'isBuiltIn'> {
-  const obj = JSON.parse(rawJson);
-  if (!obj || typeof obj !== 'object' || typeof obj.name !== 'string' || !obj.name.trim()) {
-    throw new Error('Invalid persona JSON: missing "name".');
+  let obj: any;
+  try {
+    obj = JSON.parse(rawJson);
+  } catch {
+    throw new Error('This file isn’t valid JSON. Check the file or choose another one.');
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj) || typeof obj.name !== 'string' || !obj.name.trim()) {
+    throw new Error('This profile needs a name. Add one to the file and try again.');
   }
   const sys = typeof obj.systemPrompt === 'string' ? obj.systemPrompt.trim() : '';
-  const desc = typeof obj.description === 'string' ? obj.description.trim() : 'Imported persona';
+  const desc = typeof obj.description === 'string' ? obj.description.trim() : 'Imported profile';
   const kind: PalKind | undefined = obj.kind === 'roleplay' || obj.kind === 'assistant' ? obj.kind : undefined;
   const greeting = typeof obj.greeting === 'string' && obj.greeting.trim() ? obj.greeting.trim() : undefined;
   const suggestedPrompts = Array.isArray(obj.suggestedPrompts)
@@ -373,7 +378,7 @@ export function parseImportedPalJson(
     : undefined;
   return {
     name: obj.name.trim(),
-    description: desc || 'Imported persona',
+    description: desc || 'Imported profile',
     systemPrompt: sys,
     ...(kind ? { kind } : {}),
     ...(greeting ? { greeting } : {}),
@@ -410,7 +415,7 @@ export function parseDraftedPalJson(rawOutput: string, fallbackName: string): {
   return {
     description: typeof parsed.description === 'string' && parsed.description.trim()
       ? parsed.description.trim()
-      : `${fallbackName} assistant persona`,
+      : `${fallbackName} profile`,
     systemPrompt: typeof parsed.systemPrompt === 'string' && parsed.systemPrompt.trim()
       ? parsed.systemPrompt.trim()
       : `You are ${fallbackName}. Give helpful, accurate, and clear responses.`,

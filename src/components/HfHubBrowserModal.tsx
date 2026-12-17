@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { useTheme } from '../theme/ThemeProvider';
 import { notifyAlert } from '../services/appNotificationService';
+import { CloseIcon } from './SharedIcons';
 import {
   buildHfRepoPageUrl,
   clearHuggingFaceToken,
@@ -57,14 +58,32 @@ const FAMILY_OPTIONS: Array<{ key: HfFamilyFilter; label: string }> = [
   { key: 'coder', label: 'Coder' },
 ];
 
-function fitBadgeStyle(fit: MemoryFitLevel): { label: string; color: string; bg: string } | null {
+function fitBadgeStyle(
+  fit: MemoryFitLevel,
+  isDark: boolean,
+): { label: string; color: string; bg: string; borderColor: string } | null {
   switch (fit) {
     case 'fits':
-      return { label: 'Fits RAM', color: '#22C55E', bg: 'rgba(34,197,94,0.14)' };
+      return {
+        label: 'Fits RAM',
+        color: isDark ? '#FFFFFF' : '#09090B',
+        bg: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(9,10,13,0.06)',
+        borderColor: isDark ? 'rgba(255,255,255,0.32)' : 'rgba(9,10,13,0.26)',
+      };
     case 'tight':
-      return { label: 'Tight RAM', color: '#F59E0B', bg: 'rgba(245,158,11,0.14)' };
+      return {
+        label: 'Tight RAM',
+        color: isDark ? '#D4D4D8' : '#3F3F46',
+        bg: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)',
+        borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.16)',
+      };
     case 'wont_fit':
-      return { label: 'Too Large', color: '#EF4444', bg: 'rgba(239,68,68,0.16)' };
+      return {
+        label: 'Too Large',
+        color: isDark ? '#A1A1AA' : '#52525B',
+        bg: 'transparent',
+        borderColor: isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.14)',
+      };
     default:
       return null;
   }
@@ -80,7 +99,7 @@ function formatBytesShort(bytes: number): string {
 
 const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
   ({ visible, onClose, initialRepoId, onDownloadHfFile }) => {
-    const { colors, mode } = useTheme();
+    const { mode } = useTheme();
     const isDark = mode === 'dark';
 
     const [query, setQuery] = useState('litertlm');
@@ -188,36 +207,50 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
       notifyAlert('Token Cleared', 'Hugging Face token removed from Android Keystore.');
     }, []);
 
-    const borderColor = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(17,24,39,0.12)';
-    const subBg = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(17,24,39,0.04)';
+    const sheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
+    const borderColor = isDark ? 'rgba(255,255,255,0.14)' : 'rgba(0,0,0,0.12)';
+    const subBg = isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)';
+    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+    const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
+    const solidBg = isDark ? '#FFFFFF' : '#090A0D';
+    const solidInk = isDark ? '#090A0D' : '#FFFFFF';
+    const handleBg = isDark ? 'rgba(255,255,255,0.24)' : 'rgba(0,0,0,0.18)';
 
     return (
       <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
         <View style={styles.backdrop}>
-          <View style={[styles.sheet, { backgroundColor: colors.background, borderColor }]}>
+          <View style={[styles.sheet, { backgroundColor: sheetBg, borderColor }]}>
+            <View style={styles.handleWrap}>
+              <View style={[styles.handleBar, { backgroundColor: handleBg }]} />
+            </View>
             <View style={styles.header}>
               <View style={styles.headerTextCol}>
-                <Text style={[styles.title, { color: colors.text }]}>Hugging Face Hub</Text>
-                <Text style={[styles.subtitle, { color: colors.secondaryText }]}>
+                <Text numberOfLines={1} style={[styles.title, { color: primaryInk }]}>Hugging Face Hub</Text>
+                <Text numberOfLines={1} style={[styles.subtitle, { color: secondaryInk }]}>
                   LiteRT-LM (.litertlm / .task) model discovery
                 </Text>
               </View>
               <Pressable
                 onPress={() => setShowTokenBox((v) => !v)}
-                style={[styles.pillBtn, { borderColor, backgroundColor: subBg }]}
+                style={[styles.pillBtn, { borderColor: hasPat ? solidBg : borderColor, backgroundColor: subBg }]}
               >
-                <Text style={[styles.pillBtnText, { color: hasPat ? colors.primary : colors.text }]}>
+                <Text style={[styles.pillBtnText, { color: primaryInk }]}>
                   {hasPat ? 'HF PAT ✓' : 'HF Token'}
                 </Text>
               </Pressable>
-              <Pressable onPress={onClose} style={[styles.pillBtn, { borderColor, backgroundColor: subBg }]}>
-                <Text style={[styles.pillBtnText, { color: colors.text }]}>Close</Text>
+              <Pressable
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="Close Hugging Face Hub"
+                style={[styles.closeCircleBtn, { borderColor, backgroundColor: subBg }]}
+              >
+                <CloseIcon color={primaryInk} size={15} />
               </Pressable>
             </View>
 
             {showTokenBox ? (
               <View style={[styles.tokenBox, { borderColor, backgroundColor: subBg }]}>
-                <Text style={[styles.tokenHint, { color: colors.secondaryText }]}>
+                <Text style={[styles.tokenHint, { color: secondaryInk }]}>
                   Stored encrypted with Android Keystore AES-256-GCM for gated repos (e.g. Gemma).
                 </Text>
                 <View style={styles.row}>
@@ -225,21 +258,21 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                     value={patInput}
                     onChangeText={setPatInput}
                     placeholder="hf_..."
-                    placeholderTextColor={colors.secondaryText}
+                    placeholderTextColor={secondaryInk}
                     secureTextEntry
                     autoCapitalize="none"
                     autoCorrect={false}
-                    style={[styles.input, { color: colors.text, borderColor }]}
+                    style={[styles.input, { color: primaryInk, borderColor }]}
                   />
                   <Pressable
                     onPress={handleSavePat}
-                    style={[styles.actionBtn, { backgroundColor: colors.primary }]}
+                    style={[styles.actionBtn, { backgroundColor: solidBg }]}
                   >
-                    <Text style={styles.actionBtnText}>Save</Text>
+                    <Text style={[styles.actionBtnText, { color: solidInk }]}>Save</Text>
                   </Pressable>
                   {hasPat ? (
                     <Pressable onPress={handleClearPat} style={[styles.pillBtn, { borderColor }]}>
-                      <Text style={[styles.pillBtnText, { color: colors.error || '#FF453A' }]}>Clear</Text>
+                      <Text style={[styles.pillBtnText, { color: primaryInk }]}>Clear</Text>
                     </Pressable>
                   ) : null}
                 </View>
@@ -254,18 +287,18 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                   runSearch(query).catch(() => {});
                 }}
                 placeholder="Search repos (e.g. google/gemma, litert-community)"
-                placeholderTextColor={colors.secondaryText}
+                placeholderTextColor={secondaryInk}
                 autoCapitalize="none"
                 autoCorrect={false}
-                style={[styles.input, { color: colors.text, borderColor }]}
+                style={[styles.input, { color: primaryInk, borderColor }]}
               />
               <Pressable
                 onPress={() => {
                   runSearch(query, sortBy, familyFilter).catch(() => {});
                 }}
-                style={[styles.actionBtn, { backgroundColor: colors.primary }]}
+                style={[styles.actionBtn, { backgroundColor: solidBg }]}
               >
-                <Text style={styles.actionBtnText}>Search</Text>
+                <Text style={[styles.actionBtnText, { color: solidInk }]}>Search</Text>
               </Pressable>
             </View>
 
@@ -289,12 +322,12 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                       style={[
                         styles.pillBtn,
                         {
-                          borderColor: active ? colors.primary : borderColor,
-                          backgroundColor: active ? `${colors.primary}22` : subBg,
+                          borderColor: active ? solidBg : borderColor,
+                          backgroundColor: active ? solidBg : subBg,
                         },
                       ]}
                     >
-                      <Text style={[styles.pillBtnText, { color: active ? colors.primary : colors.text }]}>
+                      <Text style={[styles.pillBtnText, { color: active ? solidInk : primaryInk }]}>
                         {opt.label}
                       </Text>
                     </Pressable>
@@ -313,12 +346,12 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                       style={[
                         styles.pillBtn,
                         {
-                          borderColor: active ? colors.primary : borderColor,
-                          backgroundColor: active ? `${colors.primary}22` : 'transparent',
+                          borderColor: active ? solidBg : borderColor,
+                          backgroundColor: active ? solidBg : 'transparent',
                         },
                       ]}
                     >
-                      <Text style={[styles.pillBtnText, { color: active ? colors.primary : colors.secondaryText }]}>
+                      <Text style={[styles.pillBtnText, { color: active ? solidInk : secondaryInk }]}>
                         {opt.label}
                       </Text>
                     </Pressable>
@@ -328,7 +361,7 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
             ) : null}
 
             {errorText ? (
-              <Text style={[styles.errorText, { color: colors.error || '#FF453A' }]}>
+              <Text style={[styles.errorText, { color: primaryInk }]}>
                 {errorText}
               </Text>
             ) : null}
@@ -344,9 +377,9 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                     }}
                     style={[styles.pillBtn, { borderColor, backgroundColor: subBg }]}
                   >
-                    <Text style={[styles.pillBtnText, { color: colors.text }]}>← Back</Text>
+                    <Text style={[styles.pillBtnText, { color: primaryInk }]}>← Back</Text>
                   </Pressable>
-                  <Text numberOfLines={1} style={[styles.repoHeaderTitle, { color: colors.text }]}>
+                  <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.repoHeaderTitle, { color: primaryInk }]}>
                     {selectedRepo}
                   </Text>
                   <Pressable
@@ -356,11 +389,11 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                     }}
                     style={[styles.pillBtn, { borderColor, backgroundColor: subBg }]}
                   >
-                    <Text style={[styles.pillBtnText, { color: colors.primary }]}>Open HF Page</Text>
+                    <Text style={[styles.pillBtnText, { color: primaryInk }]}>Open HF Page</Text>
                   </Pressable>
                 </View>
                 {loadingFiles ? (
-                  <ActivityIndicator style={styles.loader} color={colors.primary} />
+                  <ActivityIndicator style={styles.loader} color={primaryInk} />
                 ) : (
                   <FlatList
                     data={repoFiles}
@@ -373,7 +406,7 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                             isVision: /vision|vl|gemma-?4|gemma-?3n/i.test(item.filename),
                           })
                         : null;
-                      const badge = fitInfo ? fitBadgeStyle(fitInfo.fit) : null;
+                      const badge = fitInfo ? fitBadgeStyle(fitInfo.fit, isDark) : null;
                       const triggerDownload = () => {
                         onDownloadHfFile({ repoId: selectedRepo, file: item });
                         onClose();
@@ -381,15 +414,15 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                       return (
                         <View style={[styles.card, { borderColor, backgroundColor: subBg }]}>
                           <View style={styles.cardMain}>
-                            <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.text }]}>
+                            <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.cardTitle, { color: primaryInk }]}>
                               {item.filename}
                             </Text>
                             <View style={styles.metaFitRow}>
-                              <Text style={[styles.cardMeta, { color: colors.secondaryText }]}>
+                              <Text style={[styles.cardMeta, { color: secondaryInk }]}>
                                 {formatBytesShort(item.sizeBytes)} · {item.extension}
                               </Text>
                               {badge ? (
-                                <View style={[styles.fitBadge, { backgroundColor: badge.bg }]}>
+                                <View style={[styles.fitBadge, { backgroundColor: badge.bg, borderColor: badge.borderColor }]}>
                                   <Text style={[styles.fitBadgeText, { color: badge.color }]}>
                                     {badge.label}
                                   </Text>
@@ -412,9 +445,9 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                               }
                               triggerDownload();
                             }}
-                            style={[styles.actionBtn, { backgroundColor: colors.primary }]}
+                            style={[styles.actionBtn, { backgroundColor: solidBg }]}
                           >
-                            <Text style={styles.actionBtnText}>Download</Text>
+                            <Text style={[styles.actionBtnText, { color: solidInk }]}>Download</Text>
                           </Pressable>
                         </View>
                       );
@@ -423,7 +456,7 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                 )}
               </View>
             ) : loadingRepos ? (
-              <ActivityIndicator style={styles.loader} color={colors.primary} />
+              <ActivityIndicator style={styles.loader} color={primaryInk} />
             ) : (
               <FlatList
                 data={repos}
@@ -436,19 +469,19 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
                     style={[styles.card, { borderColor, backgroundColor: subBg }]}
                   >
                     <View style={styles.cardMain}>
-                      <Text numberOfLines={1} style={[styles.cardTitle, { color: colors.text }]}>
+                      <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.cardTitle, { color: primaryInk }]}>
                         {item.repoId}
                       </Text>
-                      <Text style={[styles.cardMeta, { color: colors.secondaryText }]}>
+                      <Text style={[styles.cardMeta, { color: secondaryInk }]}>
                         {item.downloads.toLocaleString()} downloads · {item.likes} likes
                         {item.gated ? ' · Gated' : ''}
                       </Text>
                     </View>
-                    <Text style={[styles.inspectLabel, { color: colors.primary }]}>Files →</Text>
+                    <Text style={[styles.inspectLabel, { color: primaryInk }]}>Files →</Text>
                   </Pressable>
                 )}
                 ListEmptyComponent={
-                  <Text style={[styles.emptyText, { color: colors.secondaryText }]}>
+                  <Text style={[styles.emptyText, { color: secondaryInk }]}>
                     No LiteRT-LM repositories matched. Try &quot;litert&quot; or enter an owner/repo ID.
                   </Text>
                 }
@@ -472,8 +505,28 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     borderWidth: 1,
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 16,
     gap: 12,
+  },
+  handleWrap: {
+    alignItems: 'center',
+    paddingBottom: 2,
+  },
+  handleBar: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+  },
+  closeCircleBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
   },
   header: {
     flexDirection: 'row',
@@ -529,7 +582,6 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
   },
   actionBtnText: {
-    color: '#FFFFFF',
     fontSize: 12.5,
     fontWeight: '700',
   },
@@ -542,6 +594,7 @@ const styles = StyleSheet.create({
   },
   repoHeaderTitle: {
     flex: 1,
+    minWidth: 0,
     fontSize: 14,
     fontWeight: '700',
   },
@@ -593,6 +646,7 @@ const styles = StyleSheet.create({
   },
   fitBadge: {
     borderRadius: 999,
+    borderWidth: 1,
     paddingHorizontal: 7,
     paddingVertical: 2,
   },

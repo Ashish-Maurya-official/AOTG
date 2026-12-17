@@ -57,13 +57,13 @@ const GUIDE_STEPS: GuideStep[] = [
     ],
   },
   {
-    title: 'Pick a Model & Starter Persona',
-    badge: 'STEP 2 OF 3 · MODELS & PALS',
-    body: 'Download vetted LiteRT models from Models or search community LiteRT-LM repositories on Hugging Face.',
+    title: 'Set up your assistant',
+    badge: 'STEP 2 OF 3 · MODELS AND PROFILES',
+    body: 'The model generates replies. The profile sets the assistant’s role and tone.',
     highlights: [
-      'Switch Pals (Assistant, Coder, Roleplay, custom JSON) and tune samplers right inside Chat.',
-      'Compare throughput and TTFT across models/backends in the Benchmark Suite.',
-      'Retry any assistant reply with another downloaded model in one tap.',
+      'Choose a model to run privately on this device or explore Hugging Face repositories.',
+      'Choose a profile (General assistant, Code Architect, Study Tutor, Role-play, or JSON).',
+      'You can switch profiles at any time in Settings.',
     ],
   },
   {
@@ -85,13 +85,20 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
   onOpenHfHub,
   onOpenPals,
 }) => {
-  const { colors, mode: themeMode } = useTheme();
+  const { mode: themeMode } = useTheme();
   const isDark = themeMode === 'dark';
   const insets = useSafeAreaInsets();
   const [stepIdx, setStepIdx] = useState(0);
 
   if (!visible) return null;
 
+  const dialogBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(255, 255, 255, 0.96)';
+  const subBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)';
+  const borderColor = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.11)';
+  const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+  const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
+  const solidBg = isDark ? '#FFFFFF' : '#090A0D';
+  const solidInk = isDark ? '#090A0D' : '#FFFFFF';
   const step = GUIDE_STEPS[stepIdx] || GUIDE_STEPS[0];
   const isLast = stepIdx >= GUIDE_STEPS.length - 1;
 
@@ -104,47 +111,41 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={() => finishAndRun()}>
-      <View style={styles.backdrop}>
+      <View style={[styles.backdrop, { backgroundColor: isDark ? 'rgba(0,0,0,0.68)' : 'rgba(9,10,13,0.40)' }]}>
         <View
           testID="onboarding-card"
           style={[
             styles.card,
             {
-              backgroundColor: colors.card,
-              borderColor: colors.border,
+              backgroundColor: dialogBg,
+              borderColor,
               marginBottom: Math.max(insets.bottom, 12),
             },
           ]}
         >
           <View style={styles.headerRow}>
-            <Text style={[styles.stepBadge, { color: colors.primary }]}>{step.badge}</Text>
+            <Text style={[styles.stepBadge, { color: secondaryInk }]}>{step.badge}</Text>
             <Pressable
               testID="onboarding-skip-btn"
               onPress={() => finishAndRun()}
               hitSlop={8}
-              style={styles.closeBtn}
+              style={[styles.closeBtn, { borderColor, backgroundColor: subBg }]}
             >
-              <CloseIcon color={colors.secondaryText} size={15} />
+              <CloseIcon color={primaryInk} size={14} />
             </Pressable>
           </View>
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-            <Text style={[styles.title, { color: colors.text }]}>{step.title}</Text>
-            <Text style={[styles.body, { color: colors.secondaryText }]}>{step.body}</Text>
+            <Text style={[styles.title, { color: primaryInk }]}>{step.title}</Text>
+            <Text style={[styles.body, { color: secondaryInk }]}>{step.body}</Text>
 
             <View style={styles.bullets}>
               {step.highlights.map((line) => (
                 <View
                   key={line}
-                  style={[
-                    styles.bulletCard,
-                    {
-                      borderColor: colors.border,
-                      backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(17,24,39,0.03)',
-                    },
-                  ]}
+                  style={[styles.bulletCard, { borderColor, backgroundColor: subBg }]}
                 >
-                  <Text style={[styles.bulletText, { color: colors.text }]}>{line}</Text>
+                  <Text style={[styles.bulletText, { color: primaryInk }]}>{line}</Text>
                 </View>
               ))}
             </View>
@@ -154,23 +155,23 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                 <Pressable
                   testID="onboarding-open-models-btn"
                   onPress={() => finishAndRun(onOpenModels)}
-                  style={[styles.shortcutBtn, { borderColor: colors.border }]}
+                  style={[styles.shortcutBtn, { borderColor, backgroundColor: subBg }]}
                 >
-                  <Text style={[styles.shortcutText, { color: colors.text }]}>Browse Starter Models</Text>
+                  <Text style={[styles.shortcutText, { color: primaryInk }]}>Choose a model</Text>
                 </Pressable>
                 <Pressable
                   testID="onboarding-open-hf-btn"
                   onPress={() => finishAndRun(onOpenHfHub)}
-                  style={[styles.shortcutBtn, { borderColor: colors.border }]}
+                  style={[styles.shortcutBtn, { borderColor, backgroundColor: subBg }]}
                 >
-                  <Text style={[styles.shortcutText, { color: colors.text }]}>HF Hub</Text>
+                  <Text style={[styles.shortcutText, { color: primaryInk }]}>HF Hub</Text>
                 </Pressable>
                 <Pressable
                   testID="onboarding-open-pals-btn"
                   onPress={() => finishAndRun(onOpenPals)}
-                  style={[styles.shortcutBtn, { borderColor: colors.border }]}
+                  style={[styles.shortcutBtn, { borderColor, backgroundColor: subBg }]}
                 >
-                  <Text style={[styles.shortcutText, { color: colors.text }]}>Customize Pals</Text>
+                  <Text style={[styles.shortcutText, { color: primaryInk }]}>Manage profiles</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -180,16 +181,16 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
             {stepIdx > 0 ? (
               <Pressable
                 onPress={() => setStepIdx((s) => Math.max(0, s - 1))}
-                style={[styles.secondaryBtn, { borderColor: colors.border }]}
+                style={[styles.secondaryBtn, { borderColor, backgroundColor: subBg }]}
               >
-                <Text style={[styles.secondaryText, { color: colors.text }]}>Back</Text>
+                <Text style={[styles.secondaryText, { color: primaryInk }]}>Back</Text>
               </Pressable>
             ) : (
               <Pressable
                 onPress={() => finishAndRun()}
-                style={[styles.secondaryBtn, { borderColor: colors.border }]}
+                style={[styles.secondaryBtn, { borderColor, backgroundColor: subBg }]}
               >
-                <Text style={[styles.secondaryText, { color: colors.secondaryText }]}>Skip</Text>
+                <Text style={[styles.secondaryText, { color: secondaryInk }]}>Skip</Text>
               </Pressable>
             )}
 
@@ -202,9 +203,9 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                   setStepIdx((s) => s + 1);
                 }
               }}
-              style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+              style={[styles.primaryBtn, { backgroundColor: solidBg }]}
             >
-              <Text style={styles.primaryText}>
+              <Text style={[styles.primaryText, { color: solidInk }]}>
                 {isLast ? 'Choose Starter Model' : 'Next'}
               </Text>
             </Pressable>
@@ -234,7 +235,14 @@ const styles = StyleSheet.create({
   },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   stepBadge: { fontSize: 11, fontWeight: '800', letterSpacing: 0.7 },
-  closeBtn: { padding: 4 },
+  closeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   scroll: { flexGrow: 0 },
   scrollContent: { gap: 12 },
   title: { fontSize: 20, fontWeight: '800' },
@@ -259,7 +267,7 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     alignItems: 'center',
   },
-  primaryText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' },
+  primaryText: { fontSize: 13.5, fontWeight: '700' },
 });
 
 export default memo(WelcomeOnboardingModal);

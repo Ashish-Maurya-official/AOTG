@@ -17,8 +17,9 @@ import LLMService from '../services/llmService';
 import liveAudioService from '../services/liveAudioService';
 import { stripThinkingTags } from '../prompts/contextBuilders';
 import { useTheme } from '../theme/ThemeProvider';
-import { CloseIcon, SpeakerIcon } from './SharedIcons';
+import { CloseIcon } from './SharedIcons';
 import CameraIcon from '../static/images/SVG/CameraIcon';
+import SpeakerIcon from '../static/images/SVG/SpeakerIcon';
 
 export interface LiveVisionModalProps {
   visible: boolean;
@@ -65,7 +66,7 @@ const LiveVisionModal: React.FC<LiveVisionModalProps> = ({
   onOpenModelSelector,
   onSaveObservation,
 }) => {
-  const { colors, mode: themeMode } = useTheme();
+  const { mode: themeMode } = useTheme();
   const isDark = themeMode === 'dark';
   const insets = useSafeAreaInsets();
 
@@ -319,12 +320,12 @@ const LiveVisionModal: React.FC<LiveVisionModalProps> = ({
         <View style={[styles.topOverlay, { paddingTop: Math.max(insets.top + 8, 16) }]}>
           <View style={styles.topBadgeRow}>
             <View style={[styles.livePill, isRunning ? styles.livePillActive : null]}>
-              <View style={[styles.liveDot, { backgroundColor: isRunning ? '#22C55E' : '#9CA3AF' }]} />
+              <View style={[styles.liveDot, { backgroundColor: isRunning ? '#FFFFFF' : '#71717A' }]} />
               <Text style={styles.livePillText}>
                 {isRunning ? 'LIVE VISION' : 'READY'}
               </Text>
             </View>
-            <Text style={styles.modelLabel} numberOfLines={1}>
+            <Text style={styles.modelLabel} numberOfLines={1} ellipsizeMode="tail">
               {modelName}
             </Text>
           </View>
@@ -355,144 +356,143 @@ const LiveVisionModal: React.FC<LiveVisionModalProps> = ({
             styles.bottomPanel,
             {
               paddingBottom: Math.max(insets.bottom + 12, 20),
-              backgroundColor: isDark ? 'rgba(9,9,11,0.86)' : 'rgba(17,24,39,0.88)',
+              backgroundColor: isDark ? 'rgba(12,13,16,0.90)' : 'rgba(18,19,23,0.90)',
             },
           ]}
         >
-          {!supportsVision ? (
-            <View testID="live-vision-unsupported-banner" style={styles.unsupportedCard}>
-              <Text style={styles.unsupportedTitle}>Vision Model Required</Text>
-              <Text style={styles.unsupportedBody}>
-                {`"${modelName}" is text-only. Switch to a vision-capable model (such as Gemma 4 or Gemma 3n) for continuous camera understanding.`}
-              </Text>
-              <Pressable
-                testID="live-vision-switch-model-btn"
-                onPress={handleSwitchModel}
-                style={[styles.primaryCtaBtn, { backgroundColor: colors.primary }]}
-              >
-                <Text style={styles.primaryCtaText}>Choose Vision Model</Text>
-              </Pressable>
-            </View>
-          ) : (
-            <>
-              {/* Live Observation Caption */}
-              <View style={styles.captionBox}>
-                <View style={styles.captionHeaderRow}>
-                  <Text style={styles.captionTitle}>
-                    {isAnalyzingFrame ? 'Analyzing frame…' : 'Observation'}
-                  </Text>
-                  {metricsLabel ? <Text style={styles.metricsText}>{metricsLabel}</Text> : null}
-                </View>
-                <ScrollView style={styles.captionScroll}>
-                  <Text testID="live-vision-caption" style={styles.captionText}>
-                    {errorMsg ||
-                      captionText ||
-                      'Tap Start below to continuously analyze frames from the camera.'}
-                  </Text>
-                </ScrollView>
-                {captionText && onSaveObservation ? (
-                  <Pressable onPress={handleSaveToChat} style={styles.saveObsBtn}>
-                    <Text style={styles.saveObsText}>Send Observation to Chat</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-
-              {/* Quick Prompts */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.chipsRow}
-              >
-                {QUICK_PROMPTS.map((item) => {
-                  const selected = focusPrompt.trim() === item.prompt;
-                  return (
-                    <Pressable
-                      key={item.label}
-                      onPress={() => setFocusPrompt(item.prompt)}
-                      style={[
-                        styles.chipBtn,
-                        selected ? { borderColor: '#FFFFFF', backgroundColor: 'rgba(255,255,255,0.22)' } : null,
-                      ]}
-                    >
-                      <Text style={styles.chipText}>{item.label}</Text>
-                    </Pressable>
-                  );
-                })}
-                {INTERVAL_OPTIONS.map((opt) => {
-                  const selected = intervalMs === opt.ms;
-                  return (
-                    <Pressable
-                      key={opt.label}
-                      onPress={() => setIntervalMs(opt.ms)}
-                      style={[
-                        styles.chipBtn,
-                        selected ? { borderColor: '#38BDF8', backgroundColor: 'rgba(56,189,248,0.24)' } : null,
-                      ]}
-                    >
-                      <Text style={styles.chipText}>{`Every ${opt.label}`}</Text>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-
-              {/* Focus Prompt Input */}
-              <TextInput
-                testID="live-vision-prompt-input"
-                value={focusPrompt}
-                onChangeText={setFocusPrompt}
-                placeholder="Ask Live Vision what to watch for..."
-                placeholderTextColor="#9CA3AF"
-                style={styles.promptInput}
-                returnKeyType="done"
-              />
-
-              {/* Action Footer */}
-              <View style={styles.footerActions}>
-                {liveAudioService?.isSupported?.() ? (
-                  <Pressable
-                    testID="live-vision-speak-btn"
-                    onPress={() => {
-                      const next = !speakAloud;
-                      setSpeakAloud(next);
-                      if (!next) {
-                        liveAudioService.stopSpeakingMessage?.().catch(() => {});
-                      }
-                    }}
-                    style={[
-                      styles.secondaryBtn,
-                      speakAloud ? { borderColor: '#22C55E', backgroundColor: 'rgba(34,197,94,0.2)' } : null,
-                    ]}
-                  >
-                    <SpeakerIcon color="#FFFFFF" size={14} />
-                    <Text style={styles.secondaryBtnText}>
-                      {speakAloud ? 'Voice On' : 'Muted'}
-                    </Text>
-                  </Pressable>
-                ) : null}
-
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={styles.bottomPanelScroll}
+          >
+            {!supportsVision ? (
+              <View testID="live-vision-unsupported-banner" style={styles.unsupportedCard}>
+                <Text style={styles.unsupportedTitle}>Vision Model Required</Text>
+                <Text style={styles.unsupportedBody}>
+                  {`"${modelName}" is text-only. Switch to a vision-capable model (such as Gemma 4 or Gemma 3n) for continuous camera understanding.`}
+                </Text>
                 <Pressable
-                  testID="live-vision-toggle-btn"
-                  disabled={permissionState !== 'granted'}
-                  onPress={handleToggleRunning}
-                  style={[
-                    styles.primaryCtaBtn,
-                    {
-                      flex: 1,
-                      backgroundColor: isRunning ? '#EF4444' : colors.primary,
-                      opacity: permissionState !== 'granted' ? 0.5 : 1,
-                    },
-                  ]}
+                  testID="live-vision-switch-model-btn"
+                  onPress={handleSwitchModel}
+                  style={[styles.primaryCtaBtn, styles.solidWhiteBtn]}
                 >
-                  {isAnalyzingFrame && !captionText ? (
-                    <ActivityIndicator size="small" color="#FFFFFF" />
-                  ) : null}
-                  <Text style={styles.primaryCtaText}>
-                    {isRunning ? 'Pause Live Vision' : 'Start Live Vision'}
-                  </Text>
+                  <Text style={styles.solidWhiteBtnText}>Choose Vision Model</Text>
                 </Pressable>
               </View>
-            </>
-          )}
+            ) : (
+              <>
+                {/* Live Observation Caption */}
+                <View style={styles.captionBox}>
+                  <View style={styles.captionHeaderRow}>
+                    <Text style={styles.captionTitle}>
+                      {isAnalyzingFrame ? 'Analyzing frame…' : 'Observation'}
+                    </Text>
+                    {metricsLabel ? <Text style={styles.metricsText}>{metricsLabel}</Text> : null}
+                  </View>
+                  <ScrollView style={styles.captionScroll}>
+                    <Text testID="live-vision-caption" style={styles.captionText}>
+                      {errorMsg ||
+                        captionText ||
+                        'Tap Start below to continuously analyze frames from the camera.'}
+                    </Text>
+                  </ScrollView>
+                  {captionText && onSaveObservation ? (
+                    <Pressable onPress={handleSaveToChat} style={styles.saveObsBtn}>
+                      <Text style={styles.saveObsText}>Send Observation to Chat</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {/* Quick Prompts */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.chipsRow}
+                >
+                  {QUICK_PROMPTS.map((item) => {
+                    const selected = focusPrompt.trim() === item.prompt;
+                    return (
+                      <Pressable
+                        key={item.label}
+                        onPress={() => setFocusPrompt(item.prompt)}
+                        style={[styles.chipBtn, selected ? styles.chipBtnActive : null]}
+                      >
+                        <Text style={[styles.chipText, selected ? styles.chipTextActive : null]}>
+                          {item.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  {INTERVAL_OPTIONS.map((opt) => {
+                    const selected = intervalMs === opt.ms;
+                    return (
+                      <Pressable
+                        key={opt.label}
+                        onPress={() => setIntervalMs(opt.ms)}
+                        style={[styles.chipBtn, selected ? styles.chipBtnActive : null]}
+                      >
+                        <Text style={[styles.chipText, selected ? styles.chipTextActive : null]}>
+                          {`Every ${opt.label}`}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+
+                {/* Focus Prompt Input */}
+                <TextInput
+                  testID="live-vision-prompt-input"
+                  value={focusPrompt}
+                  onChangeText={setFocusPrompt}
+                  placeholder="Ask Live Vision what to watch for..."
+                  placeholderTextColor="#A1A1AA"
+                  style={styles.promptInput}
+                  returnKeyType="done"
+                />
+
+                {/* Action Footer */}
+                <View style={styles.footerActions}>
+                  {liveAudioService?.isSupported?.() ? (
+                    <Pressable
+                      testID="live-vision-speak-btn"
+                      onPress={() => {
+                        const next = !speakAloud;
+                        setSpeakAloud(next);
+                        if (!next) {
+                          liveAudioService.stopSpeakingMessage?.().catch(() => {});
+                        }
+                      }}
+                      style={[styles.secondaryBtn, speakAloud ? styles.secondaryBtnActive : null]}
+                    >
+                      <SpeakerIcon color="#FFFFFF" size={14} />
+                      <Text style={styles.secondaryBtnText}>
+                        {speakAloud ? 'Voice On' : 'Muted'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+
+                  <Pressable
+                    testID="live-vision-toggle-btn"
+                    disabled={permissionState !== 'granted'}
+                    onPress={handleToggleRunning}
+                    style={[
+                      styles.primaryCtaBtn,
+                      styles.ctaFlex,
+                      isRunning ? styles.pauseOutlineBtn : styles.solidWhiteBtn,
+                      permissionState !== 'granted' ? styles.disabledBtn : null,
+                    ]}
+                  >
+                    {isAnalyzingFrame && !captionText ? (
+                      <ActivityIndicator size="small" color={isRunning ? '#FFFFFF' : '#090A0D'} />
+                    ) : null}
+                    <Text style={isRunning ? styles.primaryCtaText : styles.solidWhiteBtnText}>
+                      {isRunning ? 'Pause Live Vision' : 'Start Live Vision'}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
+          </ScrollView>
         </View>
       </View>
     </Modal>
@@ -518,9 +518,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 10,
     borderRadius: 999,
-    backgroundColor: '#2563EB',
+    backgroundColor: '#FFFFFF',
   },
-  fallbackActionText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  fallbackActionText: { color: '#090A0D', fontSize: 13, fontWeight: '700' },
   topOverlay: {
     position: 'absolute',
     top: 0,
@@ -532,7 +532,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 10,
   },
-  topBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  topBadgeRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0 },
   livePill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -540,23 +540,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(12,13,16,0.72)',
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.2)',
+    borderColor: 'rgba(255,255,255,0.22)',
   },
   livePillActive: {
-    borderColor: 'rgba(34,197,94,0.7)',
-    backgroundColor: 'rgba(6,78,59,0.7)',
+    borderColor: 'rgba(255,255,255,0.52)',
+    backgroundColor: 'rgba(255,255,255,0.16)',
   },
   liveDot: { width: 7, height: 7, borderRadius: 3.5 },
   livePillText: { color: '#FFFFFF', fontSize: 11, fontWeight: '800', letterSpacing: 0.6 },
   modelLabel: { color: '#F3F4F6', fontSize: 12, fontWeight: '600', flexShrink: 1 },
-  topBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  topBtnRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   iconPillBtn: {
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(12,13,16,0.72)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.25)',
   },
@@ -565,7 +565,7 @@ const styles = StyleSheet.create({
     width: 34,
     height: 34,
     borderRadius: 17,
-    backgroundColor: 'rgba(0,0,0,0.6)',
+    backgroundColor: 'rgba(12,13,16,0.72)',
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.25)',
     alignItems: 'center',
@@ -576,15 +576,20 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
+    maxHeight: '52%',
     borderTopLeftRadius: 22,
     borderTopRightRadius: 22,
+    borderTopWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
     paddingHorizontal: 16,
     paddingTop: 14,
+  },
+  bottomPanelScroll: {
     gap: 10,
   },
   unsupportedCard: { gap: 10, paddingVertical: 6 },
   unsupportedTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
-  unsupportedBody: { color: '#D1D5DB', fontSize: 13.5, lineHeight: 19 },
+  unsupportedBody: { color: '#D4D4D8', fontSize: 13.5, lineHeight: 19 },
   captionBox: {
     borderRadius: 14,
     borderWidth: 1,
@@ -594,22 +599,27 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   captionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  captionTitle: { color: '#93C5FD', fontSize: 11.5, fontWeight: '700', letterSpacing: 0.4 },
-  metricsText: { color: '#9CA3AF', fontSize: 11, fontWeight: '600' },
+  captionTitle: { color: '#D4D4D8', fontSize: 11.5, fontWeight: '700', letterSpacing: 0.4, textTransform: 'uppercase' },
+  metricsText: { color: '#A1A1AA', fontSize: 11, fontWeight: '600' },
   captionScroll: { maxHeight: 84 },
   captionText: { color: '#F9FAFB', fontSize: 14, lineHeight: 20 },
   saveObsBtn: { alignSelf: 'flex-start', paddingTop: 2 },
-  saveObsText: { color: '#38BDF8', fontSize: 12, fontWeight: '700' },
+  saveObsText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', textDecorationLine: 'underline' },
   chipsRow: { gap: 8, paddingVertical: 2 },
   chipBtn: {
     borderRadius: 999,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.22)',
+    borderColor: 'rgba(255,255,255,0.20)',
     backgroundColor: 'rgba(255,255,255,0.08)',
     paddingHorizontal: 11,
     paddingVertical: 6,
   },
+  chipBtnActive: {
+    borderColor: '#FFFFFF',
+    backgroundColor: '#FFFFFF',
+  },
   chipText: { color: '#F3F4F6', fontSize: 12, fontWeight: '600' },
+  chipTextActive: { color: '#090A0D' },
   promptInput: {
     borderRadius: 12,
     borderWidth: 1,
@@ -628,8 +638,13 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.25)',
+    backgroundColor: 'rgba(255,255,255,0.06)',
     paddingHorizontal: 14,
     paddingVertical: 12,
+  },
+  secondaryBtnActive: {
+    borderColor: 'rgba(255,255,255,0.55)',
+    backgroundColor: 'rgba(255,255,255,0.16)',
   },
   secondaryBtnText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
   primaryCtaBtn: {
@@ -641,6 +656,15 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     paddingHorizontal: 16,
   },
+  ctaFlex: { flex: 1 },
+  solidWhiteBtn: { backgroundColor: '#FFFFFF' },
+  solidWhiteBtnText: { color: '#090A0D', fontSize: 14, fontWeight: '700' },
+  pauseOutlineBtn: {
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.45)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+  },
+  disabledBtn: { opacity: 0.5 },
   primaryCtaText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
 });
 

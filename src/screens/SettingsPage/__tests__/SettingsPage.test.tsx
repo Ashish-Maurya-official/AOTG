@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Dimensions } from 'react-native';
+import { Alert, Dimensions, Text } from 'react-native';
 import { configureStore } from '@reduxjs/toolkit';
 import { Provider } from 'react-redux';
 import ReactTestRenderer, { act, ReactTestInstance } from 'react-test-renderer';
@@ -120,6 +120,7 @@ const mockGetThermalStatus = jest.fn(async () => ({
   isSevere: false,
 }));
 const mockUnloadModel = jest.fn(async () => true);
+const mockResetConversation = jest.fn(async () => true);
 jest.mock('../../../services/llmService', () => ({
   __esModule: true,
   default: {
@@ -131,6 +132,7 @@ jest.mock('../../../services/llmService', () => ({
     getThermalStatus: () => mockGetThermalStatus(),
     onThermalStateChanged: jest.fn(() => () => {}),
     unloadModel: () => mockUnloadModel(),
+    resetConversation: () => mockResetConversation(),
   },
 }));
 
@@ -188,6 +190,7 @@ import llmReducer, {
 import themeReducer from '../../../store/slices/themeSlice';
 import liveTalkReducer from '../../../store/slices/liveTalkSlice';
 import personalizationReducer from '../../../store/slices/personalizationSlice';
+import palReducer from '../../../store/slices/palSlice';
 
 function createTestStore() {
   const store = configureStore({
@@ -196,6 +199,7 @@ function createTestStore() {
       theme: themeReducer,
       liveTalk: liveTalkReducer,
       personalization: personalizationReducer,
+      pal: palReducer,
     },
   });
   store.dispatch(
@@ -252,12 +256,34 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     const initialText = collectText(tree.root);
     // All 6 category titles exist
     expect(initialText).toContain('Appearance');
-    expect(initialText).toContain('Personalization & Memory');
+    expect(initialText).toContain('Personalization and memory');
+    expect(initialText).toContain('Reasoning and context');
     expect(initialText).toContain('AI Engine & Inference');
     expect(initialText).toContain('Voice & Hands-Free Assistant');
     expect(initialText).toContain('Online Tools');
-    expect(initialText).toContain('Storage, Data & Privacy');
+    expect(initialText).toContain('Data and privacy');
     expect(initialText).not.toContain('Android Accessibility Service');
+
+    // Every category heading uses consistent typography without auto-shrinking
+    const headingTitles = tree.root
+      .findAllByType(Text)
+      .filter(
+        node =>
+          typeof node.props?.children === 'string' &&
+          [
+            'Appearance',
+            'Personalization and memory',
+            'Reasoning and context',
+            'AI Engine & Inference',
+            'Voice & Hands-Free Assistant',
+            'Online Tools',
+            'Data and privacy',
+          ].includes(node.props.children),
+      );
+    expect(headingTitles.length).toBe(7);
+    headingTitles.forEach(node => {
+      expect(node.props.adjustsFontSizeToFit).toBeUndefined();
+    });
 
     // Default expanded state shows AI Engine controls
     expect(tree.root.findByProps({ testID: 'settings-category-body-engine' }).props.accessibilityElementsHidden).toBe(false);
@@ -442,6 +468,12 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     expect(colStyle.flex).toBe(1);
     expect(colStyle.minWidth).toBe(0);
 
+    const persText = collectText(tree.root);
+    expect(persText).toContain('Preferred name');
+    expect(persText).toContain('Assistant profiles');
+    expect(persText).toContain('General assistant');
+    expect(persText).toContain('In use');
+
     // Update name, role, and custom instructions, then save
     act(() => {
       tree.root.findByProps({ testID: 'personalization-name-input' }).props.onChangeText('Ashish');
@@ -508,6 +540,8 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
 
     expect(collectText(tree.root)).toContain('512.0 MB');
+    expect(collectText(tree.root)).toContain('Export chats');
+    expect(collectText(tree.root)).toContain('Export personalization data');
 
     await act(async () => {
       tree.root.findByProps({ accessibilityLabel: 'Clear App Cache' }).props.onPress();
@@ -587,6 +621,47 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     expect(mockUnloadModel).toHaveBeenCalledTimes(1);
     expect(store.getState().llm.loadedModelId).toBeNull();
 
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('renders non-redundant Reasoning & Context section for thinking mode and live context reset', async () => {
+    const store = createTestStore();
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} initialCategory="generation" />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const generationBody = tree.root.findByProps({ testID: 'settings-category-body-generation' });
+    expect(generationBody.props.accessibilityElementsHidden).toBe(false);
+    expect(generationBody.findAllByProps({ accessibilityLabel: 'Quick Temperature 0.2' })).toHaveLength(0);
+    expect(generationBody.findAllByProps({ accessibilityLabel: 'Quick Cap 4K' })).toHaveLength(0);
+    expect(generationBody.findAllByProps({ accessibilityLabel: 'Quick Tone Concise' })).toHaveLength(0);
+
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Quick Thinking On' }).props.onPress();
+    });
+    expect(store.getState().llm.inferencePrefs.thinkingEnabled).toBe(true);
+
+    act(() => {
+      tree.root.findByProps({ accessibilityLabel: 'Clear temporary context' }).props.onPress();
+    });
+    expect(mockResetConversation).toHaveBeenCalledTimes(1);
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Temporary context cleared',
+      'The assistant cleared its temporary cache and will rebuild context with your next message.',
+    );
+
+    alertSpy.mockRestore();
     act(() => {
       tree.unmount();
     });

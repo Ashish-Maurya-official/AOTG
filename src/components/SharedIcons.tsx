@@ -103,43 +103,6 @@ export const ThinkingIcon = memo(({ color, size = 24 }: { color: string; size?: 
     </View>
 ));
 
-export const SpeakerIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-    <View style={{ width: size, height: size, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' }}>
-        <View
-            style={{
-                width: size * 0.28,
-                height: size * 0.42,
-                backgroundColor: color,
-                borderRadius: 1,
-            }}
-        />
-        <View
-            style={{
-                width: 0,
-                height: 0,
-                marginLeft: -size * 0.08,
-                borderRightWidth: size * 0.32,
-                borderTopWidth: size * 0.28,
-                borderBottomWidth: size * 0.28,
-                borderRightColor: color,
-                borderTopColor: 'transparent',
-                borderBottomColor: 'transparent',
-            }}
-        />
-        <View
-            style={{
-                width: size * 0.22,
-                height: size * 0.56,
-                marginLeft: size * 0.08,
-                borderRightWidth: 1.7,
-                borderColor: color,
-                borderTopRightRadius: size * 0.3,
-                borderBottomRightRadius: size * 0.3,
-            }}
-        />
-    </View>
-));
-
 
 const styles = StyleSheet.create({
     // Menu Icon

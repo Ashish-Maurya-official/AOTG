@@ -162,7 +162,7 @@ jest.mock('../../services/chatStorageService', () => ({
         messages: [],
     })),
     exportSelectedSessionsArchiveJson: jest.fn(async (ids: string[]) =>
-        JSON.stringify({ format: 'aotg_backup_v1', sessionCount: ids.length, sessions: [] }),
+        JSON.stringify({ format: 'chat_backup_v1', sessionCount: ids.length, sessions: [] }),
     ),
     subscribeSessionChanges: jest.fn(() => () => {}),
 }));
@@ -712,6 +712,11 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         });
         expect(mockExportSelectedSessionsArchiveJson).toHaveBeenCalledWith(
             expect.arrayContaining(['s-yesterday']),
+        );
+        expect(shareSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                title: expect.stringMatching(/^\d+ chats?$/),
+            }),
         );
 
         // Footer personalization shortcut triggers navigation after drawer closes

@@ -800,7 +800,7 @@ export function createSession(
 function buildSessionsArchiveEnvelope(sessions: ChatSession[]): string {
   return JSON.stringify(
     {
-      format: 'aotg_backup_v1',
+      format: 'chat_backup_v1',
       exportedAt: Date.now(),
       sessionCount: sessions.length,
       sessions,
@@ -864,14 +864,19 @@ export async function duplicateSession(sessionId: string): Promise<ChatSession |
 export async function importSessionsArchiveJson(
   rawJson: string,
 ): Promise<{ importedCount: number; skippedCount: number }> {
-  const parsed = JSON.parse(rawJson);
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('This file doesn’t contain a list of chats. Choose a chat backup and try again.');
+  }
   const rawList = Array.isArray(parsed)
     ? parsed
     : Array.isArray(parsed?.sessions)
       ? parsed.sessions
       : null;
   if (!rawList) {
-    throw new Error('Invalid AOTG backup JSON: expected a sessions array.');
+    throw new Error('This file doesn’t contain a list of chats. Choose a chat backup and try again.');
   }
   let importedCount = 0;
   let skippedCount = 0;

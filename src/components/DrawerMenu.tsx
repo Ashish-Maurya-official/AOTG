@@ -1256,7 +1256,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         try {
             const archiveJson = await exportSelectedSessionsArchiveJson(ids);
             await Share.share({
-                title: `AOTG Chats (${ids.length})`,
+                title: `${ids.length} ${ids.length === 1 ? 'chat' : 'chats'}`,
                 message: archiveJson,
             });
             setIsSelectionMode(false);
@@ -1956,10 +1956,11 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                 onPress={handleBulkDelete}
                                 style={[
                                     styles.bulkActionBtn,
+                                    themeStyles.pillSubtle,
                                     styles.bulkActionDangerBtn,
                                     selectedSessionIds.size === 0 ? styles.bulkActionDisabled : null,
                                 ]}>
-                                <Text style={[styles.bulkActionBtnText, styles.bulkActionDangerText]}>
+                                <Text style={[styles.bulkActionBtnText, themeStyles.primaryText]}>
                                     Delete ({selectedSessionIds.size})
                                 </Text>
                             </Pressable>
@@ -2573,6 +2574,7 @@ const styles = StyleSheet.create({
     },
     filterPillsRow: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
         gap: 6,
         marginTop: 7,
@@ -2728,12 +2730,8 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
     },
     bulkActionDangerBtn: {
-        backgroundColor: 'rgba(239, 68, 68, 0.14)',
         borderWidth: 1,
-        borderColor: 'rgba(239, 68, 68, 0.35)',
-    },
-    bulkActionDangerText: {
-        color: '#EF4444',
+        borderColor: 'rgba(161, 161, 170, 0.45)',
     },
     bulkActionBtnText: {
         fontSize: 12,

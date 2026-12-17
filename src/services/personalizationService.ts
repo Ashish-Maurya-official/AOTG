@@ -25,7 +25,7 @@ export interface UserPersonalizationState {
 }
 
 export interface MemoryExportBundle {
-  format: 'aotg.personalization.v1';
+  format: 'personalization_backup_v1' | 'aotg.personalization.v1';
   schemaVersion: 1;
   exportedAt: number;
   profile: {
@@ -49,7 +49,7 @@ export interface ExtractedMemoryPayload {
 
 export const PERSONALIZATION_STORAGE_KEY = '@aotg/personalization_v1';
 export const PERSONALIZATION_SCHEMA_VERSION = 1;
-export const MEMORY_EXPORT_FORMAT = 'aotg.personalization.v1';
+export const MEMORY_EXPORT_FORMAT = 'personalization_backup_v1';
 export const MAX_MEMORIES = 32;
 export const MAX_MEMORY_CHARS = 120;
 export const MAX_DISPLAY_NAME_CHARS = 40;
@@ -458,7 +458,11 @@ export function parsePersonalizationImport(rawJson: string): MemoryExportBundle 
   try {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    if (parsed.format !== MEMORY_EXPORT_FORMAT || parsed.schemaVersion !== 1) {
+    const supportedFormat =
+      parsed.format === MEMORY_EXPORT_FORMAT || parsed.format === 'aotg.personalization.v1'
+        ? parsed.format
+        : null;
+    if (!supportedFormat || parsed.schemaVersion !== 1) {
       return null;
     }
     const profileRaw =
@@ -479,7 +483,7 @@ export function parsePersonalizationImport(rawJson: string): MemoryExportBundle 
         ? parsed.exportedAt
         : Date.now();
     return {
-      format: MEMORY_EXPORT_FORMAT,
+      format: supportedFormat,
       schemaVersion: 1,
       exportedAt,
       profile: {

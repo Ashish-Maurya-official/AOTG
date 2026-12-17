@@ -79,8 +79,9 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
 
     store.dispatch(hydratePals({ activePalId: 'nonexistent', customPals: [] }));
     expect(store.getState().pal.activePalId).toBe(BUILT_IN_PALS[0].id);
+    expect(BUILT_IN_PALS[0].name).toBe('General assistant');
 
-    // Rich roleplay fields + JSON export/import round-trip + AI draft parser
+    // Rich roleplay fields + JSON export/import round-trip + legacy compatibility + AI draft parser
     store.dispatch(
       upsertCustomPal({
         id: 'pal_rp_test',
@@ -103,9 +104,22 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
     expect(buildPalEffectiveSystemPrompt(rp)).toContain('Your Role: Lead Detective');
     expect(buildPalEffectiveSystemPrompt(rp)).toContain('Respond sharply in character.');
     const exportedJson = exportPalPresetJson(rp);
+    expect(JSON.parse(exportedJson).format).toBe('assistant_profile_v1');
     const parsedImport = parseImportedPalJson(exportedJson);
     expect(parsedImport.kind).toBe('roleplay');
     expect(parsedImport.suggestedPrompts).toEqual(['Inspect the ledger', 'Check alibi timelines']);
+
+    // Legacy export format & error cases
+    const legacyProfile = parseImportedPalJson(
+      JSON.stringify({ format: 'aotg_pal_v1', name: 'Legacy Helper', systemPrompt: 'Be helpful.' }),
+    );
+    expect(legacyProfile.name).toBe('Legacy Helper');
+    expect(() => parseImportedPalJson('{invalid')).toThrow(
+      'This file isn’t valid JSON. Check the file or choose another one.',
+    );
+    expect(() => parseImportedPalJson(JSON.stringify({ systemPrompt: 'Missing name' }))).toThrow(
+      'This profile needs a name. Add one to the file and try again.',
+    );
 
     const drafted = parseDraftedPalJson(
       '```json\n{"description":"Code helper","systemPrompt":"Write Rust safely.","greeting":"Hi!","suggestedPrompts":["Check ownership"]}\n```',
@@ -136,17 +150,25 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
     expect(mockSetItem).not.toHaveBeenCalled();
 
     const archiveJson = await exportAllSessionsArchiveJson();
+    expect(JSON.parse(archiveJson).format).toBe('chat_backup_v1');
     expect(archiveJson).toContain('Regular persistent question');
     expect(archiveJson).not.toContain('Secret incognito prompt');
 
     clearIncognitoSessions();
     expect(isIncognitoSessionId(incognito.id)).toBe(false);
 
-    // Clear fallback store and re-import archive
+    // Clear fallback store and re-import archive (supports both new and legacy formats)
     resetMemoryStoreForTesting();
     asyncStore.clear();
     const res = await importSessionsArchiveJson(archiveJson);
     expect(res.importedCount).toBe(1);
+    const legacyRes = await importSessionsArchiveJson(
+      JSON.stringify({ format: 'aotg_backup_v1', sessions: [regular] }),
+    );
+    expect(legacyRes.importedCount).toBe(1);
+    await expect(importSessionsArchiveJson(JSON.stringify({ hello: 'world' }))).rejects.toThrow(
+      'This file doesn’t contain a list of chats. Choose a chat backup and try again.',
+    );
     const restored = await loadSessions();
     expect(restored.some((s) => s.id === regular.id)).toBe(true);
 

@@ -21,41 +21,55 @@ const AboutModal: React.FC<AboutModalProps> = ({
   onClose,
   onReplayOnboarding,
 }) => {
-  const { colors } = useTheme();
+  const { mode } = useTheme();
+  const isDark = mode === 'dark';
   if (!visible) return null;
+
+  const dialogBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(255, 255, 255, 0.96)';
+  const subBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)';
+  const borderColor = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.11)';
+  const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+  const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
+  const solidBg = isDark ? '#FFFFFF' : '#090A0D';
+  const solidInk = isDark ? '#090A0D' : '#FFFFFF';
 
   return (
     <Modal visible transparent animationType="fade" onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <View style={[styles.backdrop, { backgroundColor: isDark ? 'rgba(0,0,0,0.68)' : 'rgba(9,10,13,0.40)' }]}>
         <View
           testID="about-modal-card"
-          style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}
+          style={[styles.card, { backgroundColor: dialogBg, borderColor }]}
         >
           <View style={styles.header}>
             <View style={styles.titleCol}>
-              <Text style={[styles.title, { color: colors.text }]}>About AOTG</Text>
-              <Text style={[styles.sub, { color: colors.secondaryText }]}>
+              <Text style={[styles.title, { color: primaryInk }]}>About this app</Text>
+              <Text style={[styles.sub, { color: secondaryInk }]}>
                 Version 1.0 (Build 1) · Local-First AI Assistant
               </Text>
             </View>
-            <Pressable onPress={onClose} hitSlop={8} accessibilityLabel="Close About">
-              <CloseIcon color={colors.secondaryText} size={16} />
+            <Pressable
+              onPress={onClose}
+              hitSlop={8}
+              accessibilityLabel="Close About"
+              style={[styles.closeBtn, { borderColor, backgroundColor: subBg }]}
+            >
+              <CloseIcon color={primaryInk} size={14} />
             </Pressable>
           </View>
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-            <View style={[styles.block, { borderColor: colors.border }]}>
-              <Text style={[styles.blockTitle, { color: colors.text }]}>On-Device Stack</Text>
-              <Text style={[styles.blockBody, { color: colors.secondaryText }]}>
+            <View style={[styles.block, { borderColor, backgroundColor: subBg }]}>
+              <Text style={[styles.blockTitle, { color: primaryInk }]}>On-Device Stack</Text>
+              <Text style={[styles.blockBody, { color: secondaryInk }]}>
                 Primary Inference: Google LiteRT-LM 0.20.0 (NPU / GPU / CPU){'\n'}
                 Voice &amp; Audio: Oboe Duplex Engine, WebRTC AEC3, Silero VAD, Sherpa-ONNX &amp; Phonon TTS{'\n'}
                 Privacy: Encrypted Keystore tokens, Incognito mode, backup exclusion enabled
               </Text>
             </View>
 
-            <View style={[styles.block, { borderColor: colors.border }]}>
-              <Text style={[styles.blockTitle, { color: colors.text }]}>Open-Source Notices</Text>
-              <Text style={[styles.blockBody, { color: colors.secondaryText }]}>
+            <View style={[styles.block, { borderColor, backgroundColor: subBg }]}>
+              <Text style={[styles.blockTitle, { color: primaryInk }]}>Open-Source Notices</Text>
+              <Text style={[styles.blockBody, { color: secondaryInk }]}>
                 Built with React Native, React Navigation/Redux Toolkit, Google LiteRT-LM,
                 MediaPipe/CameraX, Sherpa-ONNX, and Silero VAD under their respective open-source licenses.
               </Text>
@@ -68,9 +82,9 @@ const AboutModal: React.FC<AboutModalProps> = ({
               onClose();
               onReplayOnboarding();
             }}
-            style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
+            style={[styles.primaryBtn, { backgroundColor: solidBg }]}
           >
-            <Text style={styles.primaryBtnText}>Replay Welcome Guide</Text>
+            <Text style={[styles.primaryBtnText, { color: solidInk }]}>Replay Welcome Guide</Text>
           </Pressable>
         </View>
       </View>
@@ -96,7 +110,15 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  titleCol: { flex: 1 },
+  titleCol: { flex: 1, minWidth: 0 },
+  closeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: { fontSize: 18, fontWeight: '800' },
   sub: { fontSize: 12, marginTop: 2 },
   scroll: { flexGrow: 0 },
@@ -105,7 +127,7 @@ const styles = StyleSheet.create({
   blockTitle: { fontSize: 13, fontWeight: '700' },
   blockBody: { fontSize: 12, lineHeight: 18 },
   primaryBtn: { borderRadius: 12, paddingVertical: 11, alignItems: 'center' },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' },
+  primaryBtnText: { fontSize: 13.5, fontWeight: '700' },
 });
 
 export default memo(AboutModal);

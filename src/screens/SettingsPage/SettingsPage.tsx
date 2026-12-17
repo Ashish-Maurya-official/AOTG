@@ -48,15 +48,21 @@ import {
     setResponseTone,
     setTemperature,
     setThermalGuard,
+    setThinkingEnabled,
     setTopK,
     setTopP,
     setUnloadOnBackground,
     unloadModel,
 } from '../../store/slices/llmSlice';
-import { hydratePersonalization } from '../../store/slices/personalizationSlice';
+import {
+    hydratePersonalization,
+    importPersonalizationBundle,
+} from '../../store/slices/personalizationSlice';
 import {
     DEFAULT_PERSONALIZATION_STATE,
     loadPersonalizationState,
+    parsePersonalizationImport,
+    serializePersonalizationExport,
     type UserPersonalizationState,
 } from '../../services/personalizationService';
 import { formatPersonalizationContext } from '../../prompts/contextBuilders';
@@ -93,6 +99,7 @@ import { areToolsAvailable, getToolsEnabled, subscribeToolsEnabled } from '../..
 export type SettingsCategoryId =
     | 'appearance'
     | 'personalization'
+    | 'generation'
     | 'engine'
     | 'voice'
     | 'agent'
@@ -225,6 +232,20 @@ const CategoryIcon = memo(({ id, color }: { id: CategoryId; color: string }) => 
                         strokeWidth={1.8}
                         strokeLinecap="round"
                     />
+                </Svg>
+            );
+        case 'generation':
+            return (
+                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
+                    <Path
+                        d="M4 6h16M4 12h16M4 18h16"
+                        stroke={color}
+                        strokeWidth={1.8}
+                        strokeLinecap="round"
+                    />
+                    <Circle cx={9} cy={6} r={2} fill={color} />
+                    <Circle cx={15} cy={12} r={2} fill={color} />
+                    <Circle cx={10} cy={18} r={2} fill={color} />
                 </Svg>
             );
         case 'engine':
@@ -379,8 +400,7 @@ const GlassCategorySection = memo(
                         </View>
                         <Text
                             numberOfLines={1}
-                            adjustsFontSizeToFit
-                            minimumFontScale={0.86}
+                            ellipsizeMode="tail"
                             style={[styles.categoryTitle, titleStyle]}>
                             {title}
                         </Text>
@@ -595,6 +615,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const selectedContextCap = inferencePrefs.contextCap;
     const temperature = inferencePrefs.temperature;
+    const thinkingEnabled = Boolean(inferencePrefs.thinkingEnabled);
     const topK = inferencePrefs.topK ?? null;
     const topP = inferencePrefs.topP ?? null;
     const documentChunkSize = inferencePrefs.documentChunkSize;
@@ -879,6 +900,23 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         [dispatch, personalization, syncAssistantInstructions],
     );
 
+    const handleToggleThinking = useCallback(
+        (nextEnabled: boolean) => {
+            dispatch(setThinkingEnabled(nextEnabled));
+        },
+        [dispatch],
+    );
+
+    const handleResetLiveContext = useCallback(() => {
+        if (typeof LLMService.resetConversation === 'function') {
+            LLMService.resetConversation().catch(() => {});
+        }
+        notifyAlert(
+            'Temporary context cleared',
+            'The assistant cleared its temporary cache and will rebuild context with your next message.',
+        );
+    }, []);
+
     const handleSelectChunkSize = useCallback(
         (chunkTokens: number) => {
             dispatch(setDocumentChunkSize(chunkTokens));
@@ -1008,7 +1046,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         try {
             const payload = await exportAllSessionsArchiveJson();
             await Share.share({
-                title: 'AOTG Chat Backup (JSON)',
+                title: 'Chat backup (JSON)',
                 message: payload,
             });
         } catch (err: any) {
@@ -1040,9 +1078,57 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
             );
         } catch (err: any) {
             if (err?.code === 'OPERATION_CANCELED') return;
-            notifyAlert('Backup Import Failed', err?.message || 'Invalid backup file.');
+            notifyAlert(
+                'Couldn’t import chats',
+                err?.message || 'This file doesn’t contain a list of chats. Choose a chat backup and try again.',
+            );
         }
     }, []);
+
+    const handleExportPersonalizationJson = useCallback(async () => {
+        try {
+            const bundle = serializePersonalizationExport(personalization);
+            await Share.share({
+                title: 'Personalization backup (JSON)',
+                message: JSON.stringify(bundle, null, 2),
+            });
+        } catch (err: any) {
+            notifyAlert('Export Failed', err?.message || 'Could not export personalization backup.');
+        }
+    }, [personalization]);
+
+    const handleImportPersonalizationJson = useCallback(async () => {
+        try {
+            const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
+            const pickedList = await picker.pick({
+                type: [picker.types.allFiles],
+                allowMultiSelection: false,
+            });
+            const file = pickedList?.[0];
+            if (!file?.uri) return;
+            const response = await fetch(file.uri);
+            const rawJson = await response.text();
+            const parsed = parsePersonalizationImport(rawJson);
+            if (!parsed) {
+                notifyAlert(
+                    'Couldn’t import personalization data',
+                    'Choose a personalization backup in JSON format.',
+                );
+                return;
+            }
+            dispatch(importPersonalizationBundle({ bundle: parsed, mode: 'merge' }));
+            notifyAlert(
+                'Personalization imported',
+                `Imported ${parsed.memories.length} memor${parsed.memories.length === 1 ? 'y' : 'ies'}.`,
+            );
+        } catch (err: any) {
+            if (err?.code === 'OPERATION_CANCELED') return;
+            notifyAlert(
+                'Couldn’t import personalization data',
+                'Choose a personalization backup in JSON format.',
+            );
+        }
+    }, [dispatch]);
 
     const ambientColors = useMemo(
         () =>
@@ -1173,6 +1259,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const personalizationSummaryPill = personalization.enabled
         ? `${personalization.memories.length} Saved`
         : 'Off';
+    const generationSummaryPill = thinkingEnabled ? 'Think On' : 'Think Off';
     const vramLabel =
         selectedContextCap === 2048
             ? '~0.8 GB'
@@ -1267,13 +1354,38 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
                             {t('appLanguageHint')}
                         </Text>
-                        <MonochromeSegmentedPills
-                            options={LANGUAGE_OPTIONS}
-                            selectedKey={currentLocale}
-                            onSelect={handleSelectLocale}
-                            isDark={isDark}
-                            accessibilityLabel={t('appLanguageTitle')}
-                        />
+                        <View
+                            style={styles.languageGrid}
+                            accessibilityRole="radiogroup"
+                            accessibilityLabel={t('appLanguageTitle')}>
+                            {LANGUAGE_OPTIONS.map(opt => {
+                                const selected = opt.key === currentLocale;
+                                return (
+                                    <Pressable
+                                        key={opt.key}
+                                        testID={`settings-locale-${opt.key}`}
+                                        onPress={() => handleSelectLocale(opt.key)}
+                                        accessibilityRole="radio"
+                                        accessibilityState={{ selected }}
+                                        accessibilityLabel={opt.label}
+                                        style={[
+                                            styles.languageTile,
+                                            selected ? monochromeTheme.pillActive : monochromeTheme.pillIdle,
+                                        ]}>
+                                        <Text
+                                            numberOfLines={1}
+                                            style={[
+                                                styles.languageTileText,
+                                                selected
+                                                    ? monochromeTheme.invertedPrimaryText
+                                                    : monochromeTheme.primaryText,
+                                            ]}>
+                                            {opt.label}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
                     </GlassCategorySection>
 
                     {/* 2. Personalization & Cross-Session Memory */}
@@ -1293,7 +1405,76 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         <PersonalizationSettingsSection isDark={isDark} isTablet={isTablet} />
                     </GlassCategorySection>
 
-                    {/* 3. AI Engine & Inference */}
+                    {/* 3. Reasoning & Context */}
+                    <GlassCategorySection
+                        id="generation"
+                        title={t('catGeneration')}
+                        summaryPill={generationSummaryPill}
+                        defaultExpanded={initialCategory === 'generation'}
+                        isDark={isDark}
+                        cardStyle={monochromeTheme.cardBase}
+                        cardExpandedStyle={monochromeTheme.cardExpanded}
+                        iconBoxStyle={monochromeTheme.subSurfaceBox}
+                        titleStyle={monochromeTheme.primaryText}
+                        pillStyle={monochromeTheme.pillIdle}
+                        pillTextStyle={monochromeTheme.secondaryText}
+                        dividerStyle={monochromeTheme.dividerLine}>
+                        <View style={styles.metricHeaderRow}>
+                            <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                                Thinking Mode
+                            </Text>
+                            <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
+                                {thinkingEnabled ? 'On' : 'Off'}
+                            </Text>
+                        </View>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Show internal step-by-step reasoning traces on supported models
+                        </Text>
+                        <View style={styles.tempWrapRow}>
+                            {BOOLEAN_TOGGLE_OPTIONS.map(opt => {
+                                const selected = thinkingEnabled === (opt.key === 'on');
+                                return (
+                                    <Pressable
+                                        key={`quick-think-${opt.key}`}
+                                        onPress={() => handleToggleThinking(opt.key === 'on')}
+                                        accessibilityRole="radio"
+                                        accessibilityState={{ selected }}
+                                        accessibilityLabel={`Quick Thinking ${opt.label}`}
+                                        style={[
+                                            styles.tempChip,
+                                            selected ? monochromeTheme.pillActive : monochromeTheme.pillIdle,
+                                        ]}>
+                                        <Text
+                                            style={[
+                                                styles.tempChipText,
+                                                selected
+                                                    ? monochromeTheme.invertedPrimaryText
+                                                    : monochromeTheme.secondaryText,
+                                            ]}>
+                                            {opt.label}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Clears the temporary model cache without deleting messages. The assistant will rebuild context on your next message.
+                        </Text>
+                        <Pressable
+                            onPress={handleResetLiveContext}
+                            accessibilityRole="button"
+                            accessibilityLabel="Clear temporary context"
+                            style={[styles.purgeButton, monochromeTheme.pillIdle]}>
+                            <ReloadIcon size={15} color={iconInk} />
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                Clear temporary context
+                            </Text>
+                        </Pressable>
+                    </GlassCategorySection>
+
+                    {/* 4. AI Engine & Inference */}
                     <GlassCategorySection
                         id="engine"
                         title={t('catEngine')}
@@ -1652,6 +1833,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
                         dividerStyle={monochromeTheme.dividerLine}>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Manage storage, back up your chats, and review your privacy settings.
+                        </Text>
+
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
                                 History &amp; Personal Memories
@@ -1660,6 +1845,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                                 {savedChatCount} {savedChatCount === 1 ? 'Chat' : 'Chats'} · {personalization.memories.length} {personalization.memories.length === 1 ? 'Memory' : 'Memories'}
                             </Text>
                         </View>
+
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Manage storage, back up your chats, and review your privacy settings.
+                        </Text>
 
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
@@ -1670,6 +1859,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                                 {downloadedModelCount === 1 ? 'Model' : 'Models'})
                             </Text>
                         </View>
+
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Manage storage, back up your chats, and review your privacy settings.
+                        </Text>
 
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
@@ -1696,23 +1889,57 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             </Pressable>
                         </View>
 
+                        <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                            Chat backup
+                        </Text>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Save your chats as a JSON file you can import later.
+                        </Text>
+
                         <Pressable
                             onPress={handleExportBackupJson}
                             accessibilityRole="button"
-                            accessibilityLabel="Export Chats Backup JSON"
+                            accessibilityLabel="Export chats"
                             style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
                             <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Export Chats Backup (JSON)
+                                Export chats
                             </Text>
                         </Pressable>
 
                         <Pressable
                             onPress={handleImportBackupJson}
                             accessibilityRole="button"
-                            accessibilityLabel="Import Chats Backup JSON"
+                            accessibilityLabel="Import chats"
                             style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
                             <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Import Chats Backup (JSON)
+                                Import chats
+                            </Text>
+                        </Pressable>
+
+                        <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                            Personalization backup
+                        </Text>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            Save a copy of your personalization data as a JSON file.
+                        </Text>
+
+                        <Pressable
+                            onPress={handleExportPersonalizationJson}
+                            accessibilityRole="button"
+                            accessibilityLabel="Export personalization data"
+                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                Export personalization data
+                            </Text>
+                        </Pressable>
+
+                        <Pressable
+                            onPress={handleImportPersonalizationJson}
+                            accessibilityRole="button"
+                            accessibilityLabel="Import personalization data"
+                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                                Import personalization data
                             </Text>
                         </Pressable>
 
@@ -1795,10 +2022,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 function openPrivacyPolicy() {
     const summary = 'Chats, attachments and personal memories are stored locally. Purging chats keeps memories. Downloads, web tools and requested remote images contact external services. OCR runs locally and ML Kit sends usage metrics. Optional external speech recognition can send audio to your speech provider. Android speech synthesis may process replies remotely. Reports include your chosen reason and edited excerpt.';
     if (!serviceConfigured) {
-        notifyAlert('AOTG privacy policy', summary + ' The public policy and reporting service are not connected in this build.', [{ text: 'OK' }]);
+        notifyAlert('Privacy policy', summary + ' The public policy and reporting service are not connected in this build.', [{ text: 'OK' }]);
         return;
     }
-    Linking.openURL(PRIVACY_URL).catch(() => notifyAlert('AOTG privacy policy', summary, [{ text: 'OK' }]));
+    Linking.openURL(PRIVACY_URL).catch(() => notifyAlert('Privacy policy', summary, [{ text: 'OK' }]));
 }
 
 export default memo(SettingsPage);
@@ -1922,6 +2149,7 @@ const styles = StyleSheet.create({
         borderWidth: 1,
         paddingHorizontal: 10,
         paddingVertical: 4,
+        maxWidth: 112,
     },
     summaryBadgeText: {
         fontSize: 10,
@@ -2105,5 +2333,24 @@ const styles = StyleSheet.create({
     },
     pressScale: {
         transform: [{ scale: 0.965 }],
+    },
+    languageGrid: {
+        flexDirection: 'row',
+        flexWrap: 'wrap',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    languageTile: {
+        width: '48.2%',
+        borderRadius: 12,
+        borderWidth: 1,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    languageTileText: {
+        fontSize: 13,
+        fontWeight: '600',
     },
 });

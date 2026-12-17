@@ -1,5 +1,4 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReportResponse from './ReportResponse';
 import {
   AppState,
   Dimensions,
@@ -47,6 +46,7 @@ import LiveIcon from '../static/images/SVG/LiveIcon';
 import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import DeleteIcon from '../static/images/SVG/DeleteIcon';
 import ReloadIcon from '../static/images/SVG/ReloadIcon';
+import SpeakerIcon from '../static/images/SVG/SpeakerIcon';
 import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
 import GroupedSourcesBar from './GroupedSourcesBar';
@@ -227,18 +227,6 @@ const AutoRouteGlyph = memo(({ color, size = 18 }: { color: string; size?: numbe
   </Svg>
 ));
 
-const SpeakerGlyph = memo(({ color, size = 18 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="M15.5 8.5a5 5 0 010 7m2.8-9.8a9 9 0 010 12.6M5.6 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.6l4.7-4.7c.6-.6 1.7-.2 1.7.7v14c0 .9-1.1 1.3-1.7.7L5.6 15z"
-      stroke={color}
-      strokeWidth={1.9}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </Svg>
-));
-
 const EarpieceGlyph = memo(({ color, size = 18 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <Path
@@ -294,7 +282,7 @@ const RouteDeviceGlyph = memo(
       case 'earpiece':
         return <EarpieceGlyph color={color} size={size} />;
       default:
-        return <SpeakerGlyph color={color} size={size} />;
+        return <SpeakerIcon color={color} size={size} />;
     }
   }
 );
@@ -644,7 +632,7 @@ const CaptionItem = memo(
     return (
       <Reanimated.View entering={TURN_ENTERING} style={[styles.assistantEditorialBlock, assistantSurfaceStyle]}>
         <Text style={[styles.transcriptKicker, metaTextStyle]}>
-          {turn.wasInterrupted ? 'AOTG · STOPPED' : 'AOTG'}
+          {turn.wasInterrupted ? 'Assistant · Stopped' : 'Assistant'}
         </Text>
         <Text style={[styles.transcriptBody, isTablet ? styles.transcriptBodyTablet : null, textStyle]}>
           <InlineText
@@ -653,7 +641,6 @@ const CaptionItem = memo(
             onPressCitation={handlePressCitation}
           />
         </Text>
-        {turn.isFinal && <ReportResponse text={bodyText} />}
         {groupedSources.length > 0 ? (
           <GroupedSourcesBar
             sources={groupedSources}
@@ -1945,7 +1932,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       () => (
         <View style={styles.sheetHeader}>
           <View style={styles.sheetTitleRow}>
-            <SpeakerGlyph color={primaryInk} size={20} />
+            <SpeakerIcon color={primaryInk} size={20} />
             <Text style={[styles.sheetTitle, dynamicStyles.primaryText]}>Audio Output</Text>
           </View>
           <ScalePressable
@@ -2398,7 +2385,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                             ))}
                           </View>
                           <Text style={[styles.transcriptKicker, dynamicStyles.secondaryText]}>
-                            AOTG · THINKING
+                            Assistant · Thinking
                           </Text>
                         </View>
                       </Reanimated.View>
@@ -2410,7 +2397,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                         style={[styles.assistantEditorialBlock, dynamicStyles.assistantEditorial]}>
                         <View style={styles.liveKickerRow}>
                           <Text style={[styles.transcriptKicker, dynamicStyles.secondaryText]}>
-                            {isSpeaking ? 'AOTG · SPEAKING' : 'AOTG'}
+                            {isSpeaking ? 'Assistant · Speaking' : 'Assistant'}
                           </Text>
                         </View>
                         <Text

@@ -396,11 +396,11 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
     const handleAutoDraftPalWithAi = useCallback(async () => {
       const topic = (palNameDraft.trim() || palDescDraft.trim()).trim();
       if (!topic) {
-        notifyAlert('Enter a Persona Name', 'Type a persona name or short concept first so the model can draft it.');
+        notifyAlert('Couldn’t create a draft', 'Try describing the assistant’s role and one task it should help with.');
         return;
       }
       if (typeof LLMService?.isModelLoaded !== 'function' || typeof LLMService?.routeTurn !== 'function') {
-        notifyAlert('Model Unavailable', 'Load a local LiteRT-LM model first to auto-draft personas.');
+        notifyAlert('Model Unavailable', 'Load a local LiteRT-LM model first to auto-draft profiles.');
         return;
       }
       const loaded = await LLMService.isModelLoaded().catch(() => false);
@@ -410,8 +410,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
       }
       setIsDraftingWithAi(true);
       try {
-        const prompt = `Draft a concise ${palKindDraft} AI persona JSON for "${topic}"${palDescDraft.trim() ? ` (${palDescDraft.trim()})` : ''}. Return strict JSON keys: description (1 sentence), systemPrompt (2-3 actionable instructions), greeting (1 friendly welcome sentence), suggestedPrompts (array of 3 short starter questions).`;
-        const sys = 'You generate compact JSON persona profiles. Output ONLY valid JSON matching {"description":"...","systemPrompt":"...","greeting":"...","suggestedPrompts":["...","...","..."]}.';
+        const prompt = `Draft a concise ${palKindDraft === 'roleplay' ? 'role-play' : 'assistant'} profile JSON for "${topic}"${palDescDraft.trim() ? ` (${palDescDraft.trim()})` : ''}. Return strict JSON keys: description (1 sentence), systemPrompt (2-3 actionable instructions), greeting (1 friendly welcome sentence), suggestedPrompts (array of 3 short starter questions).`;
+        const sys = 'You generate compact JSON assistant profiles. Output ONLY valid JSON matching {"description":"...","systemPrompt":"...","greeting":"...","suggestedPrompts":["...","...","..."]}.';
         const raw = await LLMService.routeTurn(prompt, sys);
         const drafted = parseDraftedPalJson(raw, topic);
         setPalDescDraft(drafted.description);
@@ -420,8 +420,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         if (drafted.suggestedPrompts.length > 0) {
           setPalPromptsDraft(drafted.suggestedPrompts.join('\n'));
         }
-      } catch (err: any) {
-        notifyAlert('Auto-Draft Failed', err?.message || 'Could not generate persona draft.');
+      } catch {
+        notifyAlert('Couldn’t create a draft', 'Try describing the assistant’s role and one task it should help with.');
       } finally {
         setIsDraftingWithAi(false);
       }
@@ -430,9 +430,9 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
     const handleSharePal = useCallback(async (pal: PalPreset) => {
       try {
         const payload = exportPalPresetJson(pal);
-        await Share.share({ title: `${pal.name} Persona`, message: payload });
+        await Share.share({ title: `Assistant profile · ${pal.name}`, message: payload });
       } catch (err: any) {
-        notifyAlert('Export Failed', err?.message || 'Could not share persona JSON.');
+        notifyAlert('Export Failed', err?.message || 'Could not share profile JSON.');
       }
     }, []);
 
@@ -449,18 +449,25 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         const rawJson = await response.text();
         const parsed = parseImportedPalJson(rawJson);
         dispatch(upsertCustomPal(parsed));
-        notifyAlert('Persona Imported', `Added "${parsed.name}" to your custom Pals.`);
+        notifyAlert('Profile imported', `“${parsed.name}” is ready to use.`);
       } catch (err: any) {
         if (err?.code === 'OPERATION_CANCELED') return;
-        notifyAlert('Import Failed', err?.message || 'Invalid persona JSON file.');
+        notifyAlert(
+          'Couldn’t import profile',
+          err?.message || 'This file isn’t valid JSON. Check the file or choose another one.',
+        );
       }
     }, [dispatch]);
 
     const handleCreatePal = useCallback(() => {
       const cleanName = palNameDraft.trim();
       const cleanPrompt = palPromptDraft.trim();
-      if (!cleanName || (!cleanPrompt && palKindDraft !== 'roleplay')) {
-        notifyAlert('Missing Details', 'Provide a persona name and system instruction.');
+      if (!cleanName) {
+        notifyAlert('Profile name required', 'Enter a profile name.');
+        return;
+      }
+      if (!cleanPrompt && palKindDraft !== 'roleplay') {
+        notifyAlert('Instructions required', 'Describe what the assistant should do and how it should respond.');
         return;
       }
       const starterList = palPromptsDraft
@@ -472,7 +479,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         upsertCustomPal({
           ...(editingPalId ? { id: editingPalId } : {}),
           name: cleanName,
-          description: palDescDraft.trim() || 'Custom persona',
+          description: palDescDraft.trim() || 'Custom profile',
           systemPrompt: cleanPrompt || `Stay in character as ${palAiRoleDraft.trim() || cleanName}.`,
           kind: palKindDraft,
           ...(palGreetingDraft.trim() ? { greeting: palGreetingDraft.trim() } : {}),
@@ -556,6 +563,10 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
     return (
       <View style={styles.root}>
+        <Text style={[styles.controlHint, { color: palette.secondaryText }]}>
+          Choose how the assistant responds and what it remembers about you.
+        </Text>
+
         {/* Master Personalization Toggle */}
         <View style={styles.toggleRow}>
           <View style={styles.toggleTextCol}>
@@ -599,16 +610,19 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
         <View style={[styles.divider, { backgroundColor: palette.divider }]} />
 
-        {/* Name & About You */}
+        {/* Preferred Name & About You */}
         <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
-          Your Name
+          Preferred name
+        </Text>
+        <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
+          What should the assistant call you?
         </Text>
         <TextInput
           testID="personalization-name-input"
           value={nameDraft}
           onChangeText={setNameDraft}
           onEndEditing={commitProfileDrafts}
-          placeholder="How should AOTG address you?"
+          placeholder="Enter your name or nickname"
           placeholderTextColor={palette.secondaryText}
           maxLength={MAX_DISPLAY_NAME_CHARS}
           style={[
@@ -860,49 +874,50 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
         <View style={[styles.divider, { backgroundColor: palette.divider }]} />
 
-        {/* Personas / Pals */}
-        <View style={styles.memoriesHeader}>
-          <View style={styles.toggleTextCol}>
-            <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
-              Personas &amp; Pals
-            </Text>
-            <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
-              Assistant/Roleplay personas, starter prompts, and JSON presets
-            </Text>
-          </View>
-          <View style={styles.palHeaderActions}>
-            <Pressable
-              onPress={handleImportPalJson}
-              accessibilityRole="button"
-              accessibilityLabel="Import Persona JSON"
-              style={[
-                styles.addMemoryPill,
-                {
-                  backgroundColor: palette.pillBg,
-                  borderColor: palette.pillBorder,
-                },
-              ]}>
-              <Text style={[styles.addMemoryText, { color: palette.primaryText }]}>
-                Import
-              </Text>
-            </Pressable>
-            <Pressable
-              onPress={handleOpenNewPal}
-              accessibilityRole="button"
-              accessibilityLabel="New Persona"
-              style={[
-                styles.addMemoryPill,
-                {
-                  backgroundColor: palette.activePillBg,
-                  borderColor: palette.activePillBg,
-                },
-              ]}>
-              <Text style={[styles.addMemoryText, { color: palette.activePillText }]}>
-                + New Pal
-              </Text>
-            </Pressable>
-          </View>
+        {/* Assistant profiles */}
+        <View style={styles.toggleTextCol}>
+          <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
+            Assistant profiles
+          </Text>
+          <Text style={[styles.controlHint, { color: palette.secondaryText }]}>
+            Create profiles for different tasks, each with its own tone and instructions.
+          </Text>
         </View>
+        <View style={styles.palActionsBar}>
+          <Pressable
+            onPress={handleImportPalJson}
+            accessibilityRole="button"
+            accessibilityLabel="Import profile"
+            style={[
+              styles.addMemoryPill,
+              {
+                backgroundColor: palette.pillBg,
+                borderColor: palette.pillBorder,
+              },
+            ]}>
+            <Text style={[styles.addMemoryText, { color: palette.primaryText }]}>
+              Import profile
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={handleOpenNewPal}
+            accessibilityRole="button"
+            accessibilityLabel="New profile"
+            style={[
+              styles.addMemoryPill,
+              {
+                backgroundColor: palette.activePillBg,
+                borderColor: palette.activePillBg,
+              },
+            ]}>
+            <Text style={[styles.addMemoryText, { color: palette.activePillText }]}>
+              + New profile
+            </Text>
+          </Pressable>
+        </View>
+        <Text style={[styles.controlHint, { color: palette.secondaryText }]}>
+          Import a profile from a JSON file, or export any saved profile as JSON.
+        </Text>
 
         <View style={styles.memoriesList}>
           {allPals.map((pal) => {
@@ -929,7 +944,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     </Text>
                     {pal.kind === 'roleplay' ? (
                       <View style={[styles.categoryBadge, { backgroundColor: palette.pillBg, borderColor: palette.pillBorder }]}>
-                        <Text style={[styles.categoryBadgeText, { color: palette.secondaryText }]}>RP</Text>
+                        <Text style={[styles.categoryBadgeText, { color: palette.secondaryText }]}>Role-play</Text>
                       </View>
                     ) : null}
                     {isSelected ? (
@@ -942,7 +957,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                           },
                         ]}>
                         <Text style={[styles.categoryBadgeText, { color: palette.activePillText }]}>
-                          ACTIVE
+                          In use
                         </Text>
                       </View>
                     ) : null}
@@ -956,12 +971,12 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     onPress={() => handleSharePal(pal)}
                     hitSlop={8}
                     accessibilityRole="button"
-                    accessibilityLabel={`Export ${pal.name}`}
+                    accessibilityLabel={`Export profile ${pal.name}`}
                     style={[
                       styles.smallPillBtn,
                       { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
                     ]}>
-                    <Text style={[styles.smallPillText, { color: palette.secondaryText }]}>JSON</Text>
+                    <Text style={[styles.smallPillText, { color: palette.secondaryText }]}>Export profile</Text>
                   </Pressable>
                   {!pal.isBuiltIn ? (
                     <>
@@ -1010,21 +1025,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
               ]}>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: palette.primaryText }]}>
-                  {editingPalId ? 'Edit Persona' : 'New Custom Persona'}
+                  {editingPalId ? 'Edit profile' : 'New profile'}
                 </Text>
-                <Pressable
-                  onPress={handleAutoDraftPalWithAi}
-                  disabled={isDraftingWithAi}
-                  style={[
-                    styles.smallPillBtn,
-                    { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
-                  ]}>
-                  {isDraftingWithAi ? (
-                    <ActivityIndicator size="small" color={palette.primaryText} />
-                  ) : (
-                    <Text style={[styles.smallPillText, { color: palette.primaryText }]}>Auto-Draft AI</Text>
-                  )}
-                </Pressable>
                 <Pressable
                   onPress={() => setPalModalVisible(false)}
                   style={[
@@ -1035,20 +1037,26 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                 </Pressable>
               </View>
               <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.palModalScroll}>
+                <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
+                  Profile type
+                </Text>
                 <MonochromeSegmentedPills
                   options={[
                     { key: 'assistant' as PalKind, label: 'Assistant' },
-                    { key: 'roleplay' as PalKind, label: 'Roleplay' },
+                    { key: 'roleplay' as PalKind, label: 'Role-play' },
                   ]}
                   selectedKey={palKindDraft}
                   onSelect={setPalKindDraft}
                   isDark={isDark}
-                  accessibilityLabel="Persona Kind"
+                  accessibilityLabel="Profile type"
                 />
+                <Text style={[styles.controlLabel, styles.fieldSpacing, { color: palette.primaryText }]}>
+                  Profile name
+                </Text>
                 <TextInput
                   value={palNameDraft}
                   onChangeText={setPalNameDraft}
-                  placeholder="Persona name (e.g. Kotlin Reviewer)"
+                  placeholder="e.g., Kotlin Reviewer"
                   placeholderTextColor={palette.secondaryText}
                   style={[
                     styles.textInput,
@@ -1059,10 +1067,13 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     },
                   ]}
                 />
+                <Text style={[styles.controlLabel, styles.fieldSpacing, { color: palette.primaryText }]}>
+                  Description
+                </Text>
                 <TextInput
                   value={palDescDraft}
                   onChangeText={setPalDescDraft}
-                  placeholder="Short description"
+                  placeholder="Reviews Kotlin code for bugs and suggests fixes."
                   placeholderTextColor={palette.secondaryText}
                   style={[
                     styles.textInput,
@@ -1113,10 +1124,31 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     />
                   </View>
                 ) : null}
+                <View style={styles.labelCountRow}>
+                  <Text style={[styles.controlLabel, styles.shrinkLabel, { color: palette.primaryText }]}>
+                    Instructions
+                  </Text>
+                  <Pressable
+                    onPress={handleAutoDraftPalWithAi}
+                    disabled={isDraftingWithAi}
+                    style={[
+                      styles.smallPillBtn,
+                      { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
+                    ]}>
+                    {isDraftingWithAi ? (
+                      <ActivityIndicator size="small" color={palette.primaryText} />
+                    ) : (
+                      <Text style={[styles.smallPillText, { color: palette.primaryText }]}>Draft with AI</Text>
+                    )}
+                  </Pressable>
+                </View>
+                <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
+                  Describe what the assistant should do and how it should respond.
+                </Text>
                 <TextInput
                   value={palPromptDraft}
                   onChangeText={setPalPromptDraft}
-                  placeholder="System instruction..."
+                  placeholder="Flag bugs first. Explain each issue briefly, then suggest the smallest fix."
                   placeholderTextColor={palette.secondaryText}
                   multiline
                   style={[
@@ -1143,10 +1175,16 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     },
                   ]}
                 />
+                <Text style={[styles.controlLabel, styles.fieldSpacing, { color: palette.primaryText }]}>
+                  Conversation starters
+                </Text>
+                <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
+                  Add prompts you can use to start a new chat.
+                </Text>
                 <TextInput
                   value={palPromptsDraft}
                   onChangeText={setPalPromptsDraft}
-                  placeholder="Starter prompt chips (one per line, max 4)"
+                  placeholder="Review this function for potential bugs."
                   placeholderTextColor={palette.secondaryText}
                   multiline
                   style={[
@@ -1230,7 +1268,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     styles.modalActionBtn,
                     { backgroundColor: palette.activePillBg, borderColor: palette.activePillBg },
                   ]}>
-                  <Text style={[styles.modalActionText, { color: palette.activePillText }]}>Save Pal</Text>
+                  <Text style={[styles.modalActionText, { color: palette.activePillText }]}>Save profile</Text>
                 </Pressable>
               </View>
             </View>
@@ -1403,8 +1441,16 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
+  palActionsBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    alignItems: 'center',
+    marginBottom: 8,
+  },
   iconActionsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 6,
   },
   iconActionBtn: {
@@ -1495,11 +1541,6 @@ const styles = StyleSheet.create({
   modalActionText: {
     fontSize: 12.5,
     fontWeight: '700',
-  },
-  palHeaderActions: {
-    flexDirection: 'row',
-    gap: 6,
-    alignItems: 'center',
   },
   palAccentDot: {
     width: 8,

@@ -69,7 +69,7 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
 }) => {
   const dispatch = useDispatch();
   const insets = useSafeAreaInsets();
-  const { colors, mode: themeMode } = useTheme();
+  const { mode: themeMode } = useTheme();
   const isDark = themeMode === 'dark';
 
   const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
@@ -294,380 +294,403 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
   const usedPct =
     totalRam > 0 ? Math.min(100, Math.max(0, Math.round(((totalRam - availRam) / totalRam) * 100))) : 0;
 
+  const sheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
+  const cardBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.86)';
+  const subBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.045)';
+  const borderColor = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.10)';
+  const destructiveBorder = isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.28)';
+  const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+  const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
+  const solidBg = isDark ? '#FFFFFF' : '#090A0D';
+  const solidInk = isDark ? '#090A0D' : '#FFFFFF';
+  const handleBg = isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.18)';
+
   return (
     <Modal
       visible={visible}
+      transparent
       animationType="slide"
-      presentationStyle="pageSheet"
       onRequestClose={onClose}
     >
-      <View
-        style={[
-          styles.container,
-          {
-            backgroundColor: colors.background,
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingBottom: Math.max(insets.bottom + 12, 16),
-          },
-        ]}
-      >
-        {/* Header */}
-        <View style={styles.headerRow}>
-          <View style={styles.headerTitleCol}>
-            <Text style={[styles.headerTitle, { color: colors.text }]}>
-              Benchmarks &amp; Diagnostics
-            </Text>
-            <Text style={[styles.headerSub, { color: colors.secondaryText }]}>
-              LiteRT-LM native profiling · Keep-awake enabled during runs
-            </Text>
-          </View>
-          <Pressable
-            testID="diag-close-btn"
-            onPress={onClose}
-            accessibilityRole="button"
-            accessibilityLabel="Close Diagnostics"
-            style={[styles.closeBtn, { borderColor: colors.border, backgroundColor: colors.card }]}
-          >
-            <CloseIcon color={colors.text} size={15} />
-          </Pressable>
-        </View>
-
-        {/* Segmented Tab Switcher */}
-        <View style={[styles.tabBar, { backgroundColor: colors.card, borderColor: colors.border }]}>
-          <Pressable
-            testID="diag-tab-benchmarks"
-            onPress={() => setActiveTab('benchmarks')}
-            style={[
-              styles.tabItem,
-              activeTab === 'benchmarks' ? { backgroundColor: colors.primary } : null,
-            ]}
-          >
-            <Text
-              style={[
-                styles.tabLabel,
-                { color: activeTab === 'benchmarks' ? '#FFFFFF' : colors.secondaryText },
-              ]}
-            >
-              Benchmarks
-            </Text>
-          </Pressable>
-          <Pressable
-            testID="diag-tab-diagnostics"
-            onPress={() => setActiveTab('diagnostics')}
-            style={[
-              styles.tabItem,
-              activeTab === 'diagnostics' ? { backgroundColor: colors.primary } : null,
-            ]}
-          >
-            <Text
-              style={[
-                styles.tabLabel,
-                { color: activeTab === 'diagnostics' ? '#FFFFFF' : colors.secondaryText },
-              ]}
-            >
-              Device Diagnostics
-            </Text>
-          </Pressable>
-        </View>
-
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
+      <View style={[styles.backdrop, { backgroundColor: isDark ? 'rgba(0,0,0,0.68)' : 'rgba(9,10,13,0.40)' }]}>
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: sheetBg,
+              borderColor,
+              paddingBottom: Math.max(insets.bottom + 12, 18),
+            },
+          ]}
         >
-          {activeTab === 'benchmarks' ? (
-            <>
-              <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <Text style={[styles.sectionTitle, { color: colors.text }]}>Target Model</Text>
-                {downloadedChatModels.length === 0 ? (
-                  <Text style={[styles.emptyHint, { color: colors.secondaryText }]}>
-                    Download at least one chat model first to run native benchmarks.
-                  </Text>
-                ) : (
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.pillsWrap}
-                  >
-                    {downloadedChatModels.map((m) => {
-                      const active = selectedModel?.id === m.id;
+          <View style={styles.handleWrap}>
+            <View style={[styles.handleBar, { backgroundColor: handleBg }]} />
+          </View>
+          {/* Header */}
+          <View style={styles.headerRow}>
+            <View style={styles.headerTitleCol}>
+              <Text style={[styles.headerTitle, { color: primaryInk }]}>
+                Benchmarks &amp; Diagnostics
+              </Text>
+              <Text style={[styles.headerSub, { color: secondaryInk }]}>
+                LiteRT-LM native profiling · Keep-awake enabled during runs
+              </Text>
+            </View>
+            <Pressable
+              testID="diag-close-btn"
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close Diagnostics"
+              style={[styles.closeBtn, { borderColor, backgroundColor: subBg }]}
+            >
+              <CloseIcon color={primaryInk} size={15} />
+            </Pressable>
+          </View>
+
+          {/* Segmented Tab Switcher */}
+          <View style={[styles.tabBar, { backgroundColor: subBg, borderColor }]}>
+            <Pressable
+              testID="diag-tab-benchmarks"
+              onPress={() => setActiveTab('benchmarks')}
+              style={[
+                styles.tabItem,
+                activeTab === 'benchmarks' ? { backgroundColor: solidBg } : null,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.tabLabel,
+                  { color: activeTab === 'benchmarks' ? solidInk : secondaryInk },
+                ]}
+              >
+                Benchmarks
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="diag-tab-diagnostics"
+              onPress={() => setActiveTab('diagnostics')}
+              style={[
+                styles.tabItem,
+                activeTab === 'diagnostics' ? { backgroundColor: solidBg } : null,
+              ]}
+            >
+              <Text
+                style={[
+                  styles.tabLabel,
+                  { color: activeTab === 'diagnostics' ? solidInk : secondaryInk },
+                ]}
+              >
+                Device Diagnostics
+              </Text>
+            </Pressable>
+          </View>
+
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+          >
+            {activeTab === 'benchmarks' ? (
+              <>
+                <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
+                  <Text style={[styles.sectionTitle, { color: primaryInk }]}>Target Model</Text>
+                  {downloadedChatModels.length === 0 ? (
+                    <Text style={[styles.emptyHint, { color: secondaryInk }]}>
+                      Download at least one chat model first to run native benchmarks.
+                    </Text>
+                  ) : (
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.pillsWrap}
+                    >
+                      {downloadedChatModels.map((m) => {
+                        const active = selectedModel?.id === m.id;
+                        return (
+                          <Pressable
+                            key={m.id}
+                            onPress={() => setSelectedBenchModelId(m.id)}
+                            style={[
+                              styles.pillBtn,
+                              {
+                                borderColor: active ? solidBg : borderColor,
+                                backgroundColor: active ? solidBg : subBg,
+                              },
+                            ]}
+                          >
+                            <Text style={[styles.pillText, { color: active ? solidInk : primaryInk }]}>
+                              {m.name}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  )}
+
+                  <Text style={[styles.sectionTitle, styles.sectionSpaced, { color: primaryInk }]}>Backend</Text>
+                  <View style={styles.pillsRow}>
+                    {backendOptions.map((backend) => {
+                      const active = selectedBenchBackend === backend;
                       return (
                         <Pressable
-                          key={m.id}
-                          onPress={() => setSelectedBenchModelId(m.id)}
+                          key={backend}
+                          onPress={() => setSelectedBenchBackend(backend)}
                           style={[
                             styles.pillBtn,
                             {
-                              borderColor: active ? colors.primary : colors.border,
-                              backgroundColor: active
-                                ? (isDark ? 'rgba(255,255,255,0.12)' : 'rgba(17,24,39,0.08)')
-                                : 'transparent',
+                              borderColor: active ? solidBg : borderColor,
+                              backgroundColor: active ? solidBg : subBg,
                             },
                           ]}
                         >
-                          <Text style={[styles.pillText, { color: colors.text }]}>
-                            {m.name}
+                          <Text style={[styles.pillText, { color: active ? solidInk : primaryInk }]}>{backend}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <Text style={[styles.sectionTitle, styles.sectionSpaced, { color: primaryInk }]}>
+                    Workload Preset
+                  </Text>
+                  <View style={styles.pillsRow}>
+                    {BENCHMARK_PRESETS.map((p) => {
+                      const active = presetId === p.id;
+                      return (
+                        <Pressable
+                          key={p.id}
+                          testID={`bench-preset-${p.id}`}
+                          onPress={() => setPresetId(p.id)}
+                          style={[
+                            styles.pillBtn,
+                            {
+                              borderColor: active ? solidBg : borderColor,
+                              backgroundColor: active ? solidBg : subBg,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.pillText, { color: active ? solidInk : primaryInk }]}>
+                            {p.label} ({p.prefillTokens}/{p.decodeTokens})
                           </Text>
                         </Pressable>
                       );
                     })}
-                  </ScrollView>
-                )}
+                    <Pressable
+                      testID="bench-preset-custom"
+                      onPress={() => setPresetId('custom')}
+                      style={[
+                        styles.pillBtn,
+                        {
+                          borderColor: presetId === 'custom' ? solidBg : borderColor,
+                          backgroundColor: presetId === 'custom' ? solidBg : subBg,
+                        },
+                      ]}
+                    >
+                      <Text style={[styles.pillText, { color: presetId === 'custom' ? solidInk : primaryInk }]}>
+                        Custom
+                      </Text>
+                    </Pressable>
+                  </View>
 
-                <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 6 }]}>Backend</Text>
-                <View style={styles.pillsRow}>
-                  {backendOptions.map((backend) => {
-                    const active = selectedBenchBackend === backend;
-                    return (
-                      <Pressable
-                        key={backend}
-                        onPress={() => setSelectedBenchBackend(backend)}
-                        style={[
-                          styles.pillBtn,
-                          {
-                            borderColor: active ? colors.primary : colors.border,
-                            backgroundColor: active
-                              ? (isDark ? 'rgba(255,255,255,0.12)' : 'rgba(17,24,39,0.08)')
-                              : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text style={[styles.pillText, { color: colors.text }]}>{backend}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                  {presetId === 'custom' ? (
+                    <View style={styles.customInputsRow}>
+                      <View style={styles.customInputCol}>
+                        <Text style={[styles.miniLabel, { color: secondaryInk }]}>Prefill Tokens</Text>
+                        <TextInput
+                          value={customPrefill}
+                          onChangeText={setCustomPrefill}
+                          keyboardType="number-pad"
+                          style={[styles.numInput, { color: primaryInk, borderColor, backgroundColor: subBg }]}
+                        />
+                      </View>
+                      <View style={styles.customInputCol}>
+                        <Text style={[styles.miniLabel, { color: secondaryInk }]}>Decode Tokens</Text>
+                        <TextInput
+                          value={customDecode}
+                          onChangeText={setCustomDecode}
+                          keyboardType="number-pad"
+                          style={[styles.numInput, { color: primaryInk, borderColor, backgroundColor: subBg }]}
+                        />
+                      </View>
+                    </View>
+                  ) : null}
 
-                <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 6 }]}>
-                  Workload Preset
-                </Text>
-                <View style={styles.pillsRow}>
-                  {BENCHMARK_PRESETS.map((p) => {
-                    const active = presetId === p.id;
-                    return (
-                      <Pressable
-                        key={p.id}
-                        testID={`bench-preset-${p.id}`}
-                        onPress={() => setPresetId(p.id)}
-                        style={[
-                          styles.pillBtn,
-                          {
-                            borderColor: active ? colors.primary : colors.border,
-                            backgroundColor: active
-                              ? (isDark ? 'rgba(255,255,255,0.12)' : 'rgba(17,24,39,0.08)')
-                              : 'transparent',
-                          },
-                        ]}
-                      >
-                        <Text style={[styles.pillText, { color: colors.text }]}>
-                          {p.label} ({p.prefillTokens}/{p.decodeTokens})
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
                   <Pressable
-                    testID="bench-preset-custom"
-                    onPress={() => setPresetId('custom')}
+                    testID="run-benchmark-suite-btn"
+                    disabled={!selectedModel || isRunningBenchmark}
+                    onPress={handleRunBenchmark}
                     style={[
-                      styles.pillBtn,
+                      styles.primaryBtn,
                       {
-                        borderColor: presetId === 'custom' ? colors.primary : colors.border,
-                        backgroundColor:
-                          presetId === 'custom'
-                            ? (isDark ? 'rgba(255,255,255,0.12)' : 'rgba(17,24,39,0.08)')
-                            : 'transparent',
+                        backgroundColor: solidBg,
+                        opacity: !selectedModel || isRunningBenchmark ? 0.55 : 1,
                       },
                     ]}
                   >
-                    <Text style={[styles.pillText, { color: colors.text }]}>Custom</Text>
+                    {isRunningBenchmark ? <ActivityIndicator size="small" color={solidInk} /> : null}
+                    <Text style={[styles.primaryBtnText, { color: solidInk }]}>
+                      {isRunningBenchmark ? 'Running Benchmark…' : 'Run Benchmark Suite'}
+                    </Text>
                   </Pressable>
                 </View>
 
-                {presetId === 'custom' ? (
-                  <View style={styles.customInputsRow}>
-                    <View style={styles.customInputCol}>
-                      <Text style={[styles.miniLabel, { color: colors.secondaryText }]}>Prefill Tokens</Text>
-                      <TextInput
-                        value={customPrefill}
-                        onChangeText={setCustomPrefill}
-                        keyboardType="number-pad"
-                        style={[styles.numInput, { color: colors.text, borderColor: colors.border }]}
-                      />
-                    </View>
-                    <View style={styles.customInputCol}>
-                      <Text style={[styles.miniLabel, { color: colors.secondaryText }]}>Decode Tokens</Text>
-                      <TextInput
-                        value={customDecode}
-                        onChangeText={setCustomDecode}
-                        keyboardType="number-pad"
-                        style={[styles.numInput, { color: colors.text, borderColor: colors.border }]}
-                      />
-                    </View>
+                {/* Benchmark Comparison History */}
+                <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={[styles.sectionTitle, { color: primaryInk }]}>
+                      Comparison History ({history.length})
+                    </Text>
+                    {history.length > 0 ? (
+                      <Pressable
+                        testID="bench-clear-history-btn"
+                        onPress={handleClearHistory}
+                        style={[styles.clearOutlineBtn, { borderColor: destructiveBorder, backgroundColor: subBg }]}
+                      >
+                        <Text style={[styles.clearOutlineText, { color: primaryInk }]}>Clear</Text>
+                      </Pressable>
+                    ) : null}
                   </View>
-                ) : null}
 
-                <Pressable
-                  testID="run-benchmark-suite-btn"
-                  disabled={!selectedModel || isRunningBenchmark}
-                  onPress={handleRunBenchmark}
-                  style={[
-                    styles.primaryBtn,
-                    {
-                      backgroundColor: colors.primary,
-                      opacity: !selectedModel || isRunningBenchmark ? 0.55 : 1,
-                    },
-                  ]}
-                >
-                  {isRunningBenchmark ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
-                  <Text style={styles.primaryBtnText}>
-                    {isRunningBenchmark ? 'Running Benchmark…' : 'Run Benchmark Suite'}
-                  </Text>
-                </Pressable>
-              </View>
-
-              {/* Benchmark Comparison History */}
-              <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={[styles.sectionTitle, { color: colors.text }]}>
-                    Comparison History ({history.length})
-                  </Text>
-                  {history.length > 0 ? (
-                    <Pressable testID="bench-clear-history-btn" onPress={handleClearHistory}>
-                      <Text style={{ color: '#EF4444', fontSize: 12, fontWeight: '700' }}>Clear</Text>
+                  {history.length === 0 ? (
+                    <Text style={[styles.emptyHint, { color: secondaryInk }]}>
+                      Run a benchmark across models or backends (NPU/GPU/CPU) to compare throughput and TTFT side by side.
+                    </Text>
+                  ) : (
+                    <View style={styles.historyList}>
+                      {history.map((item) => (
+                        <View
+                          key={item.id}
+                          style={[styles.historyRow, { borderColor, backgroundColor: subBg }]}
+                        >
+                          <View style={styles.historyTopRow}>
+                            <Text style={[styles.historyModel, { color: primaryInk }]} numberOfLines={1}>
+                              {item.modelName}
+                            </Text>
+                            <Text style={[styles.historyBadge, { color: secondaryInk }]}>
+                              {item.backend} · {item.prefillTokens}/{item.decodeTokens}
+                            </Text>
+                          </View>
+                          <Text style={[styles.historyMetrics, { color: secondaryInk }]}>
+                            Decode {item.decodeTokPerSec.toFixed(1)} tok/s · Prefill{' '}
+                            {item.prefillTokPerSec.toFixed(1)} tok/s · TTFT {item.ttftMs} ms
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              </>
+            ) : (
+              <>
+                {/* Device Memory & Disk */}
+                <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={[styles.sectionTitle, { color: primaryInk }]}>Memory &amp; Storage</Text>
+                    <Pressable onPress={refreshDiagnostics} disabled={isRefreshingDiag} hitSlop={8}>
+                      <ReloadIcon color={secondaryInk} size={15} />
                     </Pressable>
+                  </View>
+
+                  <View style={[styles.ramTrack, { backgroundColor: subBg }]}>
+                    <View
+                      style={[
+                        styles.ramFill,
+                        { width: `${usedPct}%`, backgroundColor: solidBg, opacity: usedPct > 85 ? 1 : 0.72 },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>System RAM (Free / Total)</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {fmtGB(availRam)} / {fmtGB(totalRam)} ({usedPct}% used)
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>Native C++ Heap</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {fmtMB(diagnostics?.nativeHeapAllocatedBytes ?? memSnapshot?.nativeHeapBytes)}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>Free Storage</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {fmtGB(freeDiskBytes ?? diagnostics?.freeDiskBytes)}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>Thermal Headroom</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {thermalInfo?.label || (thermalGuard ? 'Monitored' : 'Guard Off')}
+                    </Text>
+                  </View>
+
+                  <Pressable
+                    testID="diag-purge-ram-btn"
+                    onPress={handlePurgeAllocator}
+                    style={[styles.secondaryBtn, { borderColor, backgroundColor: subBg }]}
+                  >
+                    <Text style={[styles.secondaryBtnText, { color: primaryInk }]}>
+                      Purge Native Allocator RAM
+                    </Text>
+                  </Pressable>
+                  {purgeSummary ? (
+                    <Text style={[styles.purgeMsg, { color: primaryInk }]}>{purgeSummary}</Text>
                   ) : null}
                 </View>
 
-                {history.length === 0 ? (
-                  <Text style={[styles.emptyHint, { color: colors.secondaryText }]}>
-                    Run a benchmark across models or backends (NPU/GPU/CPU) to compare throughput and TTFT side by side.
-                  </Text>
-                ) : (
-                  <View style={styles.historyList}>
-                    {history.map((item) => (
-                      <View
-                        key={item.id}
-                        style={[styles.historyRow, { borderColor: colors.border }]}
-                      >
-                        <View style={styles.historyTopRow}>
-                          <Text style={[styles.historyModel, { color: colors.text }]} numberOfLines={1}>
-                            {item.modelName}
-                          </Text>
-                          <Text style={[styles.historyBadge, { color: colors.primary }]}>
-                            {item.backend} · {item.prefillTokens}/{item.decodeTokens}
-                          </Text>
-                        </View>
-                        <Text style={[styles.historyMetrics, { color: colors.secondaryText }]}>
-                          Decode {item.decodeTokPerSec.toFixed(1)} tok/s · Prefill{' '}
-                          {item.prefillTokPerSec.toFixed(1)} tok/s · TTFT {item.ttftMs} ms
-                        </Text>
-                      </View>
-                    ))}
+                {/* Compute / Hardware Identity */}
+                <View style={[styles.card, { backgroundColor: cardBg, borderColor }]}>
+                  <Text style={[styles.sectionTitle, { color: primaryInk }]}>Compute &amp; Runtime</Text>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>Device</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {diagnostics ? `${diagnostics.manufacturer} ${diagnostics.model}` : 'Local Device'}
+                    </Text>
                   </View>
-                )}
-              </View>
-            </>
-          ) : (
-            <>
-              {/* Device Memory & Disk */}
-              <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={[styles.sectionTitle, { color: colors.text }]}>Memory &amp; Storage</Text>
-                  <Pressable onPress={refreshDiagnostics} disabled={isRefreshingDiag} hitSlop={8}>
-                    <ReloadIcon color={colors.secondaryText} size={15} />
-                  </Pressable>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>SoC / Hardware</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {diagnostics?.socModel || diagnostics?.hardware || diagnostics?.board || '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>ABIs / CPU Cores</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {diagnostics ? `${diagnostics.abis} · ${diagnostics.cpuCores} cores` : '—'}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>OS / Runtime</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {diagnostics
+                        ? `Android ${diagnostics.androidVersion} (SDK ${diagnostics.sdkInt}) · LiteRT-LM 0.20.0`
+                        : 'LiteRT-LM 0.20.0'}
+                    </Text>
+                  </View>
                 </View>
-
-                <View style={[styles.ramTrack, { backgroundColor: colors.border }]}>
-                  <View
-                    style={[
-                      styles.ramFill,
-                      { width: `${usedPct}%`, backgroundColor: usedPct > 85 ? '#EF4444' : colors.primary },
-                    ]}
-                  />
-                </View>
-
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>System RAM (Free / Total)</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {fmtGB(availRam)} / {fmtGB(totalRam)} ({usedPct}% used)
-                  </Text>
-                </View>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>Native C++ Heap</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {fmtMB(diagnostics?.nativeHeapAllocatedBytes ?? memSnapshot?.nativeHeapBytes)}
-                  </Text>
-                </View>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>Free Storage</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {fmtGB(freeDiskBytes ?? diagnostics?.freeDiskBytes)}
-                  </Text>
-                </View>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>Thermal Headroom</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {thermalInfo?.label || (thermalGuard ? 'Monitored' : 'Guard Off')}
-                  </Text>
-                </View>
-
-                <Pressable
-                  testID="diag-purge-ram-btn"
-                  onPress={handlePurgeAllocator}
-                  style={[styles.secondaryBtn, { borderColor: colors.border }]}
-                >
-                  <Text style={[styles.secondaryBtnText, { color: colors.text }]}>
-                    Purge Native Allocator RAM
-                  </Text>
-                </Pressable>
-                {purgeSummary ? (
-                  <Text style={[styles.purgeMsg, { color: colors.primary }]}>{purgeSummary}</Text>
-                ) : null}
-              </View>
-
-              {/* Compute / Hardware Identity */}
-              <View style={[styles.card, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                <Text style={[styles.sectionTitle, { color: colors.text }]}>Compute &amp; Runtime</Text>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>Device</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {diagnostics ? `${diagnostics.manufacturer} ${diagnostics.model}` : 'Local Device'}
-                  </Text>
-                </View>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>SoC / Hardware</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {diagnostics?.socModel || diagnostics?.hardware || diagnostics?.board || '—'}
-                  </Text>
-                </View>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>ABIs / CPU Cores</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {diagnostics ? `${diagnostics.abis} · ${diagnostics.cpuCores} cores` : '—'}
-                  </Text>
-                </View>
-                <View style={styles.kvRow}>
-                  <Text style={[styles.kvKey, { color: colors.secondaryText }]}>OS / Runtime</Text>
-                  <Text style={[styles.kvVal, { color: colors.text }]}>
-                    {diagnostics
-                      ? `Android ${diagnostics.androidVersion} (SDK ${diagnostics.sdkInt}) · LiteRT-LM 0.20.0`
-                      : 'LiteRT-LM 0.20.0'}
-                  </Text>
-                </View>
-              </View>
-            </>
-          )}
-        </ScrollView>
+              </>
+            )}
+          </ScrollView>
+        </View>
       </View>
     </Modal>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 16 },
+  backdrop: { flex: 1, justifyContent: 'flex-end' },
+  sheet: {
+    height: '86%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  handleWrap: { alignItems: 'center', paddingBottom: 6 },
+  handleBar: { width: 40, height: 4, borderRadius: 2 },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  headerTitleCol: { flex: 1, paddingRight: 10 },
+  headerTitleCol: { flex: 1, minWidth: 0, paddingRight: 10 },
   headerTitle: { fontSize: 19, fontWeight: '800' },
   headerSub: { fontSize: 12, marginTop: 2 },
   closeBtn: {
@@ -677,6 +700,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   tabBar: {
     flexDirection: 'row',
@@ -693,6 +717,7 @@ const styles = StyleSheet.create({
   card: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 10 },
   cardHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   sectionTitle: { fontSize: 14, fontWeight: '700' },
+  sectionSpaced: { marginTop: 6 },
   emptyHint: { fontSize: 12.5, lineHeight: 18 },
   pillsWrap: { gap: 8, paddingVertical: 2 },
   pillsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -711,18 +736,20 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  primaryBtnText: { fontSize: 14, fontWeight: '700' },
+  clearOutlineBtn: { borderRadius: 999, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 3 },
+  clearOutlineText: { fontSize: 11.5, fontWeight: '700' },
   historyList: { gap: 8 },
   historyRow: { borderRadius: 12, borderWidth: 1, padding: 10, gap: 4 },
   historyTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  historyModel: { fontSize: 13, fontWeight: '700', flex: 1 },
-  historyBadge: { fontSize: 11.5, fontWeight: '700' },
+  historyModel: { fontSize: 13, fontWeight: '700', flex: 1, minWidth: 0 },
+  historyBadge: { fontSize: 11.5, fontWeight: '700', flexShrink: 0 },
   historyMetrics: { fontSize: 12 },
   ramTrack: { height: 8, borderRadius: 4, overflow: 'hidden' },
   ramFill: { height: '100%', borderRadius: 4 },
   kvRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  kvKey: { fontSize: 12.5 },
-  kvVal: { fontSize: 12.5, fontWeight: '700', flexShrink: 1, textAlign: 'right' },
+  kvKey: { fontSize: 12.5, flexShrink: 0, maxWidth: '46%' },
+  kvVal: { fontSize: 12.5, fontWeight: '700', flex: 1, minWidth: 0, textAlign: 'right' },
   secondaryBtn: {
     marginTop: 6,
     borderRadius: 12,

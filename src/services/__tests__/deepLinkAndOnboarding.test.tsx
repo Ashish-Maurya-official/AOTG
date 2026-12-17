@@ -92,7 +92,7 @@ describe('Deep Links, Welcome Onboarding & About Modal', () => {
     act(() => {
       tree.root.findByProps({ testID: 'onboarding-next-btn' }).props.onPress();
     });
-    expect(collectText(tree.root)).toContain('Pick a Model & Starter Persona');
+    expect(collectText(tree.root)).toContain('Set up your assistant');
 
     await act(async () => {
       tree.root.findByProps({ testID: 'onboarding-open-models-btn' }).props.onPress();

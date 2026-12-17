@@ -247,6 +247,7 @@ describe('personalizationService', () => {
     };
 
     const bundle = serializePersonalizationExport(state, 55555);
+    expect(MEMORY_EXPORT_FORMAT).toBe('personalization_backup_v1');
     expect(bundle.format).toBe(MEMORY_EXPORT_FORMAT);
     expect(bundle.schemaVersion).toBe(1);
     expect(bundle.exportedAt).toBe(55555);
@@ -258,6 +259,10 @@ describe('personalizationService', () => {
 
     const parsed = parsePersonalizationImport(JSON.stringify(bundle));
     expect(parsed).toEqual(bundle);
+
+    // Backward-compatible legacy bundle import
+    const legacyBundle = { ...bundle, format: 'aotg.personalization.v1' };
+    expect(parsePersonalizationImport(JSON.stringify(legacyBundle))).toEqual(legacyBundle);
 
     expect(parsePersonalizationImport('{bad')).toBeNull();
     expect(parsePersonalizationImport(JSON.stringify({ format: 'wrong', schemaVersion: 1 }))).toBeNull();

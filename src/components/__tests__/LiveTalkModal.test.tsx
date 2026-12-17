@@ -309,7 +309,7 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
 
     const thinkingCard = tree.root.findByProps({ testID: 'live-assistant-thinking-card' });
     expect(tree.root.findByProps({ testID: 'live-thinking-wave' })).toBeDefined();
-    expect(collectText(thinkingCard)).toContain('AOTG · THINKING');
+    expect(collectText(thinkingCard)).toContain('Assistant · Thinking');
 
     // Now simulate assistant speaking reply
     const speakingProps = createProps({
@@ -324,7 +324,7 @@ describe('LiveTalkModal Gemini Live Redesign', () => {
     });
     const assistantCard = tree.root.findByProps({ testID: 'live-assistant-streaming-card' });
     const assistantText = collectText(assistantCard);
-    expect(assistantText).toContain('AOTG · SPEAKING');
+    expect(assistantText).toContain('Assistant · Speaking');
     expect(assistantText).toContain('Start early Saturday toward Bhushi Dam.');
     act(() => {
       tree.unmount();

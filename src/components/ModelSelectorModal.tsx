@@ -2549,41 +2549,6 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                             <View style={styles.headerRightControls}>
                                 <Pressable
                                     hitSlop={8}
-                                    testID="models-api-server-btn"
-                                    onPress={() => setApiServerVisible(true)}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Open API Server Controls"
-                                    style={getImportBtnStyle}>
-                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
-                                        API
-                                    </Text>
-                                </Pressable>
-
-                                <Pressable
-                                    hitSlop={8}
-                                    testID="models-benchmark-suite-btn"
-                                    onPress={() => setBenchSuiteVisible(true)}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Open Benchmark Suite"
-                                    style={getImportBtnStyle}>
-                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
-                                        Bench
-                                    </Text>
-                                </Pressable>
-
-                                <Pressable
-                                    hitSlop={8}
-                                    onPress={() => setHfModalVisible(true)}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Browse Hugging Face Hub"
-                                    style={getImportBtnStyle}>
-                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
-                                        HF Hub
-                                    </Text>
-                                </Pressable>
-
-                                <Pressable
-                                    hitSlop={8}
                                     onPress={handleImportButtonPress}
                                     accessibilityRole="button"
                                     accessibilityLabel={copyingModel ? 'Cancel import' : 'Import Model'}
@@ -2603,6 +2568,43 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                     <CloseGlyph color={primaryInk} size={16} />
                                 </Pressable>
                             </View>
+                        </View>
+
+                        <View style={styles.quickActionsRow}>
+                            <Pressable
+                                hitSlop={6}
+                                testID="models-api-server-btn"
+                                onPress={() => setApiServerVisible(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Open API Server Controls"
+                                style={[styles.quickActionPill, themeStyles.pillSubtle]}>
+                                <Text numberOfLines={1} style={[styles.quickActionText, themeStyles.primaryText]}>
+                                    API Servers
+                                </Text>
+                            </Pressable>
+
+                            <Pressable
+                                hitSlop={6}
+                                testID="models-benchmark-suite-btn"
+                                onPress={() => setBenchSuiteVisible(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Open Benchmark Suite"
+                                style={[styles.quickActionPill, themeStyles.pillSubtle]}>
+                                <Text numberOfLines={1} style={[styles.quickActionText, themeStyles.primaryText]}>
+                                    Benchmarks
+                                </Text>
+                            </Pressable>
+
+                            <Pressable
+                                hitSlop={6}
+                                onPress={() => setHfModalVisible(true)}
+                                accessibilityRole="button"
+                                accessibilityLabel="Browse Hugging Face Hub"
+                                style={[styles.quickActionPill, themeStyles.pillSubtle]}>
+                                <Text numberOfLines={1} style={[styles.quickActionText, themeStyles.primaryText]}>
+                                    HF Hub
+                                </Text>
+                            </Pressable>
                         </View>
                     </View>
 
@@ -2776,6 +2778,25 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         gap: 8,
         flexShrink: 0,
+    },
+    quickActionsRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: 8,
+        paddingBottom: 10,
+    },
+    quickActionPill: {
+        height: 32,
+        paddingHorizontal: 12,
+        borderRadius: 16,
+        borderWidth: 1,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    quickActionText: {
+        fontSize: 12,
+        fontWeight: '600',
     },
     importPillBtn: {
         height: 36,

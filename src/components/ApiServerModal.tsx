@@ -2,6 +2,7 @@ import React, { memo, useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -62,7 +63,8 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
   onClose,
   initialTab = 'remote',
 }) => {
-  const { colors } = useTheme();
+  const { mode } = useTheme();
+  const isDark = mode === 'dark';
   const insets = useSafeAreaInsets();
 
   const [activeTab, setActiveTab] = useState<'remote' | 'local'>(initialTab);
@@ -271,292 +273,354 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
 
   const isRunning = Boolean(localStatus?.running);
   const exampleUrl = localStatus?.url || `http://127.0.0.1:${localPort || '11435'}/v1`;
+  const sheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
+  const cardBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.86)';
+  const subBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.045)';
+  const borderColor = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.10)';
+  const destructiveBorder = isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.28)';
+  const primaryInk = isDark ? '#FFFFFF' : '#09090B';
+  const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
+  const solidBg = isDark ? '#FFFFFF' : '#090A0D';
+  const solidInk = isDark ? '#090A0D' : '#FFFFFF';
+  const handleBg = isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.18)';
+  const switchThumbOff = isDark ? '#D4D4D8' : '#FFFFFF';
+  const switchTrackColor = {
+    false: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)',
+    true: isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.28)',
+  };
 
   return (
     <Modal
       visible={visible}
+      transparent
       animationType="slide"
-      presentationStyle="pageSheet"
       onRequestClose={onClose}
     >
-      <View
-        style={[
-          styles.container,
-          {
-            backgroundColor: colors.background,
-            paddingTop: Math.max(insets.top + 8, 16),
-            paddingBottom: Math.max(insets.bottom + 12, 16),
-          },
-        ]}
-      >
-        <View style={styles.headerRow}>
-          <View style={styles.headerCol}>
-            <Text style={[styles.title, { color: colors.text }]}>OpenAI Servers &amp; API</Text>
-            <Text style={[styles.subTitle, { color: colors.secondaryText }]}>
-              Connect remote OpenAI endpoints or serve your loaded LiteRT-LM model locally
-            </Text>
+      <View style={[styles.backdrop, { backgroundColor: isDark ? 'rgba(0,0,0,0.68)' : 'rgba(9,10,13,0.40)' }]}>
+        <View
+          style={[
+            styles.sheet,
+            {
+              backgroundColor: sheetBg,
+              borderColor,
+              paddingBottom: Math.max(insets.bottom + 12, 18),
+            },
+          ]}
+        >
+          <View style={styles.handleWrap}>
+            <View style={[styles.handleBar, { backgroundColor: handleBg }]} />
           </View>
-          <Pressable
-            onPress={onClose}
-            style={[styles.closeBtn, { borderColor: colors.border, backgroundColor: colors.card }]}
-          >
-            <CloseIcon color={colors.text} size={15} />
-          </Pressable>
-        </View>
+          <View style={styles.headerRow}>
+            <View style={styles.headerCol}>
+              <Text style={[styles.title, { color: primaryInk }]}>OpenAI Servers &amp; API</Text>
+              <Text style={[styles.subTitle, { color: secondaryInk }]}>
+                Connect remote OpenAI endpoints or serve your loaded LiteRT-LM model locally
+              </Text>
+            </View>
+            <Pressable
+              onPress={onClose}
+              accessibilityRole="button"
+              accessibilityLabel="Close API Server Modal"
+              style={[styles.closeBtn, { borderColor, backgroundColor: subBg }]}
+            >
+              <CloseIcon color={primaryInk} size={15} />
+            </Pressable>
+          </View>
 
-        <View style={[styles.tabBar, { borderColor: colors.border, backgroundColor: colors.card }]}>
-          <Pressable
-            testID="api-tab-remote"
-            onPress={() => setActiveTab('remote')}
-            style={[styles.tabItem, activeTab === 'remote' ? { backgroundColor: colors.primary } : null]}
-          >
-            <Text style={[styles.tabLabel, { color: activeTab === 'remote' ? '#FFFFFF' : colors.secondaryText }]}>
-              Remote Client
-            </Text>
-          </Pressable>
-          <Pressable
-            testID="api-tab-local"
-            onPress={() => setActiveTab('local')}
-            style={[styles.tabItem, activeTab === 'local' ? { backgroundColor: colors.primary } : null]}
-          >
-            <Text style={[styles.tabLabel, { color: activeTab === 'local' ? '#FFFFFF' : colors.secondaryText }]}>
-              Local HTTP Server
-            </Text>
-          </Pressable>
-        </View>
+          <View style={[styles.tabBar, { borderColor, backgroundColor: subBg }]}>
+            <Pressable
+              testID="api-tab-remote"
+              onPress={() => setActiveTab('remote')}
+              style={[styles.tabItem, activeTab === 'remote' ? { backgroundColor: solidBg } : null]}
+            >
+              <Text style={[styles.tabLabel, { color: activeTab === 'remote' ? solidInk : secondaryInk }]}>
+                Remote Client
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="api-tab-local"
+              onPress={() => setActiveTab('local')}
+              style={[styles.tabItem, activeTab === 'local' ? { backgroundColor: solidBg } : null]}
+            >
+              <Text style={[styles.tabLabel, { color: activeTab === 'local' ? solidInk : secondaryInk }]}>
+                Local HTTP Server
+              </Text>
+            </Pressable>
+          </View>
 
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-          {activeTab === 'remote' ? (
-            <>
-              <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.card }]}>
-                <View style={styles.switchRow}>
-                  <View style={styles.switchCol}>
-                    <Text style={[styles.cardTitle, { color: colors.text }]}>Route Chat to Remote Server</Text>
-                    <Text style={[styles.cardSub, { color: colors.secondaryText }]}>
-                      Off by default (on-device LiteRT-LM). Enable to chat via a saved remote OpenAI server.
-                    </Text>
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+            {activeTab === 'remote' ? (
+              <>
+                <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
+                  <View style={styles.switchRow}>
+                    <View style={styles.switchCol}>
+                      <Text style={[styles.cardTitle, { color: primaryInk }]}>Route Chat to Remote Server</Text>
+                      <Text style={[styles.cardSub, { color: secondaryInk }]}>
+                        Off by default (on-device LiteRT-LM). Enable to chat via a saved remote OpenAI server.
+                      </Text>
+                    </View>
+                    <Switch
+                      testID="remote-route-switch"
+                      value={remoteState.enabled}
+                      onValueChange={handleToggleRemoteEnabled}
+                      thumbColor={remoteState.enabled ? primaryInk : switchThumbOff}
+                      trackColor={switchTrackColor}
+                    />
                   </View>
-                  <Switch
-                    testID="remote-route-switch"
-                    value={remoteState.enabled}
-                    onValueChange={handleToggleRemoteEnabled}
-                  />
                 </View>
-              </View>
 
-              <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.card }]}>
-                <Text style={[styles.cardTitle, { color: colors.text }]}>Add OpenAI-Compatible Endpoint</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.presetsRow}>
-                  {REMOTE_SERVER_PRESETS.map((p) => {
-                    const active = presetKind === p.kind;
-                    return (
-                      <Pressable
-                        key={p.kind}
-                        onPress={() => handleSelectPreset(p)}
-                        style={[
-                          styles.pillBtn,
-                          { borderColor: active ? colors.primary : colors.border },
-                        ]}
-                      >
-                        <Text style={[styles.pillText, { color: active ? colors.primary : colors.text }]}>
-                          {p.label}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </ScrollView>
+                <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
+                  <Text style={[styles.cardTitle, { color: primaryInk }]}>Add OpenAI-Compatible Endpoint</Text>
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={styles.presetsScroll}
+                    contentContainerStyle={styles.presetsScrollContent}
+                  >
+                    {REMOTE_SERVER_PRESETS.map((p) => {
+                      const active = presetKind === p.kind;
+                      return (
+                        <Pressable
+                          key={p.kind}
+                          onPress={() => handleSelectPreset(p)}
+                          style={[
+                            styles.pillBtn,
+                            {
+                              borderColor: active ? solidBg : borderColor,
+                              backgroundColor: active ? solidBg : subBg,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.pillText, { color: active ? solidInk : primaryInk }]}>
+                            {p.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
 
-                <TextInput
-                  value={draftName}
-                  onChangeText={setDraftName}
-                  placeholder="Profile name"
-                  placeholderTextColor={colors.secondaryText}
-                  style={[styles.input, { color: colors.text, borderColor: colors.border }]}
-                />
-                <TextInput
-                  testID="remote-url-input"
-                  value={draftUrl}
-                  onChangeText={setDraftUrl}
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="http://192.168.1.50:11434/v1"
-                  placeholderTextColor={colors.secondaryText}
-                  style={[styles.input, { color: colors.text, borderColor: colors.border }]}
-                />
-                <TextInput
-                  value={draftApiKey}
-                  onChangeText={setDraftApiKey}
-                  secureTextEntry
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  placeholder="Optional API Key (stored in Keystore)"
-                  placeholderTextColor={colors.secondaryText}
-                  style={[styles.input, { color: colors.text, borderColor: colors.border }]}
-                />
-                {remoteError ? <Text style={styles.errorText}>{remoteError}</Text> : null}
+                  <TextInput
+                    value={draftName}
+                    onChangeText={setDraftName}
+                    placeholder="Profile name"
+                    placeholderTextColor={secondaryInk}
+                    style={[styles.input, { color: primaryInk, borderColor, backgroundColor: subBg }]}
+                  />
+                  <TextInput
+                    testID="remote-url-input"
+                    value={draftUrl}
+                    onChangeText={setDraftUrl}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="http://192.168.1.50:11434/v1"
+                    placeholderTextColor={secondaryInk}
+                    style={[styles.input, { color: primaryInk, borderColor, backgroundColor: subBg }]}
+                  />
+                  <TextInput
+                    value={draftApiKey}
+                    onChangeText={setDraftApiKey}
+                    secureTextEntry
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    placeholder="Optional API Key (stored in Keystore)"
+                    placeholderTextColor={secondaryInk}
+                    style={[styles.input, { color: primaryInk, borderColor, backgroundColor: subBg }]}
+                  />
+                  {remoteError ? <Text style={[styles.errorText, { color: primaryInk }]}>{remoteError}</Text> : null}
 
-                <Pressable
-                  testID="remote-test-save-btn"
-                  disabled={isTestingRemote}
-                  onPress={handleTestAndSaveRemote}
-                  style={[styles.primaryBtn, { backgroundColor: colors.primary }]}
-                >
-                  {isTestingRemote ? <ActivityIndicator size="small" color="#FFFFFF" /> : null}
-                  <Text style={styles.primaryBtnText}>
-                    {isTestingRemote ? 'Connecting…' : 'Test & Save Server'}
-                  </Text>
-                </Pressable>
+                  <Pressable
+                    testID="remote-test-save-btn"
+                    disabled={isTestingRemote}
+                    onPress={handleTestAndSaveRemote}
+                    style={[styles.primaryBtn, { backgroundColor: solidBg }]}
+                  >
+                    {isTestingRemote ? <ActivityIndicator size="small" color={solidInk} /> : null}
+                    <Text style={[styles.primaryBtnText, { color: solidInk }]}>
+                      {isTestingRemote ? 'Connecting…' : 'Test & Save Server'}
+                    </Text>
+                  </Pressable>
 
-                {fetchedModels.length > 0 ? (
-                  <View style={styles.modelsWrap}>
-                    <Text style={[styles.cardSub, { color: colors.secondaryText }]}>Active Remote Model:</Text>
-                    <View style={styles.presetsRow}>
-                      {fetchedModels.slice(0, 12).map((mId) => {
-                        const sel = remoteState.activeModelId === mId;
-                        return (
-                          <Pressable
-                            key={mId}
-                            onPress={() => handlePickRemoteModel(mId)}
-                            style={[
-                              styles.pillBtn,
-                              { borderColor: sel ? colors.primary : colors.border },
-                            ]}
-                          >
-                            <Text style={[styles.pillText, { color: sel ? colors.primary : colors.text }]}>
-                              {mId}
+                  {fetchedModels.length > 0 ? (
+                    <View style={styles.modelsWrap}>
+                      <Text style={[styles.cardSub, { color: secondaryInk }]}>Active Remote Model:</Text>
+                      <View style={styles.modelsWrapRow}>
+                        {fetchedModels.slice(0, 12).map((mId) => {
+                          const sel = remoteState.activeModelId === mId;
+                          return (
+                            <Pressable
+                              key={mId}
+                              onPress={() => handlePickRemoteModel(mId)}
+                              style={[
+                                styles.pillBtn,
+                                {
+                                  borderColor: sel ? solidBg : borderColor,
+                                  backgroundColor: sel ? solidBg : subBg,
+                                },
+                              ]}
+                            >
+                              <Text numberOfLines={1} style={[styles.pillText, { color: sel ? solidInk : primaryInk }]}>
+                                {mId}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
+                </View>
+
+                {remoteState.profiles.length > 0 ? (
+                  <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
+                    <Text style={[styles.cardTitle, { color: primaryInk }]}>Saved Profiles</Text>
+                    {remoteState.profiles.map((prof) => {
+                      const isActive = remoteState.activeProfileId === prof.id;
+                      return (
+                        <View
+                          key={prof.id}
+                          style={[
+                            styles.profileRow,
+                            {
+                              borderColor: isActive ? destructiveBorder : borderColor,
+                              backgroundColor: subBg,
+                            },
+                          ]}
+                        >
+                          <Pressable style={styles.profileInfoCol} onPress={() => handleSelectProfile(prof)}>
+                            <Text numberOfLines={1} style={[styles.profileName, { color: primaryInk }]}>
+                              {prof.name}{isActive ? ' · Active' : ''}
+                            </Text>
+                            <Text style={[styles.cardSub, { color: secondaryInk }]} numberOfLines={1} ellipsizeMode="middle">
+                              {prof.baseUrl}
                             </Text>
                           </Pressable>
-                        );
-                      })}
-                    </View>
+                          <Pressable
+                            onPress={() => handleDeleteProfile(prof.id)}
+                            hitSlop={8}
+                            style={[styles.outlineSmallBtn, { borderColor: destructiveBorder, backgroundColor: subBg }]}
+                          >
+                            <Text style={[styles.outlineSmallBtnText, { color: primaryInk }]}>Delete</Text>
+                          </Pressable>
+                        </View>
+                      );
+                    })}
                   </View>
                 ) : null}
-              </View>
-
-              {remoteState.profiles.length > 0 ? (
-                <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.card }]}>
-                  <Text style={[styles.cardTitle, { color: colors.text }]}>Saved Profiles</Text>
-                  {remoteState.profiles.map((prof) => {
-                    const isActive = remoteState.activeProfileId === prof.id;
-                    return (
-                      <View key={prof.id} style={[styles.profileRow, { borderColor: isActive ? colors.primary : colors.border }]}>
-                        <Pressable style={{ flex: 1 }} onPress={() => handleSelectProfile(prof)}>
-                          <Text style={[styles.profileName, { color: colors.text }]}>
-                            {prof.name}{isActive ? ' (Active)' : ''}
-                          </Text>
-                          <Text style={[styles.cardSub, { color: colors.secondaryText }]} numberOfLines={1}>
-                            {prof.baseUrl}
-                          </Text>
-                        </Pressable>
-                        <Pressable onPress={() => handleDeleteProfile(prof.id)} hitSlop={8}>
-                          <Text style={{ color: '#EF4444', fontSize: 12, fontWeight: '700' }}>Delete</Text>
-                        </Pressable>
-                      </View>
-                    );
-                  })}
-                </View>
-              ) : null}
-            </>
-          ) : (
-            <View style={[styles.card, { borderColor: colors.border, backgroundColor: colors.card }]}>
-              <Text style={[styles.cardTitle, { color: colors.text }]}>
-                On-Device OpenAI HTTP Server
-              </Text>
-              <Text style={[styles.cardSub, { color: colors.secondaryText }]}>
-                Exposes `/v1/models` and SSE `/v1/chat/completions` backed by the loaded LiteRT-LM model.
-              </Text>
-
-              <View style={styles.portRow}>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={[styles.cardSub, { color: colors.secondaryText }]}>Port (1024–65535)</Text>
-                  <TextInput
-                    testID="local-server-port-input"
-                    value={localPort}
-                    onChangeText={setLocalPort}
-                    editable={!isRunning}
-                    keyboardType="number-pad"
-                    style={[styles.input, { color: colors.text, borderColor: colors.border }]}
-                  />
-                </View>
-                <View style={{ flex: 1, justifyContent: 'space-between' }}>
-                  <Text style={[styles.cardSub, { color: colors.secondaryText }]}>LAN Access (0.0.0.0)</Text>
-                  <Switch
-                    testID="local-server-lan-switch"
-                    value={allowLan}
-                    disabled={isRunning}
-                    onValueChange={setAllowLan}
-                  />
-                </View>
-              </View>
-
-              <View style={[styles.tokenBox, { borderColor: colors.border }]}>
-                <Text style={[styles.cardSub, { color: colors.secondaryText }]}>
-                  Bearer Token (Keystore Protected):
+              </>
+            ) : (
+              <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
+                <Text style={[styles.cardTitle, { color: primaryInk }]}>
+                  On-Device OpenAI HTTP Server
                 </Text>
-                <Text style={[styles.monoText, { color: colors.text }]} numberOfLines={1}>
-                  {localToken || 'Not generated'}
+                <Text style={[styles.cardSub, { color: secondaryInk }]}>
+                  Exposes `/v1/models` and SSE `/v1/chat/completions` backed by the loaded LiteRT-LM model.
                 </Text>
-                <View style={styles.tokenActions}>
-                  <Pressable onPress={() => copyTextToClipboard(localToken)}>
-                    <Text style={{ color: colors.primary, fontSize: 12, fontWeight: '700' }}>Copy Token</Text>
-                  </Pressable>
-                  <Pressable onPress={handleRotateLocalToken}>
-                    <Text style={{ color: colors.secondaryText, fontSize: 12, fontWeight: '700' }}>Rotate Token</Text>
-                  </Pressable>
+
+                <View style={styles.portRow}>
+                  <View style={styles.portCol}>
+                    <Text style={[styles.cardSub, { color: secondaryInk }]}>Port (1024–65535)</Text>
+                    <TextInput
+                      testID="local-server-port-input"
+                      value={localPort}
+                      onChangeText={setLocalPort}
+                      editable={!isRunning}
+                      keyboardType="number-pad"
+                      style={[styles.input, { color: primaryInk, borderColor, backgroundColor: subBg }]}
+                    />
+                  </View>
+                  <View style={styles.lanCol}>
+                    <Text style={[styles.cardSub, { color: secondaryInk }]}>LAN Access (0.0.0.0)</Text>
+                    <Switch
+                      testID="local-server-lan-switch"
+                      value={allowLan}
+                      disabled={isRunning}
+                      onValueChange={setAllowLan}
+                      thumbColor={allowLan ? primaryInk : switchThumbOff}
+                      trackColor={switchTrackColor}
+                    />
+                  </View>
                 </View>
-              </View>
 
-              <View style={styles.statusBox}>
-                <Text style={[styles.cardSub, { color: colors.text }]}>
-                  Status: {isRunning ? `Listening at ${localStatus?.url}` : 'Stopped'}
-                </Text>
-                <Text style={[styles.cardSub, { color: colors.secondaryText }]}>
-                  Loaded Model: {localStatus?.modelLoaded ? localStatus.modelName : 'Load a chat model in Models first'}
-                </Text>
-              </View>
-
-              {isLocalServerSupported() ? (
-                <Pressable
-                  testID="local-server-toggle-btn"
-                  disabled={localBusy}
-                  onPress={handleToggleLocalServer}
-                  style={[
-                    styles.primaryBtn,
-                    { backgroundColor: isRunning ? '#EF4444' : colors.primary },
-                  ]}
-                >
-                  <Text style={styles.primaryBtnText}>
-                    {localBusy ? 'Updating…' : isRunning ? 'Stop Local Server' : 'Start Local Server'}
+                <View style={[styles.tokenBox, { borderColor, backgroundColor: subBg }]}>
+                  <Text style={[styles.cardSub, { color: secondaryInk }]}>
+                    Bearer Token (Keystore Protected):
                   </Text>
-                </Pressable>
-              ) : (
-                <Text style={[styles.cardSub, { color: colors.secondaryText }]}>
-                  Local HTTP server binding requires native Android support.
-                </Text>
-              )}
+                  <Text style={[styles.monoText, { color: primaryInk }]} selectable numberOfLines={1} ellipsizeMode="middle">
+                    {localToken || 'Not generated'}
+                  </Text>
+                  <View style={styles.tokenActions}>
+                    <Pressable onPress={() => copyTextToClipboard(localToken)}>
+                      <Text style={[styles.tokenActionText, { color: primaryInk }]}>Copy Token</Text>
+                    </Pressable>
+                    <Pressable onPress={handleRotateLocalToken}>
+                      <Text style={[styles.tokenActionText, { color: secondaryInk }]}>Rotate Token</Text>
+                    </Pressable>
+                  </View>
+                </View>
 
-              <Pressable
-                onPress={() =>
-                  copyTextToClipboard(
-                    `curl ${exampleUrl}/chat/completions -H "Authorization: Bearer ${localToken}" -H "Content-Type: application/json" -d '{"model":"litert","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`,
-                  )
-                }
-                style={[styles.pillBtn, { borderColor: colors.border, alignSelf: 'flex-start' }]}
-              >
-                <Text style={[styles.pillText, { color: colors.primary }]}>Copy cURL Example</Text>
-              </Pressable>
-            </View>
-          )}
-        </ScrollView>
+                <View style={styles.statusBox}>
+                  <Text numberOfLines={2} style={[styles.cardSub, { color: primaryInk }]}>
+                    Status: {isRunning ? `Listening at ${localStatus?.url}` : 'Stopped'}
+                  </Text>
+                  <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.cardSub, { color: secondaryInk }]}>
+                    Loaded Model: {localStatus?.modelLoaded ? localStatus.modelName : 'Load a chat model in Models first'}
+                  </Text>
+                </View>
+
+                {isLocalServerSupported() ? (
+                  <Pressable
+                    testID="local-server-toggle-btn"
+                    disabled={localBusy}
+                    onPress={handleToggleLocalServer}
+                    style={[
+                      isRunning ? styles.outlineActionBtn : styles.primaryBtn,
+                      isRunning
+                        ? { borderColor: destructiveBorder, backgroundColor: subBg }
+                        : { backgroundColor: solidBg },
+                    ]}
+                  >
+                    <Text style={[styles.primaryBtnText, { color: isRunning ? primaryInk : solidInk }]}>
+                      {localBusy ? 'Updating…' : isRunning ? 'Stop Local Server' : 'Start Local Server'}
+                    </Text>
+                  </Pressable>
+                ) : (
+                  <Text style={[styles.cardSub, { color: secondaryInk }]}>
+                    Local HTTP server binding requires native Android support.
+                  </Text>
+                )}
+
+                <Pressable
+                  onPress={() =>
+                    copyTextToClipboard(
+                      `curl ${exampleUrl}/chat/completions -H "Authorization: Bearer ${localToken}" -H "Content-Type: application/json" -d '{"model":"litert","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`,
+                    )
+                  }
+                  style={[styles.pillBtn, styles.curlBtn, { borderColor, backgroundColor: subBg }]}
+                >
+                  <Text style={[styles.pillText, { color: primaryInk }]}>Copy cURL Example</Text>
+                </Pressable>
+              </View>
+            )}
+          </ScrollView>
+        </View>
       </View>
     </Modal>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 16 },
+  backdrop: { flex: 1, justifyContent: 'flex-end' },
+  sheet: {
+    height: '86%',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderWidth: 1,
+    paddingHorizontal: 16,
+    paddingTop: 10,
+  },
+  handleWrap: { alignItems: 'center', paddingBottom: 6 },
+  handleBar: { width: 40, height: 4, borderRadius: 2 },
   headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  headerCol: { flex: 1, paddingRight: 10 },
+  headerCol: { flex: 1, minWidth: 0, paddingRight: 10 },
   title: { fontSize: 19, fontWeight: '800' },
   subTitle: { fontSize: 12, marginTop: 2 },
   closeBtn: {
@@ -566,6 +630,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    flexShrink: 0,
   },
   tabBar: { flexDirection: 'row', borderRadius: 14, borderWidth: 1, padding: 4, gap: 4, marginBottom: 12 },
   tabItem: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
@@ -574,14 +639,16 @@ const styles = StyleSheet.create({
   scrollContent: { gap: 12, paddingBottom: 24 },
   card: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 10 },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  switchCol: { flex: 1, gap: 3 },
+  switchCol: { flex: 1, minWidth: 0, gap: 3 },
   cardTitle: { fontSize: 14.5, fontWeight: '700' },
   cardSub: { fontSize: 12, lineHeight: 17 },
-  presetsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  presetsScroll: { flexGrow: 0 },
+  presetsScrollContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
+  modelsWrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   pillBtn: { borderRadius: 999, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6 },
   pillText: { fontSize: 12, fontWeight: '600' },
   input: { borderRadius: 11, borderWidth: 1, paddingHorizontal: 11, paddingVertical: 8, fontSize: 13 },
-  errorText: { color: '#EF4444', fontSize: 12 },
+  errorText: { fontSize: 12, fontWeight: '600' },
   primaryBtn: {
     borderRadius: 12,
     paddingVertical: 11,
@@ -590,7 +657,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  primaryBtnText: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '700' },
+  outlineActionBtn: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  primaryBtnText: { fontSize: 13.5, fontWeight: '700' },
   modelsWrap: { gap: 6 },
   profileRow: {
     flexDirection: 'row',
@@ -600,11 +676,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     padding: 10,
   },
+  profileInfoCol: { flex: 1, minWidth: 0 },
   profileName: { fontSize: 13.5, fontWeight: '700' },
-  portRow: { flexDirection: 'row', gap: 12, alignItems: 'center' },
+  outlineSmallBtn: { borderRadius: 999, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4, flexShrink: 0 },
+  outlineSmallBtnText: { fontSize: 11.5, fontWeight: '700' },
+  portRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center' },
+  portCol: { flex: 1, minWidth: 130, gap: 4 },
+  lanCol: { flex: 1, minWidth: 130, alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 },
   tokenBox: { borderRadius: 12, borderWidth: 1, padding: 10, gap: 4 },
-  monoText: { fontSize: 12, fontFamily: 'Courier' },
+  monoText: { fontSize: 12, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' },
   tokenActions: { flexDirection: 'row', gap: 16, marginTop: 4 },
+  tokenActionText: { fontSize: 12, fontWeight: '700' },
+  curlBtn: { alignSelf: 'flex-start' },
   statusBox: { gap: 2 },
 });
 

@@ -33,6 +33,7 @@ import { useTheme } from '../../theme/ThemeProvider';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RootState } from '../../store/store';
 import MicIcon from '../../static/images/SVG/MicIcon';
+import MicrophoneIcon from '../../static/images/SVG/MicrophoneIcon';
 import LiveIcon from '../../static/images/SVG/LiveIcon';
 import {
     AVAILABLE_MODELS,
@@ -107,7 +108,6 @@ import {
     selectPal,
     type PalPreset,
 } from '../../store/slices/palSlice';
-import QuickGenerationSheet from '../../components/QuickGenerationSheet';
 import WelcomeOnboardingModal, { loadOnboardingCompleted } from '../../components/WelcomeOnboardingModal';
 import { parseAotgDeepLink } from '../../services/deepLinkService';
 import { assessModelMemoryFit, type MemoryFitLevel } from '../../services/memory/memoryBudget';
@@ -125,7 +125,6 @@ import {
 import { extractSourceHost, mergeUniqueSources, splitSourceFooter } from '../../agentCore/sourceFooter';
 import type { EvidenceSource, TaskStageKind, ToolActivity, ToolProgressUpdate } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
-import ReportResponse from '../../components/ReportResponse';
 import { confirmOnlineTools } from '../../services/onlineConsent';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
@@ -194,9 +193,10 @@ import CopyIcon from '../../static/images/SVG/CopyIcon';
 import ReloadIcon from '../../static/images/SVG/ReloadIcon';
 import ShareIcon from '../../static/images/SVG/ShareIcon';
 import EditIcon from '../../static/images/SVG/EditIcon';
+import SpeakerIcon from '../../static/images/SVG/SpeakerIcon';
 import Clipboard from '@react-native-clipboard/clipboard';
 import KeyEvent from 'react-native-keyevent';
-import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon, SpeakerIcon } from '../../components/SharedIcons';
+import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon } from '../../components/SharedIcons';
 
 const { width, height: windowHeight } = Dimensions.get('window');
 const isTablet = width >= 768;
@@ -289,7 +289,7 @@ function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): s
 
 // --- Static Constants ---
 const EXPANDED_WIDTH = width * 0.9;
-const COLLAPSED_WIDTH = width * 0.75;
+const COLLAPSED_WIDTH = width * 0.84;
 const ANIMATION_DURATION = 500;
 
 // --- Attachment Types & Constants ---
@@ -380,8 +380,6 @@ interface ChatMessageItemProps {
     onCopy: (id: string, text: string) => void;
     onShare: (text: string) => void;
     onRegenerate: (id: string) => void;
-    onRegenerateWithModel?: (id: string) => void;
-    hasAlternateModels?: boolean;
     speechSupported?: boolean;
     speakingMessageId?: string | null;
     speakingStatus?: 'preparing' | 'speaking' | null;
@@ -407,8 +405,6 @@ const ChatMessageItem = memo(({
     onCopy,
     onShare,
     onRegenerate,
-    onRegenerateWithModel,
-    hasAlternateModels = false,
     speechSupported = false,
     speakingMessageId = null,
     speakingStatus = null,
@@ -459,9 +455,6 @@ const ChatMessageItem = memo(({
     const handleRegeneratePress = useCallback(() => {
         onRegenerate(msg.id);
     }, [msg.id, onRegenerate]);
-    const handleRegenerateWithModelPress = useCallback(() => {
-        onRegenerateWithModel?.(msg.id);
-    }, [msg.id, onRegenerateWithModel]);
     const isThisMessageSpeaking = speakingMessageId === msg.id && (speakingStatus === 'preparing' || speakingStatus === 'speaking');
     const handleToggleSpeakPress = useCallback(() => {
         onToggleSpeak?.(msg.id, bodyText || msg.text);
@@ -669,8 +662,6 @@ const ChatMessageItem = memo(({
                         </Pressable>
                         <Pressable
                             onPress={handleRegeneratePress}
-                            onLongPress={hasAlternateModels ? handleRegenerateWithModelPress : undefined}
-                            delayLongPress={300}
                             hitSlop={8}
                             disabled={isGenerating}
                             style={[
@@ -682,25 +673,6 @@ const ChatMessageItem = memo(({
                             ]}>
                             <ReloadIcon size={14} color={isGenerating ? colors.border : colors.secondaryText} />
                         </Pressable>
-                        {hasAlternateModels && onRegenerateWithModel ? (
-                            <Pressable
-                                testID={`retry-with-model-${msg.id}`}
-                                onPress={handleRegenerateWithModelPress}
-                                hitSlop={8}
-                                disabled={isGenerating}
-                                style={[
-                                    styles.actionCircleBtn,
-                                    styles.actionCopiedPill,
-                                    {
-                                        backgroundColor: surfaceTokens.actionBtnBg,
-                                        borderColor: surfaceTokens.actionBtnBorder,
-                                    },
-                                ]}>
-                                <Text style={[styles.actionLabel, { color: isGenerating ? colors.border : colors.secondaryText }]}>
-                                    Retry with…
-                                </Text>
-                            </Pressable>
-                        ) : null}
                         {speechSupported && onToggleSpeak ? (
                             <Pressable
                                 testID={`speak-message-${msg.id}`}
@@ -711,13 +683,13 @@ const ChatMessageItem = memo(({
                                     isThisMessageSpeaking ? styles.actionCopiedPill : null,
                                     {
                                         backgroundColor: surfaceTokens.actionBtnBg,
-                                        borderColor: isThisMessageSpeaking ? colors.primary : surfaceTokens.actionBtnBorder,
+                                        borderColor: isThisMessageSpeaking ? colors.text : surfaceTokens.actionBtnBorder,
                                     },
                                 ]}>
                                 {isThisMessageSpeaking ? (
                                     <>
-                                        <StopIcon color={colors.primary} size={9} />
-                                        <Text style={[styles.actionLabel, { color: colors.primary }]}>
+                                        <StopIcon color={colors.text} size={9} />
+                                        <Text style={[styles.actionLabel, { color: colors.text }]}>
                                             {speakingStatus === 'preparing' ? 'Loading' : 'Stop'}
                                         </Text>
                                     </>
@@ -726,7 +698,6 @@ const ChatMessageItem = memo(({
                                 )}
                             </Pressable>
                         ) : null}
-                        <ReportResponse text={bodyText} />
                     </View>
 
                     {groupedSources.length > 0 ? (
@@ -827,8 +798,6 @@ const HomePage = ({
         modelStatuses[selectedModelId]?.status || 'not_downloaded';
 
     const [isModelModalVisible, setIsModelModalVisible] = useState(false);
-    const [isQuickSheetVisible, setIsQuickSheetVisible] = useState(false);
-    const [regenerateModelModalMsgId, setRegenerateModelModalMsgId] = useState<string | null>(null);
     const [speakingMsgState, setSpeakingMsgState] = useState<{
         messageId: string;
         status: 'preparing' | 'speaking';
@@ -969,7 +938,7 @@ const HomePage = ({
                             const palPrompt = activePalRef.current?.systemPrompt?.trim();
                             const persSummary = [
                                 persSummaryRaw,
-                                palPrompt ? `Active Persona (${activePalRef.current.name}): ${palPrompt}` : '',
+                                palPrompt ? `Assistant profile (${activePalRef.current.name}): ${palPrompt}` : '',
                             ]
                                 .filter(Boolean)
                                 .join('\n');
@@ -1113,19 +1082,6 @@ const HomePage = ({
             unsubscribeRemote();
         };
     }, []);
-
-    const retryAvailableModels = useMemo(
-        () =>
-            allModels.filter((m) => {
-                if (m.isEmbedding || m.isASR || m.isOCR || m.isExperimental || m.isDraftModel) {
-                    return false;
-                }
-                const status = modelStatuses[m.id]?.status;
-                return status === 'downloaded' || status === 'loaded';
-            }),
-        [allModels, modelStatuses],
-    );
-    const hasAlternateModels = retryAvailableModels.length >= 2;
 
     // Stable refs for handlers used inside the key listener so the
     // effect never needs to re-register when these callbacks change.
@@ -1686,7 +1642,7 @@ const HomePage = ({
                 const persState = personalizationRef.current;
                 const persSummaryRaw = formatPersonalizationContext(persState, 420);
                 const palPrompt = activePalRef.current?.systemPrompt?.trim();
-                const persSummary = [persSummaryRaw, palPrompt ? `Active Persona (${activePalRef.current.name}): ${palPrompt}` : '']
+                const persSummary = [persSummaryRaw, palPrompt ? `Assistant profile (${activePalRef.current.name}): ${palPrompt}` : '']
                     .filter(Boolean)
                     .join('\n');
                 const sys = buildSystemPrompt('chat_direct', {
@@ -2381,7 +2337,7 @@ const HomePage = ({
                 const rawPersSummary = formatPersonalizationContext(activePersonalization, 420);
                 const effectivePalPrompt = currentPal ? buildPalEffectiveSystemPrompt(currentPal) : '';
                 const palInstruction = effectivePalPrompt
-                    ? `Active Persona (${currentPal.name}): ${effectivePalPrompt}`
+                    ? `Assistant profile (${currentPal.name}): ${effectivePalPrompt}`
                     : '';
                 const personalizationSummary = [rawPersSummary, palInstruction].filter(Boolean).join('\n');
                 const recent = prepareChatHistory(priorMessages);
@@ -2660,7 +2616,7 @@ const HomePage = ({
         const rawPersSummary = formatPersonalizationContext(activePersonalization, 420);
         const effectivePalPrompt = currentPal ? buildPalEffectiveSystemPrompt(currentPal) : '';
         const palInstruction = effectivePalPrompt
-            ? `Active Persona (${currentPal.name}): ${effectivePalPrompt}`
+            ? `Assistant profile (${currentPal.name}): ${effectivePalPrompt}`
             : '';
         const personalizationSummary = [rawPersSummary, palInstruction].filter(Boolean).join('\n');
         const promptPrefs: PromptPrefs = {
@@ -3675,14 +3631,6 @@ const HomePage = ({
 
     const handleSend = useCallback(() => sendPrompt(), [sendPrompt]);
 
-    const handleOpenQuickSheet = useCallback(() => {
-        setIsQuickSheetVisible(true);
-    }, []);
-
-    const handleCloseQuickSheet = useCallback(() => {
-        setIsQuickSheetVisible(false);
-    }, []);
-
     // --- Message Action Handlers ---
 
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -3723,7 +3671,7 @@ const HomePage = ({
         }
     }, []);
 
-    const handleRegenerateMessage = useCallback(async (msgId: string, overrideModelId?: string) => {
+    const handleRegenerateMessage = useCallback(async (msgId: string) => {
         if (isGenerating || isTurnInFlightRef.current) return;
         const currentMessages = messagesRef.current;
 
@@ -3742,13 +3690,6 @@ const HomePage = ({
         if (userMsgIndex < 0) return;
         const userMsg = currentMessages[userMsgIndex];
         isTurnInFlightRef.current = true;
-
-        const targetModel = overrideModelId
-            ? allModels.find((m) => m.id === overrideModelId) || selectedModel
-            : selectedModel;
-        if (overrideModelId && targetModel.id !== selectedModel.id) {
-            dispatch(setSelectedModel(targetModel.id));
-        }
 
         // Remove this assistant message and everything after it
         const remainingMessages = currentMessages.slice(0, msgIndex);
@@ -3791,7 +3732,7 @@ const HomePage = ({
                     id: customId || newAssistantId,
                     role: 'assistant',
                     text: msgText,
-                    modelName: activeTurnModelMetaRef.current?.modelName || targetModel.name,
+                    modelName: activeTurnModelMetaRef.current?.modelName || selectedModel.name,
                     backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
                     ...(toolActivity ? { toolActivity } : {}),
                     ...(metrics ? { metrics } : {}),
@@ -3815,25 +3756,13 @@ const HomePage = ({
                 sessionId: regenerateSessionId,
                 assistantMsgId: newAssistantId,
                 appendAssistantMessage,
-                modelOverride: targetModel,
+                modelOverride: selectedModel,
             });
         } catch (err) {
             isTurnInFlightRef.current = false;
             throw err;
         }
-    }, [isGenerating, allModels, selectedModel, dispatch, resetStreamedText, currentBackendName, executeRoutedTurn]);
-
-    const handleOpenRegenerateWithModel = useCallback((msgId: string) => {
-        if (isGenerating || isTurnInFlightRef.current) return;
-        setRegenerateModelModalMsgId(msgId);
-    }, [isGenerating]);
-
-    const handleRetryWithChosenModel = useCallback((modelId: string) => {
-        const msgId = regenerateModelModalMsgId;
-        setRegenerateModelModalMsgId(null);
-        if (!msgId) return;
-        handleRegenerateMessage(msgId, modelId);
-    }, [handleRegenerateMessage, regenerateModelModalMsgId]);
+    }, [isGenerating, selectedModel, resetStreamedText, currentBackendName, executeRoutedTurn]);
 
     const handleEditMessage = useCallback((msgId: string, text: string, attachment?: Attachment) => {
         // Store the message ID — truncation happens on Send
@@ -3990,7 +3919,7 @@ const HomePage = ({
         [isDark]
     );
     const micPermissionIcon = useMemo(
-        () => <MicIcon color={isDark ? '#FFFFFF' : '#09090B'} size={34} />,
+        () => <MicrophoneIcon color={isDark ? '#FFFFFF' : '#09090B'} size={34} />,
         [isDark]
     );
     const liveBannerIconColor = isDark ? '#FFFFFF' : '#09090B';
@@ -4129,14 +4058,12 @@ const HomePage = ({
             useThinking,
             modelName: selectedModel.name,
             currentBackendName,
-            hasAlternateModels,
             isSpeechSupported,
             speakingMsgState,
         }),
         [
             copiedMessageId,
             currentBackendName,
-            hasAlternateModels,
             isAppActive,
             isGenerating,
             isSpeechSupported,
@@ -4168,8 +4095,6 @@ const HomePage = ({
                     onCopy={handleCopyMessage}
                     onShare={handleShareMessage}
                     onRegenerate={handleRegenerateMessage}
-                    onRegenerateWithModel={handleOpenRegenerateWithModel}
-                    hasAlternateModels={hasAlternateModels}
                     speechSupported={isSpeechSupported}
                     speakingMessageId={speakingMsgState?.messageId || null}
                     speakingStatus={speakingMsgState?.messageId === item.id ? speakingMsgState.status : null}
@@ -4186,11 +4111,9 @@ const HomePage = ({
             currentBackendName,
             handleCopyMessage,
             handleEditMessage,
-            handleOpenRegenerateWithModel,
             handleRegenerateMessage,
             handleShareMessage,
             handleToggleSpeakMessage,
-            hasAlternateModels,
             isAppActive,
             isDark,
             isGenerating,
@@ -4294,32 +4217,7 @@ const HomePage = ({
                                 <View style={[styles.headerPillBadge, { backgroundColor: colors.card, borderColor: colors.border }]}>
                                     <Text style={[styles.headerPillBadgeText, { color: secondaryTextColor }]}>Zero Disk</Text>
                                 </View>
-                            ) : (
-                                <Pressable
-                                    onPress={handleOpenQuickSheet}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Open Persona and Inference Quick Settings"
-                                    style={[
-                                        styles.headerPillBadge,
-                                        styles.headerPalBtn,
-                                        {
-                                            backgroundColor: colors.card,
-                                            borderColor: activePal.accentColor || colors.border,
-                                        },
-                                    ]}>
-                                    {activePal.accentColor ? (
-                                        <View style={[styles.headerPalDot, { backgroundColor: activePal.accentColor }]} />
-                                    ) : null}
-                                    <Text
-                                        numberOfLines={1}
-                                        style={[
-                                            styles.headerPillBadgeText,
-                                            { color: activePal.id !== 'pal_default' ? colors.primary : secondaryTextColor },
-                                        ]}>
-                                        {activePal.id !== 'pal_default' ? activePal.name : 'Tune'}
-                                    </Text>
-                                </Pressable>
-                            )}
+                            ) : null}
                         </View>
 
                         {/* LLM Model Selector Button */}
@@ -4399,9 +4297,9 @@ const HomePage = ({
                                 />
                             </View>
 
-                            {/* Title & Subtitle */}
+                            {/* Empty State Heading */}
                             <Text style={[styles.title, { color: colors.text }]}>
-                                {activePal.id !== 'pal_default' ? activePal.name : 'AOTG Sovereign Core'}
+                                {activePal.id !== 'pal_default' ? activePal.name : 'What would you like to work on?'}
                             </Text>
                             <Text
                                 style={[
@@ -4630,7 +4528,7 @@ const HomePage = ({
                                     styles.input,
                                     { color: colors.text, maxHeight: 120 },
                                     isRtl ? { textAlign: 'right', writingDirection: 'rtl' } : null,
-                                    isMultiline ? { paddingLeft: 4, paddingRight: 4, minHeight: 40 } : { paddingLeft: 42, paddingRight: 78 }
+                                    isMultiline ? { paddingLeft: 4, paddingRight: 4, minHeight: 40 } : { paddingLeft: 42, paddingRight: 88 }
                                 ]}
                                 placeholder={t('messagePlaceholder')}
                                 placeholderTextColor={secondaryTextColor}
@@ -4707,14 +4605,28 @@ const HomePage = ({
                                                 accessibilityLabel="Voice dictation"
                                                 onPress={handleToggleDictation}
                                                 style={styles.iconButton}>
-                                                <MicIcon
+                                                <MicrophoneIcon
                                                     color={dictationState !== 'idle' ? '#FF453A' : inactiveIconColor}
                                                     size={17}
                                                 />
                                             </Pressable>
                                         </View>
                                     ) : null}
-                                    <View style={{ width: 34, height: 34, backgroundColor: glassBgColor, borderRadius: 17 }}>
+                                    <View
+                                        style={{
+                                            width: 34,
+                                            height: 34,
+                                            backgroundColor:
+                                                !isProcessingDocument &&
+                                                !isGenerating &&
+                                                inputText.trim().length === 0 &&
+                                                !pendingAttachment
+                                                    ? isDark
+                                                        ? '#FFFFFF'
+                                                        : '#090A0D'
+                                                    : glassBgColor,
+                                            borderRadius: 17,
+                                        }}>
                                         {isProcessingDocument ? (
                                             <Reanimated.View key="process" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
                                                 <ActivityIndicator size="small" color="#2DD4BF" />
@@ -4738,7 +4650,7 @@ const HomePage = ({
                                         ) : (
                                             <Reanimated.View key="live" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
                                                 <Pressable accessibilityLabel="Open Live Talk" onPress={handleMicPress} style={styles.iconButton}>
-                                                    <LiveIcon color={inactiveIconColor} size={17} isAnimated={false} />
+                                                    <MicIcon color={isDark ? '#090A0D' : '#FFFFFF'} size={17} />
                                                 </Pressable>
                                             </Reanimated.View>
                                         )}
@@ -4943,7 +4855,7 @@ const HomePage = ({
                         setInitialHfRepoId('litert-community');
                         setIsModelModalVisible(true);
                     }}
-                    onOpenPals={() => setIsQuickSheetVisible(true)}
+                    onOpenPals={() => onOpenPersonalization?.()}
                 />
 
                 {/* Live Audio Talk Modal */}
@@ -5034,10 +4946,10 @@ const HomePage = ({
                             <View style={styles.recoveryActions}>
                                 {contextRecoveryModal.suggestedCap && contextRecoveryModal.fitLevel !== 'wont_fit' ? (
                                     <Pressable
-                                        style={[styles.recoveryPrimaryBtn, { backgroundColor: colors.primary }]}
+                                        style={[styles.recoveryPrimaryBtn, { backgroundColor: isDark ? '#FFFFFF' : '#090A0D' }]}
                                         onPress={handleExpandContextRecovery}
                                     >
-                                        <Text style={styles.recoveryPrimaryText}>
+                                        <Text style={[styles.recoveryPrimaryText, { color: isDark ? '#090A0D' : '#FFFFFF' }]}>
                                             Expand to {contextRecoveryModal.suggestedCap / 1024}K & Reset
                                         </Text>
                                     </Pressable>
@@ -5056,78 +4968,6 @@ const HomePage = ({
                                 >
                                     <Text style={[styles.recoverySecondaryText, { color: secondaryTextColor }]}>
                                         Dismiss
-                                    </Text>
-                                </Pressable>
-                            </View>
-                        </View>
-                    </View>
-                </Modal>
-            ) : null}
-
-            {/* Quick Persona & Generation Settings Sheet */}
-            <QuickGenerationSheet
-                visible={isQuickSheetVisible}
-                onClose={handleCloseQuickSheet}
-                supportsThinking={Boolean(selectedModel?.supportsThinking)}
-                onResetContext={handleFreshContextRecovery}
-                onOpenFullPersonalization={onOpenPersonalization}
-            />
-
-            {/* Regenerate with Different Model Modal */}
-            {regenerateModelModalMsgId !== null ? (
-                <Modal
-                    visible
-                    transparent
-                    animationType="fade"
-                    onRequestClose={() => setRegenerateModelModalMsgId(null)}
-                >
-                    <View style={styles.recoveryBackdrop}>
-                        <View style={[styles.recoveryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                            <Text style={[styles.recoveryTitle, { color: colors.text }]}>
-                                Retry Reply with Model
-                            </Text>
-                            <Text style={[styles.recoveryBody, { color: secondaryTextColor }]}>
-                                Choose which downloaded model should regenerate this response.
-                            </Text>
-                            <FlatList
-                                style={{ maxHeight: 280 }}
-                                contentContainerStyle={{ gap: 8 }}
-                                data={retryAvailableModels}
-                                keyExtractor={(candidate) => candidate.id}
-                                renderItem={({ item: candidate }) => {
-                                    const isCurrent = candidate.id === selectedModel.id;
-                                    return (
-                                        <Pressable
-                                            testID={`retry-model-option-${candidate.id}`}
-                                            style={[
-                                                styles.recoverySecondaryBtn,
-                                                {
-                                                    borderColor: isCurrent ? colors.primary : colors.border,
-                                                    backgroundColor: isCurrent
-                                                        ? (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(17,24,39,0.04)')
-                                                        : 'transparent',
-                                                    paddingHorizontal: 12,
-                                                },
-                                            ]}
-                                            onPress={() => handleRetryWithChosenModel(candidate.id)}
-                                        >
-                                            <Text style={[styles.recoverySecondaryText, { color: colors.text }]}>
-                                                {candidate.name}{isCurrent ? ' (Current)' : ''}
-                                            </Text>
-                                            <Text style={{ fontSize: 11, color: secondaryTextColor, marginTop: 2 }}>
-                                                {candidate.size} · {candidate.supportedBackends.join(' / ')}
-                                            </Text>
-                                        </Pressable>
-                                    );
-                                }}
-                            />
-                            <View style={styles.recoveryActions}>
-                                <Pressable
-                                    style={[styles.recoverySecondaryBtn, { borderColor: colors.border }]}
-                                    onPress={() => setRegenerateModelModalMsgId(null)}
-                                >
-                                    <Text style={[styles.recoverySecondaryText, { color: secondaryTextColor }]}>
-                                        Cancel
                                     </Text>
                                 </Pressable>
                             </View>
@@ -5192,7 +5032,9 @@ const styles = StyleSheet.create({
     headerLeft: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 16,
+        flexShrink: 1,
+        minWidth: 0,
+        gap: 10,
     },
     headerTitle: {
         fontSize: 22,
@@ -5207,12 +5049,14 @@ const styles = StyleSheet.create({
     modelSelectorButton: {
         flexDirection: 'row',
         alignItems: 'center',
+        flexShrink: 1,
+        minWidth: 0,
         paddingHorizontal: 12,
         paddingVertical: 7,
         borderRadius: 20,
         borderWidth: 1,
         gap: 6,
-        maxWidth: width * 0.48,
+        maxWidth: '46%',
     },
     modelDot: {
         width: 7,
@@ -5278,16 +5122,6 @@ const styles = StyleSheet.create({
         lineHeight: 22,
         textAlign: 'center',
         fontWeight: '400',
-    },
-    headerPalBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 5,
-    },
-    headerPalDot: {
-        width: 7,
-        height: 7,
-        borderRadius: 3.5,
     },
     starterChipsWrap: {
         flexDirection: 'row',
@@ -5403,6 +5237,7 @@ const styles = StyleSheet.create({
     actionButtonsGroup: {
         flexDirection: 'row',
         alignItems: 'center',
+        flexWrap: 'wrap',
         gap: 8,
     },
     actionBarUser: {
@@ -5967,6 +5802,7 @@ const styles = StyleSheet.create({
         paddingHorizontal: 8,
         paddingVertical: 3,
         maxWidth: 112,
+        flexShrink: 1,
     },
     headerPillBadgeText: {
         fontSize: 11,
@@ -6021,7 +5857,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     recoveryPrimaryText: {
-        color: '#FFFFFF',
         fontSize: 14,
         fontWeight: '700',
     },
