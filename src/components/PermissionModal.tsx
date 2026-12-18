@@ -22,6 +22,7 @@ import Reanimated, {
     withTiming,
 } from 'react-native-reanimated';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 import DriveIcon from '../static/images/SVG/DriveIcon';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
 
@@ -33,6 +34,7 @@ interface PermissionModalProps {
     visible: boolean;
     title?: string;
     description?: string;
+    deniedDescription?: string;
     badgeLabel?: string;
     isPermanentlyDenied?: boolean;
     icon?: React.ReactNode;
@@ -42,9 +44,10 @@ interface PermissionModalProps {
 
 const PermissionModal: React.FC<PermissionModalProps> = ({
     visible,
-    title = 'Storage Permission Required',
-    description = 'We need access to your device storage to import models or save downloaded files securely.',
-    badgeLabel = 'ZERO-CLOUD • ON-DEVICE ONLY',
+    title = 'Storage access needed',
+    description = 'Allow access to device storage to import models or save downloaded files.',
+    deniedDescription,
+    badgeLabel = '',
     isPermanentlyDenied = false,
     icon,
     onGrant,
@@ -53,7 +56,7 @@ const PermissionModal: React.FC<PermissionModalProps> = ({
     const { mode } = useTheme();
     const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
-    const isTablet = (width || Dimensions.get('window').width) >= 768;
+    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
     const isDark = mode === 'dark';
 
     const cardOpacity = useSharedValue(0);
@@ -210,15 +213,17 @@ const PermissionModal: React.FC<PermissionModalProps> = ({
                         </View>
                     </View>
 
-                    <View style={[styles.badgePill, dynamicStyles.badgePill]}>
-                        <View style={[styles.badgeDot, dynamicStyles.badgeDot]} />
-                        <Text
-                            style={[styles.badgeText, dynamicStyles.badgeText]}
-                            numberOfLines={1}
-                            ellipsizeMode="tail">
-                            {badgeLabel}
-                        </Text>
-                    </View>
+                    {badgeLabel ? (
+                        <View style={[styles.badgePill, dynamicStyles.badgePill]}>
+                            <View style={[styles.badgeDot, dynamicStyles.badgeDot]} />
+                            <Text
+                                style={[styles.badgeText, dynamicStyles.badgeText]}
+                                numberOfLines={1}
+                                ellipsizeMode="tail">
+                                {badgeLabel}
+                            </Text>
+                        </View>
+                    ) : null}
 
                     <Text style={[styles.title, dynamicStyles.titleText]}>{title}</Text>
                     <ScrollView
@@ -226,7 +231,8 @@ const PermissionModal: React.FC<PermissionModalProps> = ({
                         showsVerticalScrollIndicator={false}>
                         <Text style={[styles.description, dynamicStyles.descriptionText]}>
                             {isPermanentlyDenied
-                                ? 'Permission was permanently denied. Open Android device settings to enable access manually.'
+                                ? deniedDescription ||
+                                  'Permission was permanently denied. Open Settings to allow access.'
                                 : description}
                         </Text>
                     </ScrollView>

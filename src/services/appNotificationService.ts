@@ -2,6 +2,11 @@ import { Alert, AlertButton, AlertOptions } from 'react-native';
 
 export type NotificationTone = 'info' | 'success' | 'warning' | 'error';
 
+export type AppAlertOptions = AlertOptions & {
+    tone?: NotificationTone;
+    presentation?: 'toast' | 'dialog';
+};
+
 export interface ToastNotificationOptions {
     title: string;
     message?: string;
@@ -221,11 +226,16 @@ export const notifyAlert = (
     title: string,
     message?: string,
     buttons?: AlertButton[],
-    options?: AlertOptions,
+    options?: AppAlertOptions,
 ): void => {
+    const resolvedButtons = buttons ?? [];
     if (!hasNotificationHostListener()) {
-        if (options !== undefined) {
-            Alert.alert(title, message, buttons, options);
+        const nativeOptions: AlertOptions = { ...(options ?? {}) };
+        delete (nativeOptions as AppAlertOptions).tone;
+        delete (nativeOptions as AppAlertOptions).presentation;
+        const hasNativeOptions = Object.keys(nativeOptions).length > 0;
+        if (hasNativeOptions) {
+            Alert.alert(title, message, buttons, nativeOptions);
         } else if (buttons !== undefined) {
             Alert.alert(title, message, buttons);
         } else if (message !== undefined) {
@@ -236,12 +246,17 @@ export const notifyAlert = (
         return;
     }
 
-    const resolvedButtons = buttons ?? [];
     const isLongMessage = (message?.length ?? 0) > 140;
-    const isSimpleToastNotice = resolvedButtons.length === 0 && !isLongMessage;
+    const explicitPresentation = options?.presentation;
+    const showAsToast =
+        resolvedButtons.length === 0 &&
+        (explicitPresentation === 'toast' ||
+            (explicitPresentation === undefined && !isLongMessage));
+    const resolvedTone =
+        options?.tone ?? inferNotificationTone(title, message, resolvedButtons);
 
-    if (isSimpleToastNotice) {
-        showAppToast({ title, message });
+    if (showAsToast) {
+        showAppToast({ title, message, tone: resolvedTone });
         return;
     }
 
@@ -255,7 +270,7 @@ export const notifyAlert = (
             message,
             buttons: dialogButtons,
             cancelable: options?.cancelable !== false,
-            tone: inferNotificationTone(title, message, dialogButtons),
+            tone: options?.tone ?? inferNotificationTone(title, message, dialogButtons),
             onDismiss: options?.onDismiss,
         },
     });

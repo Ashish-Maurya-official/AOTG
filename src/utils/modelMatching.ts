@@ -192,7 +192,7 @@ export function findMatchingCatalogModel(
  * Generic heuristics to infer initial defaults for custom imported models.
  * Operates on generic keywords (vision, audio, asr, reasoning, coder, etc.).
  */
-export function inferModelCapabilities(fileName: string, fileSize?: number | null): Partial<ModelInfo> {
+export function inferModelCapabilities(fileName: string, _fileSize?: number | null): Partial<ModelInfo> {
     const lower = (fileName || '').toLowerCase();
 
     // 1. Generic Vision Keywords (architectural tags, NOT model brand names)

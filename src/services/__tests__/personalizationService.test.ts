@@ -225,6 +225,19 @@ describe('personalizationService', () => {
     expect(findMatchingMemoryIds(memories, 'quantum physics')).toEqual([]);
   });
 
+  it('classifies generic project intent memories without relying on brand keywords', () => {
+    expect(extractExplicitMemoryCue('Remember that I am working on an offline-first CRM codebase')).toEqual({
+      action: 'remember',
+      text: 'I am working on an offline-first CRM codebase',
+      category: 'project',
+    });
+    expect(extractExplicitMemoryCue('Remember that I prefer concise replies')).toEqual({
+      action: 'remember',
+      text: 'I prefer concise replies',
+      category: 'preference',
+    });
+  });
+
   it('serializes, validates, and merges/replaces portable MemoryExportBundle JSON', () => {
     const state: UserPersonalizationState = {
       schemaVersion: 1,

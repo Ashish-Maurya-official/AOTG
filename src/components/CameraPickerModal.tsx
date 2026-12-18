@@ -23,6 +23,7 @@ import cameraPickerService, {
 } from '../services/cameraPickerService';
 import CameraIcon from '../static/images/SVG/CameraIcon';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 export interface CameraPickerModalProps {
@@ -58,7 +59,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
 }) => {
     const { colors, mode: themeMode } = useTheme();
     const { width } = useWindowDimensions();
-    const isTablet = (width || Dimensions.get('window').width) >= 768;
+    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
     const isDark = themeMode === 'dark';
 
     const [permissionState, setPermissionState] = useState<PermissionCheckState>('checking');
@@ -317,7 +318,8 @@ const styles = StyleSheet.create({
     },
     actionButton: {
         flex: 1,
-        height: 44,
+        paddingVertical: 11,
+        paddingHorizontal: 14,
         borderRadius: 12,
         borderWidth: 1,
         borderColor: 'transparent',

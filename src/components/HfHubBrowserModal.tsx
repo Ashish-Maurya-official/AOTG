@@ -72,7 +72,7 @@ function fitBadgeStyle(
       };
     case 'tight':
       return {
-        label: 'Tight RAM',
+        label: 'May run slowly',
         color: isDark ? '#D4D4D8' : '#3F3F46',
         bg: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)',
         borderColor: isDark ? 'rgba(255,255,255,0.18)' : 'rgba(0,0,0,0.16)',
@@ -196,7 +196,7 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
           runSearch(query).catch(() => {});
         }
       } else {
-        notifyAlert('Save Failed', 'Keystore encryption unavailable in this environment.');
+        notifyAlert('Couldn’t save token', 'Secure storage is unavailable.');
       }
     }, [handleInspectRepo, patInput, query, runSearch, selectedRepo]);
 
@@ -204,7 +204,7 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
       await clearHuggingFaceToken();
       setHasPat(false);
       setPatInput('');
-      notifyAlert('Token Cleared', 'Hugging Face token removed from Android Keystore.');
+      notifyAlert('Token removed', 'Hugging Face token removed from secure storage.');
     }, []);
 
     const sheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
@@ -306,7 +306,7 @@ const HfHubBrowserModal: React.FC<HfHubBrowserModalProps> = memo(
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                style={{ flexGrow: 0 }}
+                style={{ flexGrow: 0, flexShrink: 0 }}
                 contentContainerStyle={styles.filtersRow}
               >
                 {SORT_OPTIONS.map((opt) => {

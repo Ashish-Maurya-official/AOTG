@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "चैट में जोड़ने के लिए फ़ोटो और वीडियो लें।";
+"NSMicrophoneUsageDescription" = "वीडियो के साथ ध्वनि रिकॉर्ड करने के लिए माइक्रोफ़ोन का उपयोग करें।";
+"NSPhotoLibraryUsageDescription" = "चैट में साझा करने के लिए फ़ोटो और वीडियो चुनें।";

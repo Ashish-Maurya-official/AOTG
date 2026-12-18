@@ -8,6 +8,7 @@ import {
   View,
 } from 'react-native';
 import { useTheme } from '../theme/ThemeProvider';
+import { brand } from '../branding/brandConfig';
 import { CloseIcon } from './SharedIcons';
 
 export interface AboutModalProps {
@@ -42,9 +43,9 @@ const AboutModal: React.FC<AboutModalProps> = ({
         >
           <View style={styles.header}>
             <View style={styles.titleCol}>
-              <Text style={[styles.title, { color: primaryInk }]}>About this app</Text>
+              <Text style={[styles.title, { color: primaryInk }]}>About {brand.name}</Text>
               <Text style={[styles.sub, { color: secondaryInk }]}>
-                Version 1.0 (Build 1) · Local-First AI Assistant
+                Version 1.0 (build 1)
               </Text>
             </View>
             <Pressable
@@ -59,19 +60,19 @@ const AboutModal: React.FC<AboutModalProps> = ({
 
           <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
             <View style={[styles.block, { borderColor, backgroundColor: subBg }]}>
-              <Text style={[styles.blockTitle, { color: primaryInk }]}>On-Device Stack</Text>
+              <Text style={[styles.blockTitle, { color: primaryInk }]}>On-device technology</Text>
               <Text style={[styles.blockBody, { color: secondaryInk }]}>
-                Primary Inference: Google LiteRT-LM 0.20.0 (NPU / GPU / CPU){'\n'}
-                Voice &amp; Audio: Oboe Duplex Engine, WebRTC AEC3, Silero VAD, Sherpa-ONNX &amp; Phonon TTS{'\n'}
-                Privacy: Encrypted Keystore tokens, Incognito mode, backup exclusion enabled
+                On-device models: Google LiteRT-LM (NPU, GPU and CPU){'\n'}
+                Voice and audio: Oboe full-duplex engine, WebRTC AEC3, Silero VAD, Sherpa-ONNX and Phonon TTS{'\n'}
+                Credentials: Android Keystore storage for server keys, Hugging Face tokens, local access tokens and web search API keys when available
               </Text>
             </View>
 
             <View style={[styles.block, { borderColor, backgroundColor: subBg }]}>
-              <Text style={[styles.blockTitle, { color: primaryInk }]}>Open-Source Notices</Text>
+              <Text style={[styles.blockTitle, { color: primaryInk }]}>Open-source licenses</Text>
               <Text style={[styles.blockBody, { color: secondaryInk }]}>
-                Built with React Native, React Navigation/Redux Toolkit, Google LiteRT-LM,
-                MediaPipe/CameraX, Sherpa-ONNX, and Silero VAD under their respective open-source licenses.
+                Built with React Native, Redux Toolkit, Google LiteRT-LM, CameraX, ML Kit,
+                Sherpa-ONNX and Silero VAD under their respective open-source licenses.
               </Text>
             </View>
           </ScrollView>
@@ -84,7 +85,7 @@ const AboutModal: React.FC<AboutModalProps> = ({
             }}
             style={[styles.primaryBtn, { backgroundColor: solidBg }]}
           >
-            <Text style={[styles.primaryBtnText, { color: solidInk }]}>Replay Welcome Guide</Text>
+            <Text style={[styles.primaryBtnText, { color: solidInk }]}>View welcome guide</Text>
           </Pressable>
         </View>
       </View>

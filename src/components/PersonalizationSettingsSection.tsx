@@ -26,17 +26,17 @@ import {
   upsertMemory,
 } from '../store/slices/personalizationSlice';
 import {
-  PAL_ACCENT_COLORS,
-  deleteCustomPal,
-  exportPalPresetJson,
-  getAllPals,
-  parseDraftedPalJson,
-  parseImportedPalJson,
-  selectPal,
-  upsertCustomPal,
-  type PalKind,
-  type PalPreset,
-} from '../store/slices/palSlice';
+  PROFILE_ACCENT_COLORS,
+  deleteCustomAssistantProfile,
+  exportAssistantProfileJson,
+  getAllAssistantProfiles,
+  parseDraftedAssistantProfileJson,
+  parseImportedAssistantProfileJson,
+  setActiveAssistantProfile,
+  upsertCustomAssistantProfile,
+  type AssistantProfile,
+  type AssistantProfileType,
+} from '../store/slices/assistantProfilesSlice';
 import {
   DEFAULT_PERSONALIZATION_STATE,
   MAX_CUSTOM_INSTRUCTIONS_CHARS,
@@ -307,12 +307,12 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
     const handleClearAllMemories = useCallback(() => {
       notifyAlert(
-        'Clear All Memories',
-        'Remove all saved personal memories? Profile name and custom instructions will remain.',
+        'Delete all memories?',
+        'Your preferred name and custom instructions will stay the same.',
         [
           { text: 'Cancel', style: 'cancel' },
           {
-            text: 'Clear All',
+            text: 'Delete all',
             style: 'destructive',
             onPress: () => dispatch(clearAllMemories()),
           },
@@ -320,81 +320,84 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
       );
     }, [dispatch]);
 
-    const palState = useSelector((state: RootState) => state.pal) ?? {
+    const assistantProfilesState = useSelector((state: RootState) => state.pal) ?? {
       activePalId: 'pal_default',
-      customPals: [] as PalPreset[],
+      customPals: [] as AssistantProfile[],
       hydrated: false,
     };
     const customModels = useSelector((state: RootState) => state.llm?.customModels ?? []);
     const modelStatuses = useSelector((state: RootState) => state.llm?.modelStatuses ?? {});
     const availableModels = useMemo(() => [...AVAILABLE_MODELS, ...customModels], [customModels]);
-    const allPals = useMemo(() => getAllPals(palState.customPals), [palState.customPals]);
-    const [palModalVisible, setPalModalVisible] = useState(false);
-    const [editingPalId, setEditingPalId] = useState<string | undefined>(undefined);
-    const [palNameDraft, setPalNameDraft] = useState('');
-    const [palPromptDraft, setPalPromptDraft] = useState('');
-    const [palDescDraft, setPalDescDraft] = useState('');
-    const [palKindDraft, setPalKindDraft] = useState<PalKind>('assistant');
-    const [palGreetingDraft, setPalGreetingDraft] = useState('');
-    const [palPromptsDraft, setPalPromptsDraft] = useState('');
-    const [palAccentDraft, setPalAccentDraft] = useState<string>('');
-    const [palModelIdDraft, setPalModelIdDraft] = useState<string>('');
-    const [palWorldDraft, setPalWorldDraft] = useState('');
-    const [palAiRoleDraft, setPalAiRoleDraft] = useState('');
-    const [palUserRoleDraft, setPalUserRoleDraft] = useState('');
-    const [palScenarioDraft, setPalScenarioDraft] = useState('');
-    const [palToneDraft, setPalToneDraft] = useState('');
+    const allAssistantProfiles = useMemo(
+      () => getAllAssistantProfiles(assistantProfilesState.customPals),
+      [assistantProfilesState.customPals],
+    );
+    const [profileModalVisible, setProfileModalVisible] = useState(false);
+    const [editingProfileId, setEditingProfileId] = useState<string | undefined>(undefined);
+    const [profileNameDraft, setProfileNameDraft] = useState('');
+    const [assistantInstructionsDraft, setAssistantInstructionsDraft] = useState('');
+    const [profileDescriptionDraft, setProfileDescriptionDraft] = useState('');
+    const [profileTypeDraft, setProfileTypeDraft] = useState<AssistantProfileType>('assistant');
+    const [profileGreetingDraft, setProfileGreetingDraft] = useState('');
+    const [conversationStartersDraft, setConversationStartersDraft] = useState('');
+    const [profileAccentDraft, setProfileAccentDraft] = useState<string>('');
+    const [preferredModelIdDraft, setPreferredModelIdDraft] = useState<string>('');
+    const [roleplayWorldDraft, setRoleplayWorldDraft] = useState('');
+    const [roleplayAiRoleDraft, setRoleplayAiRoleDraft] = useState('');
+    const [roleplayUserRoleDraft, setRoleplayUserRoleDraft] = useState('');
+    const [roleplayScenarioDraft, setRoleplayScenarioDraft] = useState('');
+    const [roleplayToneDraft, setRoleplayToneDraft] = useState('');
     const [isDraftingWithAi, setIsDraftingWithAi] = useState(false);
 
-    const resetPalDrafts = useCallback(() => {
-      setEditingPalId(undefined);
-      setPalNameDraft('');
-      setPalDescDraft('');
-      setPalPromptDraft('');
-      setPalKindDraft('assistant');
-      setPalGreetingDraft('');
-      setPalPromptsDraft('');
-      setPalAccentDraft('');
-      setPalModelIdDraft('');
-      setPalWorldDraft('');
-      setPalAiRoleDraft('');
-      setPalUserRoleDraft('');
-      setPalScenarioDraft('');
-      setPalToneDraft('');
+    const resetProfileDrafts = useCallback(() => {
+      setEditingProfileId(undefined);
+      setProfileNameDraft('');
+      setProfileDescriptionDraft('');
+      setAssistantInstructionsDraft('');
+      setProfileTypeDraft('assistant');
+      setProfileGreetingDraft('');
+      setConversationStartersDraft('');
+      setProfileAccentDraft('');
+      setPreferredModelIdDraft('');
+      setRoleplayWorldDraft('');
+      setRoleplayAiRoleDraft('');
+      setRoleplayUserRoleDraft('');
+      setRoleplayScenarioDraft('');
+      setRoleplayToneDraft('');
     }, []);
 
-    const handleOpenNewPal = useCallback(() => {
-      resetPalDrafts();
-      setPalModalVisible(true);
-    }, [resetPalDrafts]);
+    const handleOpenNewProfile = useCallback(() => {
+      resetProfileDrafts();
+      setProfileModalVisible(true);
+    }, [resetProfileDrafts]);
 
-    const handleOpenEditPal = useCallback((pal: PalPreset) => {
-      setEditingPalId(pal.id);
-      setPalNameDraft(pal.name);
-      setPalDescDraft(pal.description || '');
-      setPalPromptDraft(pal.systemPrompt || '');
-      setPalKindDraft(pal.kind || 'assistant');
-      setPalGreetingDraft(pal.greeting || '');
-      setPalPromptsDraft((pal.suggestedPrompts || []).join('\n'));
-      setPalAccentDraft(pal.accentColor || '');
-      setPalModelIdDraft(pal.preferredModelId || '');
-      setPalWorldDraft(pal.roleplayFields?.world || '');
-      setPalAiRoleDraft(pal.roleplayFields?.aiRole || '');
-      setPalUserRoleDraft(pal.roleplayFields?.userRole || '');
-      setPalScenarioDraft(pal.roleplayFields?.scenario || '');
-      setPalToneDraft(pal.roleplayFields?.toneStyle || '');
-      setPalModalVisible(true);
+    const handleOpenEditProfile = useCallback((profile: AssistantProfile) => {
+      setEditingProfileId(profile.id);
+      setProfileNameDraft(profile.name);
+      setProfileDescriptionDraft(profile.description || '');
+      setAssistantInstructionsDraft(profile.systemPrompt || '');
+      setProfileTypeDraft(profile.kind || 'assistant');
+      setProfileGreetingDraft(profile.greeting || '');
+      setConversationStartersDraft((profile.suggestedPrompts || []).join('\n'));
+      setProfileAccentDraft(profile.accentColor || '');
+      setPreferredModelIdDraft(profile.preferredModelId || '');
+      setRoleplayWorldDraft(profile.roleplayFields?.world || '');
+      setRoleplayAiRoleDraft(profile.roleplayFields?.aiRole || '');
+      setRoleplayUserRoleDraft(profile.roleplayFields?.userRole || '');
+      setRoleplayScenarioDraft(profile.roleplayFields?.scenario || '');
+      setRoleplayToneDraft(profile.roleplayFields?.toneStyle || '');
+      setProfileModalVisible(true);
     }, []);
 
-    const handleSelectPal = useCallback(
+    const handleSelectProfile = useCallback(
       (id: string) => {
-        dispatch(selectPal(id));
+        dispatch(setActiveAssistantProfile(id));
       },
       [dispatch],
     );
 
-    const handleAutoDraftPalWithAi = useCallback(async () => {
-      const topic = (palNameDraft.trim() || palDescDraft.trim()).trim();
+    const handleAutoDraftProfileWithAi = useCallback(async () => {
+      const topic = (profileNameDraft.trim() || profileDescriptionDraft.trim()).trim();
       if (!topic) {
         notifyAlert('Couldn’t create a draft', 'Try describing the assistant’s role and one task it should help with.');
         return;
@@ -410,33 +413,33 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
       }
       setIsDraftingWithAi(true);
       try {
-        const prompt = `Draft a concise ${palKindDraft === 'roleplay' ? 'role-play' : 'assistant'} profile JSON for "${topic}"${palDescDraft.trim() ? ` (${palDescDraft.trim()})` : ''}. Return strict JSON keys: description (1 sentence), systemPrompt (2-3 actionable instructions), greeting (1 friendly welcome sentence), suggestedPrompts (array of 3 short starter questions).`;
+        const prompt = `Draft a concise ${profileTypeDraft === 'roleplay' ? 'role-play' : 'assistant'} profile JSON for "${topic}"${profileDescriptionDraft.trim() ? ` (${profileDescriptionDraft.trim()})` : ''}. Return strict JSON keys: description (1 sentence), systemPrompt (2-3 actionable instructions), greeting (1 friendly welcome sentence), suggestedPrompts (array of 3 short starter questions).`;
         const sys = 'You generate compact JSON assistant profiles. Output ONLY valid JSON matching {"description":"...","systemPrompt":"...","greeting":"...","suggestedPrompts":["...","...","..."]}.';
         const raw = await LLMService.routeTurn(prompt, sys);
-        const drafted = parseDraftedPalJson(raw, topic);
-        setPalDescDraft(drafted.description);
-        setPalPromptDraft(drafted.systemPrompt);
-        setPalGreetingDraft(drafted.greeting);
+        const drafted = parseDraftedAssistantProfileJson(raw, topic);
+        setProfileDescriptionDraft(drafted.description);
+        setAssistantInstructionsDraft(drafted.systemPrompt);
+        setProfileGreetingDraft(drafted.greeting);
         if (drafted.suggestedPrompts.length > 0) {
-          setPalPromptsDraft(drafted.suggestedPrompts.join('\n'));
+          setConversationStartersDraft(drafted.suggestedPrompts.join('\n'));
         }
       } catch {
         notifyAlert('Couldn’t create a draft', 'Try describing the assistant’s role and one task it should help with.');
       } finally {
         setIsDraftingWithAi(false);
       }
-    }, [palDescDraft, palKindDraft, palNameDraft]);
+    }, [profileDescriptionDraft, profileTypeDraft, profileNameDraft]);
 
-    const handleSharePal = useCallback(async (pal: PalPreset) => {
+    const handleShareProfile = useCallback(async (profile: AssistantProfile) => {
       try {
-        const payload = exportPalPresetJson(pal);
-        await Share.share({ title: `Assistant profile · ${pal.name}`, message: payload });
+        const payload = exportAssistantProfileJson(profile);
+        await Share.share({ title: `Assistant profile · ${profile.name}`, message: payload });
       } catch (err: any) {
         notifyAlert('Export Failed', err?.message || 'Could not share profile JSON.');
       }
     }, []);
 
-    const handleImportPalJson = useCallback(async () => {
+    const handleImportProfileJson = useCallback(async () => {
       try {
         const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
         const pickedList = await picker.pick({
@@ -447,8 +450,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         if (!file?.uri) return;
         const response = await fetch(file.uri);
         const rawJson = await response.text();
-        const parsed = parseImportedPalJson(rawJson);
-        dispatch(upsertCustomPal(parsed));
+        const parsed = parseImportedAssistantProfileJson(rawJson);
+        dispatch(upsertCustomAssistantProfile(parsed));
         notifyAlert('Profile imported', `“${parsed.name}” is ready to use.`);
       } catch (err: any) {
         if (err?.code === 'OPERATION_CANCELED') return;
@@ -459,70 +462,70 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
       }
     }, [dispatch]);
 
-    const handleCreatePal = useCallback(() => {
-      const cleanName = palNameDraft.trim();
-      const cleanPrompt = palPromptDraft.trim();
+    const handleCreateProfile = useCallback(() => {
+      const cleanName = profileNameDraft.trim();
+      const cleanPrompt = assistantInstructionsDraft.trim();
       if (!cleanName) {
         notifyAlert('Profile name required', 'Enter a profile name.');
         return;
       }
-      if (!cleanPrompt && palKindDraft !== 'roleplay') {
+      if (!cleanPrompt && profileTypeDraft !== 'roleplay') {
         notifyAlert('Instructions required', 'Describe what the assistant should do and how it should respond.');
         return;
       }
-      const starterList = palPromptsDraft
+      const starterList = conversationStartersDraft
         .split('\n')
         .map((line) => line.trim())
         .filter(Boolean)
         .slice(0, 4);
       dispatch(
-        upsertCustomPal({
-          ...(editingPalId ? { id: editingPalId } : {}),
+        upsertCustomAssistantProfile({
+          ...(editingProfileId ? { id: editingProfileId } : {}),
           name: cleanName,
-          description: palDescDraft.trim() || 'Custom profile',
-          systemPrompt: cleanPrompt || `Stay in character as ${palAiRoleDraft.trim() || cleanName}.`,
-          kind: palKindDraft,
-          ...(palGreetingDraft.trim() ? { greeting: palGreetingDraft.trim() } : {}),
+          description: profileDescriptionDraft.trim() || 'Custom profile',
+          systemPrompt: cleanPrompt || `Stay in character as ${roleplayAiRoleDraft.trim() || cleanName}.`,
+          kind: profileTypeDraft,
+          ...(profileGreetingDraft.trim() ? { greeting: profileGreetingDraft.trim() } : {}),
           ...(starterList.length > 0 ? { suggestedPrompts: starterList } : {}),
-          ...(palAccentDraft ? { accentColor: palAccentDraft } : {}),
-          ...(palModelIdDraft ? { preferredModelId: palModelIdDraft } : {}),
-          ...(palKindDraft === 'roleplay'
+          ...(profileAccentDraft ? { accentColor: profileAccentDraft } : {}),
+          ...(preferredModelIdDraft ? { preferredModelId: preferredModelIdDraft } : {}),
+          ...(profileTypeDraft === 'roleplay'
             ? {
                 roleplayFields: {
-                  world: palWorldDraft,
-                  aiRole: palAiRoleDraft,
-                  userRole: palUserRoleDraft,
-                  scenario: palScenarioDraft,
-                  toneStyle: palToneDraft,
+                  world: roleplayWorldDraft,
+                  aiRole: roleplayAiRoleDraft,
+                  userRole: roleplayUserRoleDraft,
+                  scenario: roleplayScenarioDraft,
+                  toneStyle: roleplayToneDraft,
                 },
               }
             : {}),
         }),
       );
-      resetPalDrafts();
-      setPalModalVisible(false);
+      resetProfileDrafts();
+      setProfileModalVisible(false);
     }, [
+      assistantInstructionsDraft,
+      conversationStartersDraft,
       dispatch,
-      editingPalId,
-      palAccentDraft,
-      palAiRoleDraft,
-      palDescDraft,
-      palGreetingDraft,
-      palKindDraft,
-      palModelIdDraft,
-      palNameDraft,
-      palPromptDraft,
-      palPromptsDraft,
-      palScenarioDraft,
-      palToneDraft,
-      palUserRoleDraft,
-      palWorldDraft,
-      resetPalDrafts,
+      editingProfileId,
+      preferredModelIdDraft,
+      profileAccentDraft,
+      profileDescriptionDraft,
+      profileGreetingDraft,
+      profileNameDraft,
+      profileTypeDraft,
+      resetProfileDrafts,
+      roleplayAiRoleDraft,
+      roleplayScenarioDraft,
+      roleplayToneDraft,
+      roleplayUserRoleDraft,
+      roleplayWorldDraft,
     ]);
 
-    const handleDeleteCustomPal = useCallback(
-      (palId: string) => {
-        dispatch(deleteCustomPal(palId));
+    const handleDeleteCustomProfile = useCallback(
+      (profileId: string) => {
+        dispatch(deleteCustomAssistantProfile(profileId));
       },
       [dispatch],
     );
@@ -571,10 +574,10 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         <View style={styles.toggleRow}>
           <View style={styles.toggleTextCol}>
             <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
-              Cross-Session Personalization
+              Use personalization
             </Text>
             <Text style={[styles.controlHint, { color: palette.secondaryText }]}>
-              Apply your profile, custom instructions, and memories across chats &amp; voice
+              Apply your preferences and saved memories across chats and Live Talk.
             </Text>
           </View>
           <Switch
@@ -592,10 +595,10 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         <View style={styles.toggleRow}>
           <View style={styles.toggleTextCol}>
             <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
-              Auto-Learn Facts &amp; Preferences
+              Save memories automatically
             </Text>
             <Text style={[styles.controlHint, { color: palette.secondaryText }]}>
-              Capture durable personal facts when idle, or say &ldquo;Remember...&rdquo; anytime
+              Let the assistant remember useful details you share.
             </Text>
           </View>
           <Switch
@@ -636,14 +639,17 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         />
 
         <Text style={[styles.controlLabel, styles.fieldSpacing, { color: palette.primaryText }]}>
-          About You
+          About you
+        </Text>
+        <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
+          Share details that help the assistant tailor its replies.
         </Text>
         <TextInput
           testID="personalization-role-input"
           value={roleDraft}
           onChangeText={setRoleDraft}
           onEndEditing={commitProfileDrafts}
-          placeholder="Role, tech stack, location, or context..."
+          placeholder="Role, focus areas, location, or preferences..."
           placeholderTextColor={palette.secondaryText}
           maxLength={MAX_ROLE_CONTEXT_CHARS}
           style={[
@@ -698,7 +704,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
               },
             ]}>
             <Text style={[styles.saveProfileBtnText, { color: palette.activePillText }]}>
-              Save Profile &amp; Instructions
+              Save preferences
             </Text>
           </Pressable>
         ) : null}
@@ -709,10 +715,10 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         <View style={styles.memoriesHeader}>
           <View style={styles.toggleTextCol}>
             <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
-              Saved Memories ({personalization.memories.length} / {MAX_MEMORIES})
+              Saved memories ({personalization.memories.length} / {MAX_MEMORIES})
             </Text>
             <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
-              Stored locally in SQLite · Structured for future export &amp; import
+              Review the details the assistant remembers about you.
             </Text>
           </View>
           <Pressable
@@ -763,13 +769,13 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
             testID="personalization-clear-memories-btn"
             onPress={handleClearAllMemories}
             accessibilityRole="button"
-            accessibilityLabel="Clear All Memories"
+            accessibilityLabel="Delete all memories"
             style={[
               styles.clearMemoriesBtn,
               { backgroundColor: palette.subSurface, borderColor: palette.pillBorder },
             ]}>
             <Text style={[styles.clearMemoriesText, { color: palette.primaryText }]}>
-              Clear All Memories
+              Delete all memories
             </Text>
           </Pressable>
         ) : null}
@@ -883,9 +889,9 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
             Create profiles for different tasks, each with its own tone and instructions.
           </Text>
         </View>
-        <View style={styles.palActionsBar}>
+        <View style={styles.profileActionsBar}>
           <Pressable
-            onPress={handleImportPalJson}
+            onPress={handleImportProfileJson}
             accessibilityRole="button"
             accessibilityLabel="Import profile"
             style={[
@@ -900,7 +906,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
             </Text>
           </Pressable>
           <Pressable
-            onPress={handleOpenNewPal}
+            onPress={handleOpenNewProfile}
             accessibilityRole="button"
             accessibilityLabel="New profile"
             style={[
@@ -916,15 +922,15 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
           </Pressable>
         </View>
         <Text style={[styles.controlHint, { color: palette.secondaryText }]}>
-          Import a profile from a JSON file, or export any saved profile as JSON.
+          Import a profile from JSON, or share any saved profile as JSON.
         </Text>
 
         <View style={styles.memoriesList}>
-          {allPals.map((pal) => {
-            const isSelected = pal.id === palState.activePalId;
+          {allAssistantProfiles.map((profile) => {
+            const isSelected = profile.id === assistantProfilesState.activePalId;
             return (
               <View
-                key={pal.id}
+                key={profile.id}
                 style={[
                   styles.memoryRow,
                   {
@@ -933,16 +939,16 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   },
                 ]}>
                 <Pressable
-                  onPress={() => handleSelectPal(pal.id)}
+                  onPress={() => handleSelectProfile(profile.id)}
                   style={styles.memoryMainCol}>
                   <View style={styles.memoryBadgeRow}>
-                    {pal.accentColor ? (
-                      <View style={[styles.palAccentDot, { backgroundColor: pal.accentColor }]} />
+                    {profile.accentColor ? (
+                      <View style={[styles.profileAccentDot, { backgroundColor: profile.accentColor }]} />
                     ) : null}
                     <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
-                      {pal.name}
+                      {profile.name}
                     </Text>
-                    {pal.kind === 'roleplay' ? (
+                    {profile.kind === 'roleplay' ? (
                       <View style={[styles.categoryBadge, { backgroundColor: palette.pillBg, borderColor: palette.pillBorder }]}>
                         <Text style={[styles.categoryBadgeText, { color: palette.secondaryText }]}>Role-play</Text>
                       </View>
@@ -963,28 +969,28 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     ) : null}
                   </View>
                   <Text style={[styles.controlHintNoGap, { color: palette.secondaryText }]}>
-                    {pal.description}
+                    {profile.description}
                   </Text>
                 </Pressable>
                 <View style={styles.iconActionsRow}>
                   <Pressable
-                    onPress={() => handleSharePal(pal)}
+                    onPress={() => handleShareProfile(profile)}
                     hitSlop={8}
                     accessibilityRole="button"
-                    accessibilityLabel={`Export profile ${pal.name}`}
+                    accessibilityLabel={`Share profile ${profile.name}`}
                     style={[
                       styles.smallPillBtn,
                       { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
                     ]}>
-                    <Text style={[styles.smallPillText, { color: palette.secondaryText }]}>Export profile</Text>
+                    <Text style={[styles.smallPillText, { color: palette.secondaryText }]}>Share profile</Text>
                   </Pressable>
-                  {!pal.isBuiltIn ? (
+                  {!profile.isBuiltIn ? (
                     <>
                       <Pressable
-                        onPress={() => handleOpenEditPal(pal)}
+                        onPress={() => handleOpenEditProfile(profile)}
                         hitSlop={8}
                         accessibilityRole="button"
-                        accessibilityLabel={`Edit ${pal.name}`}
+                        accessibilityLabel={`Edit ${profile.name}`}
                         style={[
                           styles.iconActionBtn,
                           { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
@@ -992,10 +998,10 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                         <EditIcon color={palette.primaryText} size={12} />
                       </Pressable>
                       <Pressable
-                        onPress={() => handleDeleteCustomPal(pal.id)}
+                        onPress={() => handleDeleteCustomProfile(profile.id)}
                         hitSlop={8}
                         accessibilityRole="button"
-                        accessibilityLabel={`Delete ${pal.name}`}
+                        accessibilityLabel={`Delete ${profile.name}`}
                         style={[
                           styles.iconActionBtn,
                           { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
@@ -1011,24 +1017,24 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         </View>
 
         <Modal
-          visible={palModalVisible}
+          visible={profileModalVisible}
           transparent
           animationType="fade"
-          onRequestClose={() => setPalModalVisible(false)}>
+          onRequestClose={() => setProfileModalVisible(false)}>
           <View style={[styles.modalBackdrop, { backgroundColor: palette.backdropBg }]}>
             <View
               style={[
                 styles.modalCard,
-                styles.palEditorModalCard,
+                styles.profileEditorModalCard,
                 isTablet ? styles.modalCardTablet : null,
                 { backgroundColor: palette.modalBg, borderColor: palette.border },
               ]}>
               <View style={styles.modalHeader}>
                 <Text style={[styles.modalTitle, { color: palette.primaryText }]}>
-                  {editingPalId ? 'Edit profile' : 'New profile'}
+                  {editingProfileId ? 'Edit profile' : 'New profile'}
                 </Text>
                 <Pressable
-                  onPress={() => setPalModalVisible(false)}
+                  onPress={() => setProfileModalVisible(false)}
                   style={[
                     styles.modalCloseBtn,
                     { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
@@ -1036,17 +1042,17 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   <CloseIcon color={palette.primaryText} size={14} />
                 </Pressable>
               </View>
-              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.palModalScroll}>
+              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.profileModalScroll}>
                 <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
                   Profile type
                 </Text>
                 <MonochromeSegmentedPills
                   options={[
-                    { key: 'assistant' as PalKind, label: 'Assistant' },
-                    { key: 'roleplay' as PalKind, label: 'Role-play' },
+                    { key: 'assistant' as AssistantProfileType, label: 'Assistant' },
+                    { key: 'roleplay' as AssistantProfileType, label: 'Role-play' },
                   ]}
-                  selectedKey={palKindDraft}
-                  onSelect={setPalKindDraft}
+                  selectedKey={profileTypeDraft}
+                  onSelect={setProfileTypeDraft}
                   isDark={isDark}
                   accessibilityLabel="Profile type"
                 />
@@ -1054,8 +1060,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   Profile name
                 </Text>
                 <TextInput
-                  value={palNameDraft}
-                  onChangeText={setPalNameDraft}
+                  value={profileNameDraft}
+                  onChangeText={setProfileNameDraft}
                   placeholder="e.g., Kotlin Reviewer"
                   placeholderTextColor={palette.secondaryText}
                   style={[
@@ -1071,8 +1077,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   Description
                 </Text>
                 <TextInput
-                  value={palDescDraft}
-                  onChangeText={setPalDescDraft}
+                  value={profileDescriptionDraft}
+                  onChangeText={setProfileDescriptionDraft}
                   placeholder="Reviews Kotlin code for bugs and suggests fixes."
                   placeholderTextColor={palette.secondaryText}
                   style={[
@@ -1084,39 +1090,39 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     },
                   ]}
                 />
-                {palKindDraft === 'roleplay' ? (
+                {profileTypeDraft === 'roleplay' ? (
                   <View style={styles.roleplayGroup}>
                     <TextInput
-                      value={palAiRoleDraft}
-                      onChangeText={setPalAiRoleDraft}
+                      value={roleplayAiRoleDraft}
+                      onChangeText={setRoleplayAiRoleDraft}
                       placeholder="AI Character Role"
                       placeholderTextColor={palette.secondaryText}
                       style={[styles.textInput, { backgroundColor: palette.subSurface, borderColor: palette.border, color: palette.primaryText }]}
                     />
                     <TextInput
-                      value={palUserRoleDraft}
-                      onChangeText={setPalUserRoleDraft}
+                      value={roleplayUserRoleDraft}
+                      onChangeText={setRoleplayUserRoleDraft}
                       placeholder="User Role"
                       placeholderTextColor={palette.secondaryText}
                       style={[styles.textInput, { backgroundColor: palette.subSurface, borderColor: palette.border, color: palette.primaryText }]}
                     />
                     <TextInput
-                      value={palWorldDraft}
-                      onChangeText={setPalWorldDraft}
+                      value={roleplayWorldDraft}
+                      onChangeText={setRoleplayWorldDraft}
                       placeholder="Setting / World"
                       placeholderTextColor={palette.secondaryText}
                       style={[styles.textInput, { backgroundColor: palette.subSurface, borderColor: palette.border, color: palette.primaryText }]}
                     />
                     <TextInput
-                      value={palToneDraft}
-                      onChangeText={setPalToneDraft}
+                      value={roleplayToneDraft}
+                      onChangeText={setRoleplayToneDraft}
                       placeholder="Tone & Style (e.g. Cinematic, Crisp)"
                       placeholderTextColor={palette.secondaryText}
                       style={[styles.textInput, { backgroundColor: palette.subSurface, borderColor: palette.border, color: palette.primaryText }]}
                     />
                     <TextInput
-                      value={palScenarioDraft}
-                      onChangeText={setPalScenarioDraft}
+                      value={roleplayScenarioDraft}
+                      onChangeText={setRoleplayScenarioDraft}
                       placeholder="Starting Scenario..."
                       placeholderTextColor={palette.secondaryText}
                       multiline
@@ -1129,7 +1135,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                     Instructions
                   </Text>
                   <Pressable
-                    onPress={handleAutoDraftPalWithAi}
+                    onPress={handleAutoDraftProfileWithAi}
                     disabled={isDraftingWithAi}
                     style={[
                       styles.smallPillBtn,
@@ -1146,8 +1152,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   Describe what the assistant should do and how it should respond.
                 </Text>
                 <TextInput
-                  value={palPromptDraft}
-                  onChangeText={setPalPromptDraft}
+                  value={assistantInstructionsDraft}
+                  onChangeText={setAssistantInstructionsDraft}
                   placeholder="Flag bugs first. Explain each issue briefly, then suggest the smallest fix."
                   placeholderTextColor={palette.secondaryText}
                   multiline
@@ -1162,8 +1168,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   ]}
                 />
                 <TextInput
-                  value={palGreetingDraft}
-                  onChangeText={setPalGreetingDraft}
+                  value={profileGreetingDraft}
+                  onChangeText={setProfileGreetingDraft}
                   placeholder="Empty-chat greeting (optional)"
                   placeholderTextColor={palette.secondaryText}
                   style={[
@@ -1182,8 +1188,8 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   Add prompts you can use to start a new chat.
                 </Text>
                 <TextInput
-                  value={palPromptsDraft}
-                  onChangeText={setPalPromptsDraft}
+                  value={conversationStartersDraft}
+                  onChangeText={setConversationStartersDraft}
                   placeholder="Review this function for potential bugs."
                   placeholderTextColor={palette.secondaryText}
                   multiline
@@ -1200,62 +1206,62 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                 <Text style={[styles.controlHintNoGap, styles.fieldSpacing, { color: palette.secondaryText }]}>
                   Accent Color &amp; Preferred Model
                 </Text>
-                <View style={styles.palSwatchRow}>
+                <View style={styles.profileSwatchRow}>
                   <Pressable
-                    onPress={() => setPalAccentDraft('')}
+                    onPress={() => setProfileAccentDraft('')}
                     style={[
                       styles.smallPillBtn,
                       {
-                        backgroundColor: !palAccentDraft ? palette.activePillBg : palette.pillBg,
-                        borderColor: !palAccentDraft ? palette.activePillBg : palette.pillBorder,
+                        backgroundColor: !profileAccentDraft ? palette.activePillBg : palette.pillBg,
+                        borderColor: !profileAccentDraft ? palette.activePillBg : palette.pillBorder,
                       },
                     ]}>
-                    <Text style={[styles.smallPillText, { color: !palAccentDraft ? palette.activePillText : palette.primaryText }]}>Auto</Text>
+                    <Text style={[styles.smallPillText, { color: !profileAccentDraft ? palette.activePillText : palette.primaryText }]}>Auto</Text>
                   </Pressable>
-                  {PAL_ACCENT_COLORS.map((hex) => (
+                  {PROFILE_ACCENT_COLORS.map((hex) => (
                     <Pressable
                       key={hex}
-                      onPress={() => setPalAccentDraft(hex)}
+                      onPress={() => setProfileAccentDraft(hex)}
                       style={[
                         styles.colorCircleBtn,
-                        { backgroundColor: hex, borderColor: palAccentDraft === hex ? palette.primaryText : 'transparent' },
+                        { backgroundColor: hex, borderColor: profileAccentDraft === hex ? palette.primaryText : 'transparent' },
                       ]}
                     />
                   ))}
                 </View>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.palModelRow}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.profileModelRow}>
                   <Pressable
-                    onPress={() => setPalModelIdDraft('')}
+                    onPress={() => setPreferredModelIdDraft('')}
                     style={[
                       styles.smallPillBtn,
                       {
-                        backgroundColor: !palModelIdDraft ? palette.activePillBg : palette.pillBg,
-                        borderColor: !palModelIdDraft ? palette.activePillBg : palette.pillBorder,
+                        backgroundColor: !preferredModelIdDraft ? palette.activePillBg : palette.pillBg,
+                        borderColor: !preferredModelIdDraft ? palette.activePillBg : palette.pillBorder,
                       },
                     ]}>
-                    <Text style={[styles.smallPillText, { color: !palModelIdDraft ? palette.activePillText : palette.primaryText }]}>Any Model</Text>
+                    <Text style={[styles.smallPillText, { color: !preferredModelIdDraft ? palette.activePillText : palette.primaryText }]}>Any Model</Text>
                   </Pressable>
                   {availableModels
-                    .filter((m) => !m.isEmbedding && !m.isASR && !m.isOCR && (modelStatuses[m.id]?.status === 'downloaded' || modelStatuses[m.id]?.status === 'loaded' || m.id === palModelIdDraft))
+                    .filter((m) => !m.isEmbedding && !m.isASR && !m.isOCR && (modelStatuses[m.id]?.status === 'downloaded' || modelStatuses[m.id]?.status === 'loaded' || m.id === preferredModelIdDraft))
                     .map((m) => (
                       <Pressable
                         key={m.id}
-                        onPress={() => setPalModelIdDraft(m.id)}
+                        onPress={() => setPreferredModelIdDraft(m.id)}
                         style={[
                           styles.smallPillBtn,
                           {
-                            backgroundColor: palModelIdDraft === m.id ? palette.activePillBg : palette.pillBg,
-                            borderColor: palModelIdDraft === m.id ? palette.activePillBg : palette.pillBorder,
+                            backgroundColor: preferredModelIdDraft === m.id ? palette.activePillBg : palette.pillBg,
+                            borderColor: preferredModelIdDraft === m.id ? palette.activePillBg : palette.pillBorder,
                           },
                         ]}>
-                        <Text style={[styles.smallPillText, { color: palModelIdDraft === m.id ? palette.activePillText : palette.primaryText }]}>{m.name}</Text>
+                        <Text style={[styles.smallPillText, { color: preferredModelIdDraft === m.id ? palette.activePillText : palette.primaryText }]}>{m.name}</Text>
                       </Pressable>
                     ))}
                 </ScrollView>
               </ScrollView>
               <View style={styles.modalButtonsRow}>
                 <Pressable
-                  onPress={() => setPalModalVisible(false)}
+                  onPress={() => setProfileModalVisible(false)}
                   style={[
                     styles.modalActionBtn,
                     { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
@@ -1263,7 +1269,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   <Text style={[styles.modalActionText, { color: palette.primaryText }]}>Cancel</Text>
                 </Pressable>
                 <Pressable
-                  onPress={handleCreatePal}
+                  onPress={handleCreateProfile}
                   style={[
                     styles.modalActionBtn,
                     { backgroundColor: palette.activePillBg, borderColor: palette.activePillBg },
@@ -1441,7 +1447,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
   },
-  palActionsBar: {
+  profileActionsBar: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
@@ -1542,22 +1548,22 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     fontWeight: '700',
   },
-  palAccentDot: {
+  profileAccentDot: {
     width: 8,
     height: 8,
     borderRadius: 4,
   },
-  palEditorModalCard: {
+  profileEditorModalCard: {
     maxHeight: '88%',
   },
-  palModalScroll: {
+  profileModalScroll: {
     gap: 8,
     paddingBottom: 6,
   },
   roleplayGroup: {
     gap: 6,
   },
-  palSwatchRow: {
+  profileSwatchRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     alignItems: 'center',
@@ -1570,7 +1576,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 2,
   },
-  palModelRow: {
+  profileModelRow: {
     flexDirection: 'row',
     gap: 6,
     paddingVertical: 4,

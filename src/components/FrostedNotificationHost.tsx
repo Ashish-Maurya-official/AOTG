@@ -23,6 +23,7 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 import {
     ActiveToastState,
     DialogNotificationPayload,
@@ -220,7 +221,7 @@ export const FrostedToastOverlay = memo(({
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
     const { width: windowWidth } = useWindowDimensions();
-    const isTablet = windowWidth >= 768;
+    const isTablet = isTabletWidth(windowWidth);
 
     const [overlayId] = useState(allocateToastOverlayId);
     const [toastState, setToastState] = useState<ActiveToastState | null>(null);
@@ -575,7 +576,7 @@ const FrostedNotificationHost: React.FC = () => {
     const { mode, colors } = useTheme();
     const isDark = mode === 'dark';
     const { width: windowWidth } = useWindowDimensions();
-    const isTablet = windowWidth >= 768;
+    const isTablet = isTabletWidth(windowWidth);
 
     const [activeDialog, setActiveDialog] = useState<DialogNotificationPayload | null>(null);
 

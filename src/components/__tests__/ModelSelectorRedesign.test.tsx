@@ -5,7 +5,7 @@ import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
 import ModelSelectorModal from '../ModelSelectorModal';
 import CustomModelConfigModal from '../CustomModelConfigModal';
-import ColorOsWaveProgressBar from '../ColorOsWaveProgressBar';
+import WaveProgressBar from '../WaveProgressBar';
 import ModelFamilyIcon, { getModelFamily } from '../ModelFamilyIcon';
 import llmReducer, {
     AVAILABLE_MODELS,
@@ -218,11 +218,11 @@ describe('Models Modal Redesign: Wave Progress, Icons, Filters & Tablet Layout',
         Dimensions.get = origGet;
     });
 
-    it('renders ColorOsWaveProgressBar in active and paused states with clamped accessibility bounds', () => {
+    it('renders WaveProgressBar in active and paused states with clamped accessibility bounds', () => {
         let renderer!: TestRenderer.ReactTestRenderer;
         act(() => {
             renderer = TestRenderer.create(
-                <ColorOsWaveProgressBar
+                <WaveProgressBar
                     progress={64}
                     active
                     paused={false}
@@ -243,7 +243,7 @@ describe('Models Modal Redesign: Wave Progress, Icons, Filters & Tablet Layout',
 
         act(() => {
             renderer.update(
-                <ColorOsWaveProgressBar
+                <WaveProgressBar
                     progress={140}
                     active
                     paused
@@ -260,7 +260,7 @@ describe('Models Modal Redesign: Wave Progress, Icons, Filters & Tablet Layout',
 
         act(() => {
             renderer.update(
-                <ColorOsWaveProgressBar
+                <WaveProgressBar
                     progress={-12}
                     active={false}
                     isDark
@@ -438,15 +438,15 @@ describe('Models Modal Redesign: Wave Progress, Icons, Filters & Tablet Layout',
         });
         await flushMicrotasks();
 
-        // Filter to Ready with 0 downloaded models -> shows empty state + Show All Models button
+        // Filter to Ready with 0 downloaded models -> shows empty state + Show all models button
         act(() => {
             findButtonByLabel(renderer.root, 'Ready').props.onPress();
         });
-        expect(collectAllText(renderer.root)).toContain('No matching models');
+        expect(collectAllText(renderer.root)).toContain('No models found');
 
-        // Recover via Show All Models button
+        // Recover via Show all models button
         act(() => {
-            findButtonByLabel(renderer.root, 'Show All Models').props.onPress();
+            findButtonByLabel(renderer.root, 'Show all models').props.onPress();
         });
         expect(renderer.root.findByType(FlatList).props.data.length).toBeGreaterThan(5);
 

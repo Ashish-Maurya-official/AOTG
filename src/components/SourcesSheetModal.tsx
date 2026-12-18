@@ -13,11 +13,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { groupSourcesByDomain, type DomainSourceGroup } from '../agentCore/sourceFooter';
 import type { EvidenceSource } from '../agentCore/types';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 import { CloseIcon } from './SharedIcons';
 import { ExternalLinkIcon } from './TaskIcons';
 import WebsiteFavicon from './WebsiteFavicon';
 
-const isTablet = Dimensions.get('window').width >= 768;
+const isTablet = isTabletWidth(Dimensions.get('window').width);
 
 function formatSourcePath(rawUrl: string): string {
   const withoutScheme = rawUrl.replace(/^https?:\/\//i, '');
@@ -403,9 +404,9 @@ const styles = StyleSheet.create({
   },
   citationBadge: {
     minWidth: 22,
-    height: 22,
     borderRadius: 11,
     paddingHorizontal: 5,
+    paddingVertical: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },

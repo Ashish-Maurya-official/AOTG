@@ -29,16 +29,26 @@ import {
 } from '../services/remoteServerService';
 import {
   getLocalApiServerStatus,
-  getOrCreateLocalApiToken,
+  getOrCreateLocalApiTokenWithStatus,
   isLocalServerSupported,
   loadLocalApiServerConfig,
-  rotateLocalApiToken,
+  rotateLocalApiTokenWithStatus,
   saveLocalApiServerConfig,
   startLocalApiServer,
   stopLocalApiServer,
 } from '../services/localApiServerService';
 import type { LocalServerStatusResult } from '../native/turbo_modules/LLM/NativeLLM';
 import { CloseIcon } from './SharedIcons';
+
+function sanitizeDisplayUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/:\/\/[^/@]+@/, '://').replace(/\/+$/, '');
+}
+
+function extractSanitizedHost(baseUrl: string): string {
+  const stripped = sanitizeDisplayUrl(baseUrl);
+  const withoutScheme = stripped.replace(/^[a-zA-Z]+:\/\//, '');
+  return withoutScheme.split('/')[0] || stripped;
+}
 
 function copyTextToClipboard(value: string): void {
   try {
@@ -82,6 +92,7 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
   const [localPort, setLocalPort] = useState('11435');
   const [allowLan, setAllowLan] = useState(false);
   const [localToken, setLocalToken] = useState('');
+  const [localTokenInKeystore, setLocalTokenInKeystore] = useState(false);
   const [localStatus, setLocalStatus] = useState<LocalServerStatusResult | null>(null);
   const [localBusy, setLocalBusy] = useState(false);
 
@@ -92,17 +103,18 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
   }, [initialTab, visible]);
 
   const refreshAll = useCallback(async () => {
-    const [rState, lCfg, lTok, lSt] = await Promise.all([
+    const [remoteServers, localConfig, localTokenResult, serverStatus] = await Promise.all([
       loadRemoteServersState().catch(() => DEFAULT_REMOTE_SERVERS_STATE),
       loadLocalApiServerConfig().catch(() => ({ port: 11435, allowLan: false })),
-      getOrCreateLocalApiToken().catch(() => ''),
+      getOrCreateLocalApiTokenWithStatus().catch(() => ({ token: '', persistedInKeystore: false })),
       getLocalApiServerStatus().catch(() => null),
     ]);
-    setRemoteState(rState);
-    setLocalPort(String(lCfg.port));
-    setAllowLan(lCfg.allowLan);
-    setLocalToken(lTok);
-    setLocalStatus(lSt);
+    setRemoteState(remoteServers);
+    setLocalPort(String(localConfig.port));
+    setAllowLan(localConfig.allowLan);
+    setLocalToken(localTokenResult.token);
+    setLocalTokenInKeystore(localTokenResult.persistedInKeystore);
+    setLocalStatus(serverStatus);
   }, []);
 
   useEffect(() => {
@@ -132,46 +144,48 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
       const id = `srv_${Date.now()}`;
       const hasKey = draftApiKey.trim().length > 0;
       if (hasKey) {
-        await saveRemoteServerApiKey(id, draftApiKey);
+        const keySaved = await saveRemoteServerApiKey(id, draftApiKey);
+        if (!keySaved) {
+          setRemoteError('Couldn’t save API key because secure storage is unavailable.');
+          return;
+        }
       }
       const profile: RemoteServerProfile = {
         id,
         name: draftName.trim() || presetKind.toUpperCase(),
         preset: presetKind,
-        baseUrl: normalized,
+        baseUrl: sanitizeDisplayUrl(normalized),
         defaultModelId: models[0] || '',
         hasApiKey: hasKey,
       };
       const nextState: RemoteServerConfigState = {
-        enabled: true,
-        activeProfileId: id,
-        activeModelId: models[0] || remoteState.activeModelId,
+        enabled: remoteState.enabled,
+        activeProfileId: remoteState.enabled ? remoteState.activeProfileId : id,
+        activeModelId: remoteState.enabled
+          ? remoteState.activeModelId
+          : models[0] || remoteState.activeModelId,
         profiles: [profile, ...remoteState.profiles],
       };
       await saveRemoteServersState(nextState);
       setRemoteState(nextState);
       setDraftApiKey('');
     } catch (err: any) {
-      setRemoteError(err?.message || 'Could not reach remote server.');
+      setRemoteError(err?.message || 'Could not reach server.');
     } finally {
       setIsTestingRemote(false);
     }
-  }, [draftApiKey, draftName, draftUrl, presetKind, remoteState.activeModelId, remoteState.profiles]);
+  }, [
+    draftApiKey,
+    draftName,
+    draftUrl,
+    presetKind,
+    remoteState.activeModelId,
+    remoteState.activeProfileId,
+    remoteState.enabled,
+    remoteState.profiles,
+  ]);
 
-  const handleToggleRemoteEnabled = useCallback(
-    async (enabled: boolean) => {
-      if (enabled && !remoteState.activeProfileId) {
-        notifyAlert('Add a Server First', 'Connect and save a remote OpenAI-compatible server below.');
-        return;
-      }
-      const next = { ...remoteState, enabled };
-      await saveRemoteServersState(next);
-      setRemoteState(next);
-    },
-    [remoteState],
-  );
-
-  const handleSelectProfile = useCallback(
+  const activateServerProfile = useCallback(
     async (profile: RemoteServerProfile) => {
       setIsTestingRemote(true);
       setRemoteError(null);
@@ -196,6 +210,53 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
     [remoteState],
   );
 
+  const confirmUseServer = useCallback(
+    (profile: RemoteServerProfile) => {
+      const host = extractSanitizedHost(profile.baseUrl);
+      notifyAlert(
+        `Use ${profile.name} for chat?`,
+        `Your messages will go to ${host}. Requests may include recent chat history, assistant instructions and saved memories if personalization is on.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Use server',
+            onPress: () => {
+              activateServerProfile(profile).catch(() => {});
+            },
+          },
+        ],
+      );
+    },
+    [activateServerProfile],
+  );
+
+  const handleToggleRemoteEnabled = useCallback(
+    async (enabled: boolean) => {
+      if (enabled) {
+        const targetProfile = remoteState.profiles.find(
+          (p) => p.id === remoteState.activeProfileId,
+        );
+        if (!targetProfile) {
+          notifyAlert('Add a server first', 'Test and save a compatible server below.');
+          return;
+        }
+        confirmUseServer(targetProfile);
+        return;
+      }
+      const next = { ...remoteState, enabled: false };
+      await saveRemoteServersState(next);
+      setRemoteState(next);
+    },
+    [confirmUseServer, remoteState],
+  );
+
+  const handleSelectProfile = useCallback(
+    (profile: RemoteServerProfile) => {
+      confirmUseServer(profile);
+    },
+    [confirmUseServer],
+  );
+
   const handleDeleteProfile = useCallback(
     async (profileId: string) => {
       await saveRemoteServerApiKey(profileId, '').catch(() => {});
@@ -217,7 +278,6 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
     async (modelId: string) => {
       const next: RemoteServerConfigState = {
         ...remoteState,
-        enabled: true,
         activeModelId: modelId,
       };
       await saveRemoteServersState(next);
@@ -236,36 +296,50 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
         setLocalStatus(refreshed);
       } else {
         const parsedPort = Number(localPort.trim());
-        const cfg = {
+        const localServerConfig = {
           port: Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 11435,
           allowLan,
         };
-        const tok = localToken || (await getOrCreateLocalApiToken());
-        setLocalToken(tok);
-        await saveLocalApiServerConfig(cfg);
-        const status = await startLocalApiServer(cfg, tok);
+        let activeToken = localToken;
+        if (!activeToken || !localTokenInKeystore) {
+          const tokenResult = await getOrCreateLocalApiTokenWithStatus();
+          activeToken = tokenResult.token;
+          setLocalToken(tokenResult.token);
+          setLocalTokenInKeystore(tokenResult.persistedInKeystore);
+        }
+        if (!activeToken) {
+          notifyAlert('Couldn’t start server', 'Secure token storage is unavailable on this device.');
+          return;
+        }
+        await saveLocalApiServerConfig(localServerConfig);
+        const status = await startLocalApiServer(localServerConfig, activeToken);
         setLocalStatus(status);
       }
     } catch (err: any) {
-      notifyAlert('Local Server Error', err?.message || 'Could not start local OpenAI server.');
+      notifyAlert('Server error', err?.message || 'Could not start local server.');
     } finally {
       setLocalBusy(false);
     }
-  }, [allowLan, localBusy, localPort, localStatus?.running, localToken]);
+  }, [allowLan, localBusy, localPort, localStatus?.running, localToken, localTokenInKeystore]);
 
   const handleRotateLocalToken = useCallback(async () => {
-    const fresh = await rotateLocalApiToken();
-    setLocalToken(fresh);
+    const rotatedTokenResult = await rotateLocalApiTokenWithStatus();
+    if (!rotatedTokenResult.token || !rotatedTokenResult.persistedInKeystore) {
+      notifyAlert('Couldn’t replace token', 'Secure storage is unavailable.');
+      return;
+    }
+    setLocalToken(rotatedTokenResult.token);
+    setLocalTokenInKeystore(true);
     if (localStatus?.running) {
       const parsedPort = Number(localPort.trim());
-      const st = await startLocalApiServer(
+      const restartedStatus = await startLocalApiServer(
         {
           port: Number.isInteger(parsedPort) && parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 11435,
           allowLan,
         },
-        fresh,
+        rotatedTokenResult.token,
       ).catch(() => null);
-      if (st) setLocalStatus(st);
+      if (restartedStatus) setLocalStatus(restartedStatus);
     }
   }, [allowLan, localPort, localStatus?.running]);
 
@@ -312,15 +386,15 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
           </View>
           <View style={styles.headerRow}>
             <View style={styles.headerCol}>
-              <Text style={[styles.title, { color: primaryInk }]}>OpenAI Servers &amp; API</Text>
+              <Text style={[styles.title, { color: primaryInk }]}>Model servers</Text>
               <Text style={[styles.subTitle, { color: secondaryInk }]}>
-                Connect remote OpenAI endpoints or serve your loaded LiteRT-LM model locally
+                Connect to a server or let other apps use a model running on this device.
               </Text>
             </View>
             <Pressable
               onPress={onClose}
               accessibilityRole="button"
-              accessibilityLabel="Close API Server Modal"
+              accessibilityLabel="Close model servers"
               style={[styles.closeBtn, { borderColor, backgroundColor: subBg }]}
             >
               <CloseIcon color={primaryInk} size={15} />
@@ -334,7 +408,7 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
               style={[styles.tabItem, activeTab === 'remote' ? { backgroundColor: solidBg } : null]}
             >
               <Text style={[styles.tabLabel, { color: activeTab === 'remote' ? solidInk : secondaryInk }]}>
-                Remote Client
+                Connect to a server
               </Text>
             </Pressable>
             <Pressable
@@ -343,7 +417,7 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
               style={[styles.tabItem, activeTab === 'local' ? { backgroundColor: solidBg } : null]}
             >
               <Text style={[styles.tabLabel, { color: activeTab === 'local' ? solidInk : secondaryInk }]}>
-                Local HTTP Server
+                Host a model
               </Text>
             </Pressable>
           </View>
@@ -354,9 +428,9 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                 <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
                   <View style={styles.switchRow}>
                     <View style={styles.switchCol}>
-                      <Text style={[styles.cardTitle, { color: primaryInk }]}>Route Chat to Remote Server</Text>
+                      <Text style={[styles.cardTitle, { color: primaryInk }]}>Use a server for chat</Text>
                       <Text style={[styles.cardSub, { color: secondaryInk }]}>
-                        Off by default (on-device LiteRT-LM). Enable to chat via a saved remote OpenAI server.
+                        Messages and relevant chat context go to the selected server.
                       </Text>
                     </View>
                     <Switch
@@ -370,7 +444,10 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                 </View>
 
                 <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
-                  <Text style={[styles.cardTitle, { color: primaryInk }]}>Add OpenAI-Compatible Endpoint</Text>
+                  <Text style={[styles.cardTitle, { color: primaryInk }]}>Add server</Text>
+                  <Text style={[styles.cardSub, { color: secondaryInk }]}>
+                    Enter the address of an OpenAI-compatible API. Testing contacts the endpoint to load available models.
+                  </Text>
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
@@ -402,7 +479,7 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                   <TextInput
                     value={draftName}
                     onChangeText={setDraftName}
-                    placeholder="Profile name"
+                    placeholder="Server name"
                     placeholderTextColor={secondaryInk}
                     style={[styles.input, { color: primaryInk, borderColor, backgroundColor: subBg }]}
                   />
@@ -422,7 +499,11 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     secureTextEntry
                     autoCapitalize="none"
                     autoCorrect={false}
-                    placeholder="Optional API Key (stored in Keystore)"
+                    placeholder={
+                      presetKind === 'openai'
+                        ? 'API key (required by OpenAI; Keystore)'
+                        : 'API key (if required by server; Keystore)'
+                    }
                     placeholderTextColor={secondaryInk}
                     style={[styles.input, { color: primaryInk, borderColor, backgroundColor: subBg }]}
                   />
@@ -436,13 +517,13 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                   >
                     {isTestingRemote ? <ActivityIndicator size="small" color={solidInk} /> : null}
                     <Text style={[styles.primaryBtnText, { color: solidInk }]}>
-                      {isTestingRemote ? 'Connecting…' : 'Test & Save Server'}
+                      {isTestingRemote ? 'Testing…' : 'Test and save'}
                     </Text>
                   </Pressable>
 
                   {fetchedModels.length > 0 ? (
                     <View style={styles.modelsWrap}>
-                      <Text style={[styles.cardSub, { color: secondaryInk }]}>Active Remote Model:</Text>
+                      <Text style={[styles.cardSub, { color: secondaryInk }]}>Selected server model:</Text>
                       <View style={styles.modelsWrapRow}>
                         {fetchedModels.slice(0, 12).map((mId) => {
                           const sel = remoteState.activeModelId === mId;
@@ -471,28 +552,40 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
 
                 {remoteState.profiles.length > 0 ? (
                   <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
-                    <Text style={[styles.cardTitle, { color: primaryInk }]}>Saved Profiles</Text>
+                    <Text style={[styles.cardTitle, { color: primaryInk }]}>Saved servers</Text>
                     {remoteState.profiles.map((prof) => {
-                      const isActive = remoteState.activeProfileId === prof.id;
+                      const isRoutingActive =
+                        remoteState.enabled && remoteState.activeProfileId === prof.id;
                       return (
                         <View
                           key={prof.id}
                           style={[
                             styles.profileRow,
                             {
-                              borderColor: isActive ? destructiveBorder : borderColor,
+                              borderColor: isRoutingActive ? destructiveBorder : borderColor,
                               backgroundColor: subBg,
                             },
                           ]}
                         >
-                          <Pressable style={styles.profileInfoCol} onPress={() => handleSelectProfile(prof)}>
+                          <View style={styles.profileInfoCol}>
                             <Text numberOfLines={1} style={[styles.profileName, { color: primaryInk }]}>
-                              {prof.name}{isActive ? ' · Active' : ''}
+                              {prof.name}{isRoutingActive ? ' · In use' : ''}
                             </Text>
                             <Text style={[styles.cardSub, { color: secondaryInk }]} numberOfLines={1} ellipsizeMode="middle">
-                              {prof.baseUrl}
+                              {sanitizeDisplayUrl(prof.baseUrl)}
                             </Text>
-                          </Pressable>
+                          </View>
+                          {!isRoutingActive ? (
+                            <Pressable
+                              testID={`remote-use-server-${prof.id}`}
+                              disabled={isTestingRemote}
+                              onPress={() => handleSelectProfile(prof)}
+                              hitSlop={6}
+                              style={[styles.outlineSmallBtn, { borderColor: primaryInk, backgroundColor: solidBg }]}
+                            >
+                              <Text style={[styles.outlineSmallBtnText, { color: solidInk }]}>Use server</Text>
+                            </Pressable>
+                          ) : null}
                           <Pressable
                             onPress={() => handleDeleteProfile(prof.id)}
                             hitSlop={8}
@@ -509,10 +602,10 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
             ) : (
               <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
                 <Text style={[styles.cardTitle, { color: primaryInk }]}>
-                  On-Device OpenAI HTTP Server
+                  Host a model
                 </Text>
                 <Text style={[styles.cardSub, { color: secondaryInk }]}>
-                  Exposes `/v1/models` and SSE `/v1/chat/completions` backed by the loaded LiteRT-LM model.
+                  Serve `/v1/models` and streaming `/v1/chat/completions` over HTTP from the loaded on-device model. Traffic uses plain HTTP.
                 </Text>
 
                 <View style={styles.portRow}>
@@ -528,7 +621,10 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     />
                   </View>
                   <View style={styles.lanCol}>
-                    <Text style={[styles.cardSub, { color: secondaryInk }]}>LAN Access (0.0.0.0)</Text>
+                    <Text style={[styles.cardSub, { color: secondaryInk }]}>Allow local network access</Text>
+                    <Text style={[styles.cardHint, { color: secondaryInk }]}>
+                      Other devices on your network can connect to this server. Use a trusted network.
+                    </Text>
                     <Switch
                       testID="local-server-lan-switch"
                       value={allowLan}
@@ -542,19 +638,24 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
 
                 <View style={[styles.tokenBox, { borderColor, backgroundColor: subBg }]}>
                   <Text style={[styles.cardSub, { color: secondaryInk }]}>
-                    Bearer Token (Keystore Protected):
+                    {localTokenInKeystore
+                      ? 'Access token (stored in Keystore) · Keep this token private.'
+                      : 'Access token · Secure storage unavailable.'}
                   </Text>
                   <Text style={[styles.monoText, { color: primaryInk }]} selectable numberOfLines={1} ellipsizeMode="middle">
-                    {localToken || 'Not generated'}
+                    {localToken || 'Token unavailable'}
                   </Text>
                   <View style={styles.tokenActions}>
-                    <Pressable onPress={() => copyTextToClipboard(localToken)}>
-                      <Text style={[styles.tokenActionText, { color: primaryInk }]}>Copy Token</Text>
+                    <Pressable disabled={!localToken} onPress={() => copyTextToClipboard(localToken)}>
+                      <Text style={[styles.tokenActionText, { color: primaryInk }]}>Copy token</Text>
                     </Pressable>
                     <Pressable onPress={handleRotateLocalToken}>
-                      <Text style={[styles.tokenActionText, { color: secondaryInk }]}>Rotate Token</Text>
+                      <Text style={[styles.tokenActionText, { color: secondaryInk }]}>Replace token</Text>
                     </Pressable>
                   </View>
+                  <Text style={[styles.cardHint, { color: secondaryInk }]}>
+                    Apps using the current token will need the new one. Stop the server above anytime to end access.
+                  </Text>
                 </View>
 
                 <View style={styles.statusBox}>
@@ -562,7 +663,7 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     Status: {isRunning ? `Listening at ${localStatus?.url}` : 'Stopped'}
                   </Text>
                   <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.cardSub, { color: secondaryInk }]}>
-                    Loaded Model: {localStatus?.modelLoaded ? localStatus.modelName : 'Load a chat model in Models first'}
+                    Loaded model: {localStatus?.modelLoaded ? localStatus.modelName : 'Load an on-device model in Models first'}
                   </Text>
                 </View>
 
@@ -579,12 +680,12 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     ]}
                   >
                     <Text style={[styles.primaryBtnText, { color: isRunning ? primaryInk : solidInk }]}>
-                      {localBusy ? 'Updating…' : isRunning ? 'Stop Local Server' : 'Start Local Server'}
+                      {localBusy ? 'Updating…' : isRunning ? 'Stop server' : 'Start server'}
                     </Text>
                   </Pressable>
                 ) : (
                   <Text style={[styles.cardSub, { color: secondaryInk }]}>
-                    Local HTTP server binding requires native Android support.
+                    Hosting an HTTP server on this device is supported on Android builds.
                   </Text>
                 )}
 
@@ -596,7 +697,7 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                   }
                   style={[styles.pillBtn, styles.curlBtn, { borderColor, backgroundColor: subBg }]}
                 >
-                  <Text style={[styles.pillText, { color: primaryInk }]}>Copy cURL Example</Text>
+                  <Text style={[styles.pillText, { color: primaryInk }]}>Copy cURL example</Text>
                 </Pressable>
               </View>
             )}
@@ -642,6 +743,7 @@ const styles = StyleSheet.create({
   switchCol: { flex: 1, minWidth: 0, gap: 3 },
   cardTitle: { fontSize: 14.5, fontWeight: '700' },
   cardSub: { fontSize: 12, lineHeight: 17 },
+  cardHint: { fontSize: 11, lineHeight: 15 },
   presetsScroll: { flexGrow: 0 },
   presetsScrollContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
   modelsWrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

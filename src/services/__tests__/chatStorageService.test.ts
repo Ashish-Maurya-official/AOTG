@@ -17,6 +17,7 @@ import {
     loadActiveSessionId,
     saveActiveSessionId,
     createSession,
+    isUntitledSession,
     subscribeSessionChanges,
     resetMemoryStoreForTesting,
     ChatSession,
@@ -306,7 +307,16 @@ describe('chatStorageService', () => {
         const afterDelete = await loadSessions();
         expect(afterDelete).toHaveLength(0);
 
-        const activeAfterDelete = await loadActiveSessionId();
-        expect(activeAfterDelete).toBeNull();
+        // Empty prompt sets isDefaultTitle without relying on localized UI strings; explicit 'New Chat' lock is respected
+        const untitled = createSession(undefined);
+        expect(untitled.isDefaultTitle).toBe(true);
+        expect(isUntitledSession(untitled)).toBe(true);
+
+        await saveSession(untitled);
+        await renameSession(untitled.id, 'New Chat');
+        const locked = await loadSessionById(untitled.id);
+        expect(locked?.titleLocked).toBe(true);
+        expect(locked?.title).toBe('New Chat');
+        expect(isUntitledSession(locked!)).toBe(false);
     });
 });

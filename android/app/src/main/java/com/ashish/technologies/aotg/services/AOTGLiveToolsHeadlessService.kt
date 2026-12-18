@@ -183,10 +183,10 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
             manager.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    "AOTG Background Web Tools",
+                    getString(R.string.notif_channel_web_tools),
                     NotificationManager.IMPORTANCE_LOW
                 ).apply {
-                    description = "Runs web search and page fetch tools when the voice assistant answers with the app closed."
+                    description = getString(R.string.notif_channel_web_tools_desc)
                     setShowBadge(false)
                 }
             )
@@ -216,14 +216,16 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val subtitle = "Searching online tools..."
+        val title = getString(R.string.notif_web_search_title)
+        val subtitle = getString(R.string.notif_web_search_subtitle)
+        val cancelLabel = getString(R.string.notif_web_search_cancel)
         val cancel = PendingIntent.getService(
             this, 31, Intent(this, AOTGLiveToolsHeadlessService::class.java).setAction(ACTION_CANCEL),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .addAction(Notification.Action.Builder(null, "Cancel search", cancel).build())
-            .setContentTitle("AOTG Assistant")
+            .addAction(Notification.Action.Builder(null, cancelLabel, cancel).build())
+            .setContentTitle(title)
             .setContentText(subtitle)
             .setSmallIcon(R.drawable.ic_assistant_notif)
             .setColor(getColor(R.color.aotg_notif_brand))
@@ -233,21 +235,21 @@ class AOTGLiveToolsHeadlessService : HeadlessJsTaskService() {
             .setContentIntent(tapPending)
 
         val collapsed = RemoteViews(packageName, R.layout.notification_status_collapsed).apply {
-            setTextViewText(R.id.notif_status_title, "AOTG Assistant")
+            setTextViewText(R.id.notif_status_title, title)
             setTextViewText(R.id.notif_status_subtitle, subtitle)
             setTextViewText(R.id.notif_status_badge, "WEB TOOLS")
             setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
             setViewVisibility(R.id.notif_status_progress, View.VISIBLE)
         }
         val expanded = RemoteViews(packageName, R.layout.notification_status_expanded).apply {
-            setTextViewText(R.id.notif_status_title, "AOTG Assistant")
+            setTextViewText(R.id.notif_status_title, title)
             setTextViewText(R.id.notif_status_subtitle, subtitle)
             setTextViewText(R.id.notif_status_badge, "WEB TOOLS")
             setViewVisibility(R.id.notif_status_badge, View.VISIBLE)
             setViewVisibility(R.id.notif_status_progress, View.VISIBLE)
             setViewVisibility(R.id.notif_status_actions_row, View.VISIBLE)
             setViewVisibility(R.id.notif_status_btn_stop, View.VISIBLE)
-            setTextViewText(R.id.notif_status_btn_stop, "Cancel search")
+            setTextViewText(R.id.notif_status_btn_stop, cancelLabel)
             setOnClickPendingIntent(R.id.notif_status_btn_stop, cancel)
         }
 

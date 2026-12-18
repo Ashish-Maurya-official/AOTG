@@ -14,6 +14,7 @@ import {
 } from 'react-native';
 import { notifyAlert } from '../../services/appNotificationService';
 import { PRIVACY_URL, serviceConfigured } from '../../services/responseReports';
+import { isTabletWidth } from '../../theme/breakpoints';
 
 import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -92,7 +93,7 @@ import PersonalizationSettingsSection from '../../components/PersonalizationSett
 import DiagnosticsBenchmarkModal from '../../components/DiagnosticsBenchmarkModal';
 import AboutModal from '../../components/AboutModal';
 import ApiServerModal from '../../components/ApiServerModal';
-import { APP_LOCALES, type AppLocale, useAppTranslation } from '../../i18n';
+import { APP_LOCALES, type AppLocale, getResponseToneLabel, useAppTranslation } from '../../i18n';
 import MonochromeSegmentedPills from '../../components/MonochromeSegmentedPills';
 import { areToolsAvailable, getToolsEnabled, subscribeToolsEnabled } from '../../agentCore/toolRuntime';
 
@@ -171,12 +172,6 @@ const TOP_P_OPTIONS: Array<{ key: string; val: number | null; label: string }> =
     { key: '0.9', val: 0.9, label: '0.90' },
     { key: '0.95', val: 0.95, label: '0.95' },
     { key: '1', val: 1.0, label: '1.00' },
-];
-
-const TONE_OPTIONS: { key: ResponseTone; label: string }[] = [
-    { key: 'concise', label: 'Concise' },
-    { key: 'balanced', label: 'Balanced' },
-    { key: 'detailed', label: 'Detailed' },
 ];
 
 const IDLE_UNLOAD_OPTIONS: { key: IdleUnloadMinutes; label: string }[] = [
@@ -599,12 +594,20 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
-    const isTablet = (width || Dimensions.get('window').width) >= 768;
+    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
     const dispatch = useDispatch();
 
     const currentThemeMode = useSelector((state: RootState) => state.theme.themeMode);
     const currentLocale: AppLocale = useSelector((state: RootState) => state.theme?.locale ?? 'en');
     const { t } = useAppTranslation();
+    const toneOptions = useMemo<{ key: ResponseTone; label: string }[]>(
+        () => [
+            { key: 'concise', label: getResponseToneLabel('concise', currentLocale) },
+            { key: 'balanced', label: getResponseToneLabel('balanced', currentLocale) },
+            { key: 'detailed', label: getResponseToneLabel('detailed', currentLocale) },
+        ],
+        [currentLocale],
+    );
     const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
     const loadedModelId = useSelector((state: RootState) => state.llm.loadedModelId);
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
@@ -626,6 +629,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const [toolsEnabledState, setToolsEnabledState] = useState(false);
     const [modelsDirectory, setModelsDirectory] = useState('');
+    const [modelsDirState, setModelsDirState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
     const [copiedPath, setCopiedPath] = useState(false);
     const [savedChatCount, setSavedChatCount] = useState(0);
     const [cacheSizeBytes, setCacheSizeBytes] = useState(0);
@@ -650,22 +654,22 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const syncAssistantInstructions = useCallback(
-        async (nextTone: ResponseTone, nextPers: UserPersonalizationState) => {
+        async (nextTone: ResponseTone, nextPersonalization: UserPersonalizationState) => {
             try {
                 if (typeof liveAudioService?.isSupported !== 'function' || !liveAudioService.isSupported()) {
                     return;
                 }
-                const cfg = await liveAudioService.getAssistantConfig();
-                if (!cfg) return;
+                const assistantConfig = await liveAudioService.getAssistantConfig();
+                if (!assistantConfig) return;
                 const toolsAllowed = Boolean(
-                    cfg.toolsEnabledInBackground && cfg.defaultSupportsFunctionCalling,
+                    assistantConfig.toolsEnabledInBackground && assistantConfig.defaultSupportsFunctionCalling,
                 );
-                const persSummary = formatPersonalizationContext(nextPers, 280);
+                const personalizationContext = formatPersonalizationContext(nextPersonalization, 280);
                 await liveAudioService.setAssistantConfig({
-                    ...cfg,
+                    ...assistantConfig,
                     spokenInstructions: liveAudioService.buildSpokenInstructions(toolsAllowed, '', {
                         responseTone: nextTone,
-                        ...(persSummary ? { personalizationSummary: persSummary } : {}),
+                        ...(personalizationContext ? { personalizationSummary: personalizationContext } : {}),
                     }),
                 });
             } catch {
@@ -710,11 +714,22 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
         LLMService.getModelsDirectory()
             .then(dir => {
-                if (!cancelled) {
-                    setModelsDirectory(dir || '/data/user/0/ai.aotg.mobile/files/models');
+                if (cancelled) return;
+                const cleanDir = typeof dir === 'string' ? dir.trim() : '';
+                if (cleanDir) {
+                    setModelsDirectory(cleanDir);
+                    setModelsDirState('ready');
+                } else {
+                    setModelsDirectory('');
+                    setModelsDirState('unavailable');
                 }
             })
-            .catch(() => {});
+            .catch(() => {
+                if (!cancelled) {
+                    setModelsDirectory('');
+                    setModelsDirState('unavailable');
+                }
+            });
 
         if (areToolsAvailable) {
             getToolsEnabled()
@@ -824,9 +839,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             } else if (typeof LLMService.getCacheSizeBytes === 'function') {
                                 setCacheSizeBytes(await LLMService.getCacheSizeBytes());
                             }
-                            notifyAlert('Cache Cleared', 'Ephemeral app caches have been cleared.');
+                            notifyAlert('Cache cleared', 'Temporary app cache cleared.');
                         } catch (err: any) {
-                            notifyAlert('Clear Cache Failed', err?.message || 'Could not clear cache.');
+                            notifyAlert('Couldn’t clear cache', err?.message || 'Try clearing cache again.');
                         } finally {
                             setIsClearingCache(false);
                         }
@@ -907,14 +922,26 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         [dispatch],
     );
 
-    const handleResetLiveContext = useCallback(() => {
-        if (typeof LLMService.resetConversation === 'function') {
-            LLMService.resetConversation().catch(() => {});
+    const handleResetLiveContext = useCallback(async () => {
+        const ok =
+            typeof LLMService.resetConversation === 'function'
+                ? await LLMService.resetConversation().catch(() => false)
+                : false;
+        if (ok) {
+            notifyAlert(
+                'Model session reset',
+                'Model session reset. Your messages are still here.',
+                undefined,
+                { tone: 'success', presentation: 'toast' },
+            );
+        } else {
+            notifyAlert(
+                'Couldn’t reset the model session',
+                'Check that a model is loaded and try again.',
+                undefined,
+                { tone: 'error', presentation: 'toast' },
+            );
         }
-        notifyAlert(
-            'Temporary context cleared',
-            'The assistant cleared its temporary cache and will rebuild context with your next message.',
-        );
     }, []);
 
     const handleSelectChunkSize = useCallback(
@@ -968,7 +995,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     }, [dispatch, isUnloadingNow]);
 
     const handleCopyPath = useCallback(() => {
-        if (!modelsDirectory) return;
+        if (modelsDirState !== 'ready' || !modelsDirectory) return;
         Clipboard.setString(modelsDirectory);
         setCopiedPath(true);
         if (copyTimerRef.current) {
@@ -978,16 +1005,16 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
             setCopiedPath(false);
             copyTimerRef.current = null;
         }, 2000);
-    }, [modelsDirectory]);
+    }, [modelsDirState, modelsDirectory]);
 
     const handlePurgeChats = useCallback(() => {
         notifyAlert(
-            'Purge All Chat History',
-            'Are you sure you want to delete all saved conversations? Personal memories and instructions will be preserved.',
+            'Delete all saved chats?',
+            'This removes saved chats from this device. Your memories and custom instructions will stay.',
             [
                 { text: 'Cancel', style: 'cancel' },
                 {
-                    text: 'Purge All',
+                    text: 'Delete all chats',
                     style: 'destructive',
                     onPress: async () => {
                         if (typeof clearAllSessions === 'function') {
@@ -1008,7 +1035,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                                 })
                                 .catch(() => {});
                         }
-                        notifyAlert('Success', 'All chat history has been cleared.');
+                        notifyAlert('Saved chats deleted', 'Saved chats have been removed from this device.');
                     },
                 },
             ],
@@ -1069,12 +1096,12 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
             if (!file?.uri) return;
             const response = await fetch(file.uri);
             const rawJson = await response.text();
-            const res = await importSessionsArchiveJson(rawJson);
+            const chatImportResult = await importSessionsArchiveJson(rawJson);
             const updatedIndex = await loadSessionIndex();
             setSavedChatCount(updatedIndex.length);
             notifyAlert(
                 'Backup Imported',
-                `Restored ${res.importedCount} conversation${res.importedCount === 1 ? '' : 's'}${res.skippedCount > 0 ? ` (${res.skippedCount} skipped)` : ''}.`,
+                `Restored ${chatImportResult.importedCount} conversation${chatImportResult.importedCount === 1 ? '' : 's'}${chatImportResult.skippedCount > 0 ? ` (${chatImportResult.skippedCount} skipped)` : ''}.`,
             );
         } catch (err: any) {
             if (err?.code === 'OPERATION_CANCELED') return;
@@ -1337,7 +1364,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             {t('colorThemeTitle')}
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Monochrome interface calibrated to system contrast or manual preference
+                            Use light mode, dark mode or your device settings.
                         </Text>
                         <MonochromeSegmentedPills
                             options={THEME_OPTIONS}
@@ -1421,14 +1448,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         dividerStyle={monochromeTheme.dividerLine}>
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                Thinking Mode
+                                Thinking mode
                             </Text>
                             <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
                                 {thinkingEnabled ? 'On' : 'Off'}
                             </Text>
                         </View>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Show internal step-by-step reasoning traces on supported models
+                            Show reasoning when the selected model provides it.
                         </Text>
                         <View style={styles.tempWrapRow}>
                             {BOOLEAN_TOGGLE_OPTIONS.map(opt => {
@@ -1460,21 +1487,21 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Clears the temporary model cache without deleting messages. The assistant will rebuild context on your next message.
+                            Restart the current model session without deleting messages.
                         </Text>
                         <Pressable
                             onPress={handleResetLiveContext}
                             accessibilityRole="button"
-                            accessibilityLabel="Clear temporary context"
-                            style={[styles.purgeButton, monochromeTheme.pillIdle]}>
+                            accessibilityLabel="Reset model session"
+                            style={[styles.actionButton, monochromeTheme.pillIdle]}>
                             <ReloadIcon size={15} color={iconInk} />
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Clear temporary context
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                Reset model session
                             </Text>
                         </Pressable>
                     </GlassCategorySection>
 
-                    {/* 4. AI Engine & Inference */}
+                    {/* 4. Model settings */}
                     <GlassCategorySection
                         id="engine"
                         title={t('catEngine')}
@@ -1489,10 +1516,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         pillTextStyle={monochromeTheme.secondaryText}
                         dividerStyle={monochromeTheme.dividerLine}>
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                            Preferred Hardware Backend
+                            Preferred processor
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            LiteRT execution target with automatic hardware fallback
+                            Choose which processor to try first when running a model.
                         </Text>
 
                         <View style={styles.backendGrid}>
@@ -1521,34 +1548,34 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                KV-Cache Context Cap
+                                Context limit
                             </Text>
                             <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
                                 {selectedContextCap} Tokens ({vramLabel})
                             </Text>
                         </View>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Bounds context memory allocation to prevent low-RAM termination
+                            Set how many tokens the model can use at once. Higher limits use more memory.
                         </Text>
                         <MonochromeSegmentedPills
                             options={CONTEXT_CAPS}
                             selectedKey={selectedContextCap}
                             onSelect={handleSelectContextCap}
                             isDark={isDark}
-                            accessibilityLabel="KV-Cache Context Cap"
+                            accessibilityLabel="Context limit"
                         />
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                Inference Temperature
+                                Temperature
                             </Text>
                             <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
                                 {temperature.toFixed(2)} ({tempTierLabel})
                             </Text>
                         </View>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Controls sampling variance between factual determinism and ideation
+                            Lower values make replies more predictable. Higher values add variety.
                         </Text>
                         <View style={styles.tempWrapRow}>
                             {TEMP_OPTIONS.map(opt => (
@@ -1583,14 +1610,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                Top-K Sampling
+                                Top-k
                             </Text>
                             <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
-                                {topK === null ? 'Model Default' : topK}
+                                {topK === null ? 'Model default' : topK}
                             </Text>
                         </View>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Limits token candidates considered per step (LiteRT SamplerConfig)
+                            Limit the next choice to the most likely tokens.
                         </Text>
                         <View style={styles.tempWrapRow}>
                             {TOP_K_OPTIONS.map(opt => {
@@ -1620,14 +1647,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                Top-P (Nucleus) Sampling
+                                Top-p
                             </Text>
                             <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
-                                {topP === null ? 'Model Default' : topP.toFixed(2)}
+                                {topP === null ? 'Model default' : topP.toFixed(2)}
                             </Text>
                         </View>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Cumulative probability threshold for token sampling
+                            Consider the most likely tokens until their combined probability reaches this value.
                         </Text>
                         <View style={styles.tempWrapRow}>
                             {TOP_P_OPTIONS.map(opt => {
@@ -1659,82 +1686,82 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                            Response Style &amp; Tone
+                            Response length
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Preferred response verbosity injected into system prompts
+                            Choose concise, balanced or detailed replies.
                         </Text>
                         <MonochromeSegmentedPills
-                            options={TONE_OPTIONS}
+                            options={toneOptions}
                             selectedKey={responseTone}
                             onSelect={handleSelectTone}
                             isDark={isDark}
-                            accessibilityLabel="Response Style and Tone"
+                            accessibilityLabel="Response length"
                         />
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                            Document Chunk Size
+                            Document section size
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Partition granularity for PDF, DOCX, and text document excerpts
+                            Set how much text the assistant reviews at a time.
                         </Text>
                         <MonochromeSegmentedPills
                             options={CHUNK_OPTIONS}
                             selectedKey={documentChunkSize}
                             onSelect={handleSelectChunkSize}
                             isDark={isDark}
-                            accessibilityLabel="Document Chunk Size"
+                            accessibilityLabel="Document section size"
                         />
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                            Idle Auto-Unload
+                            Unload idle models
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Frees RAM and GPU/NPU after inactivity; next chat reloads automatically from cache
+                            Choose how long to keep an unused model in memory.
                         </Text>
                         <MonochromeSegmentedPills
                             options={IDLE_UNLOAD_OPTIONS}
                             selectedKey={idleUnloadMinutes}
                             onSelect={handleSelectIdleUnload}
                             isDark={isDark}
-                            accessibilityLabel="Idle Auto-Unload"
+                            accessibilityLabel="Unload idle models"
                         />
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                            Background &amp; Screen-Off Cooldown
+                            Unload in the background
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Releases idle model 15s after leaving the app or 10s after screen lock
+                            Release an idle model after 15s in the background or 10s with the screen locked.
                         </Text>
                         <MonochromeSegmentedPills
                             options={BOOLEAN_TOGGLE_OPTIONS}
                             selectedKey={unloadOnBackground ? 'on' : 'off'}
                             onSelect={handleSelectBackgroundUnload}
                             isDark={isDark}
-                            accessibilityLabel="Background and Screen-Off Cooldown"
+                            accessibilityLabel="Unload in the background"
                         />
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
-                                Thermal Guard
+                                Heat protection
                             </Text>
                             <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
                                 {thermalStatus.label}
                             </Text>
                         </View>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Monitors Android thermal headroom to cool idle models and prevent throttling
+                            Let the app unload idle models when your device gets hot.
                         </Text>
                         <MonochromeSegmentedPills
                             options={THERMAL_GUARD_OPTIONS}
                             selectedKey={thermalGuard ? 'on' : 'off'}
                             onSelect={handleSelectThermalGuard}
                             isDark={isDark}
-                            accessibilityLabel="Thermal Guard"
+                            accessibilityLabel="Heat protection"
                         />
 
                         {loadedModelId ? (
@@ -1743,14 +1770,14 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                                 onPress={handleUnloadModelNow}
                                 disabled={isUnloadingNow}
                                 accessibilityRole="button"
-                                accessibilityLabel="Unload Model from RAM"
+                                accessibilityLabel="Unload model"
                                 style={[
-                                    styles.purgeButton,
+                                    styles.actionButton,
                                     styles.unloadModelButton,
                                     monochromeTheme.pillIdle,
                                 ]}>
-                                <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                    {isUnloadingNow ? 'Unloading Model...' : 'Unload Model from RAM'}
+                                <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                    {isUnloadingNow ? 'Unloading model...' : 'Unload model'}
                                 </Text>
                             </Pressable>
                         ) : null}
@@ -1759,13 +1786,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             testID="settings-open-benchmarks-btn"
                             onPress={() => setDiagModalState({ visible: true, tab: 'benchmarks' })}
                             accessibilityRole="button"
-                            accessibilityLabel="Open Benchmark Suite"
+                            accessibilityLabel="Open model benchmarks"
                             style={[
-                                styles.purgeButton,
+                                styles.actionButton,
                                 styles.unloadModelButton,
                                 monochromeTheme.pillIdle,
                             ]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
                                 {t('benchmarkSuiteBtn')}
                             </Text>
                         </Pressable>
@@ -1774,13 +1801,13 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             testID="settings-open-api-servers-btn"
                             onPress={() => setApiModalState({ visible: true, tab: 'remote' })}
                             accessibilityRole="button"
-                            accessibilityLabel="Open Local and Remote OpenAI API"
+                            accessibilityLabel="Open model servers"
                             style={[
-                                styles.purgeButton,
+                                styles.actionButton,
                                 styles.unloadModelButton,
                                 monochromeTheme.pillIdle,
                             ]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
                                 {t('apiServersBtn')}
                             </Text>
                         </Pressable>
@@ -1834,25 +1861,21 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         pillTextStyle={monochromeTheme.secondaryText}
                         dividerStyle={monochromeTheme.dividerLine}>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Manage storage, back up your chats, and review your privacy settings.
+                            Manage storage, back up chats and review your privacy settings.
                         </Text>
 
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
-                                History &amp; Personal Memories
+                                Saved chats and memories
                             </Text>
                             <Text style={[styles.metricBoxValue, monochromeTheme.primaryText]}>
                                 {savedChatCount} {savedChatCount === 1 ? 'Chat' : 'Chats'} · {personalization.memories.length} {personalization.memories.length === 1 ? 'Memory' : 'Memories'}
                             </Text>
                         </View>
 
-                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Manage storage, back up your chats, and review your privacy settings.
-                        </Text>
-
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
-                                Downloaded Footprint
+                                Model storage
                             </Text>
                             <Text style={[styles.metricBoxValue, monochromeTheme.primaryText]}>
                                 {totalDownloadedSizeGB} ({downloadedModelCount}{' '}
@@ -1860,13 +1883,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             </Text>
                         </View>
 
-                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Manage storage, back up your chats, and review your privacy settings.
-                        </Text>
-
                         <View style={[styles.metricBoxRow, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.metricBoxLabel, monochromeTheme.primaryText]}>
-                                App Cache
+                                App cache
                             </Text>
                             <Text style={[styles.metricBoxValue, monochromeTheme.primaryText]}>
                                 {formattedCacheSize}
@@ -1874,17 +1893,25 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         </View>
 
                         <Text style={[styles.directoryHeading, monochromeTheme.secondaryText]}>
-                            Models Directory
+                            Model folder
                         </Text>
                         <View style={[styles.pathContainer, monochromeTheme.subSurfaceBox]}>
                             <Text style={[styles.pathText, monochromeTheme.secondaryText]} numberOfLines={1}>
-                                {modelsDirectory || 'Loading...'}
+                                {modelsDirState === 'ready'
+                                    ? modelsDirectory
+                                    : modelsDirState === 'loading'
+                                      ? 'Loading...'
+                                      : 'Folder unavailable'}
                             </Text>
                             <Pressable
+                                disabled={modelsDirState !== 'ready' || !modelsDirectory}
                                 onPress={handleCopyPath}
                                 accessibilityRole="button"
-                                accessibilityLabel="Copy Models Directory"
-                                style={styles.copyButton}>
+                                accessibilityLabel="Copy model folder path"
+                                style={[
+                                    styles.copyButton,
+                                    modelsDirState !== 'ready' ? { opacity: 0.4 } : null,
+                                ]}>
                                 <CopyIcon color={copiedPath ? iconInk : mutedInk} />
                             </Pressable>
                         </View>
@@ -1893,16 +1920,16 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             Chat backup
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Save your chats as a JSON file you can import later.
+                            Share a JSON copy of your saved chats. Temporary chats are excluded.
                         </Text>
 
                         <Pressable
                             onPress={handleExportBackupJson}
                             accessibilityRole="button"
-                            accessibilityLabel="Export chats"
-                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Export chats
+                            accessibilityLabel="Share chat backup"
+                            style={[styles.actionButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                Share chat backup
                             </Text>
                         </Pressable>
 
@@ -1910,8 +1937,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             onPress={handleImportBackupJson}
                             accessibilityRole="button"
                             accessibilityLabel="Import chats"
-                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                            style={[styles.actionButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
                                 Import chats
                             </Text>
                         </Pressable>
@@ -1920,26 +1947,26 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             Personalization backup
                         </Text>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
-                            Save a copy of your personalization data as a JSON file.
+                            Share your profile details, instructions and saved memories as JSON.
                         </Text>
 
                         <Pressable
                             onPress={handleExportPersonalizationJson}
                             accessibilityRole="button"
-                            accessibilityLabel="Export personalization data"
-                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Export personalization data
+                            accessibilityLabel="Share personalization backup"
+                            style={[styles.actionButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                Share personalization backup
                             </Text>
                         </Pressable>
 
                         <Pressable
                             onPress={handleImportPersonalizationJson}
                             accessibilityRole="button"
-                            accessibilityLabel="Import personalization data"
-                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Import personalization data
+                            accessibilityLabel="Import personalization backup"
+                            style={[styles.actionButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                Import personalization backup
                             </Text>
                         </Pressable>
 
@@ -1947,9 +1974,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             testID="settings-open-diagnostics-btn"
                             onPress={() => setDiagModalState({ visible: true, tab: 'diagnostics' })}
                             accessibilityRole="button"
-                            accessibilityLabel="Open Device Diagnostics and RAM Purge"
-                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
+                            accessibilityLabel="Open device diagnostics"
+                            style={[styles.actionButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
                                 {t('diagnosticsBtn')}
                             </Text>
                         </Pressable>
@@ -1959,21 +1986,21 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             disabled={isClearingCache}
                             accessibilityRole="button"
                             accessibilityLabel="Clear App Cache"
-                            style={[styles.purgeButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
+                            style={[styles.actionButton, styles.clearCacheButton, monochromeTheme.pillIdle]}>
                             <ReloadIcon color={iconInk} size={15} />
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                {isClearingCache ? 'Clearing Cache...' : 'Clear Cache'}
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                {isClearingCache ? 'Clearing cache...' : 'Clear cache'}
                             </Text>
                         </Pressable>
 
                         <Pressable
                             onPress={handlePurgeChats}
                             accessibilityRole="button"
-                            accessibilityLabel="Purge All Chats"
-                            style={[styles.purgeButton, monochromeTheme.destructiveOutlineBtn]}>
+                            accessibilityLabel="Delete all chats"
+                            style={[styles.destructiveButton, monochromeTheme.destructiveOutlineBtn]}>
                             <DeleteIcon color={iconInk} size={16} />
-                            <Text style={[styles.purgeButtonText, monochromeTheme.primaryText]}>
-                                Purge All Chats
+                            <Text style={[styles.actionButtonText, monochromeTheme.primaryText]}>
+                                Delete all chats
                             </Text>
                         </Pressable>
                     </GlassCategorySection>
@@ -1992,7 +2019,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                     </Pressable>
                     <View style={styles.footerWrap}>
                         <Text style={[styles.footerText, monochromeTheme.secondaryText]}>
-                            Local AI inference · Optional online tools
+                            On-device models · Optional servers and online tools
                         </Text>
                     </View>
                 </ScrollView>
@@ -2020,9 +2047,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 };
 
 function openPrivacyPolicy() {
-    const summary = 'Chats, attachments and personal memories are stored locally. Purging chats keeps memories. Downloads, web tools and requested remote images contact external services. OCR runs locally and ML Kit sends usage metrics. Optional external speech recognition can send audio to your speech provider. Android speech synthesis may process replies remotely. Reports include your chosen reason and edited excerpt.';
+    const summary =
+        'Chats, attachments, voice transcripts, saved pages and personalization stay on your device unless you choose a server or online tools. Temporary chats stay out of history, though attachments or online tools can still use cache or external services. Deleting all chats keeps your memories and custom instructions intact. If you activate a server, prompts and enabled context go to that host; hosting a model runs plain HTTP on loopback or local network with an access token. Online search uses DuckDuckGo, Bing, Brave, Mojeek, optional Tavily/Brave/Exa keys or Jina Reader, and websites or remote images receive your IP address. OCR runs locally and Google ML Kit collects SDK diagnostics. Server keys, Hugging Face tokens, local server tokens and web search API keys use Android Keystore storage.';
     if (!serviceConfigured) {
-        notifyAlert('Privacy policy', summary + ' The public policy and reporting service are not connected in this build.', [{ text: 'OK' }]);
+        notifyAlert('Privacy policy', summary + ' Full hosted policy link is not configured in this build.', [{ text: 'OK' }]);
         return;
     }
     Linking.openURL(PRIVACY_URL).catch(() => notifyAlert('Privacy policy', summary, [{ text: 'OK' }]));
@@ -2306,7 +2334,7 @@ const styles = StyleSheet.create({
     unloadModelButton: {
         marginTop: 14,
     },
-    purgeButton: {
+    actionButton: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
@@ -2316,7 +2344,17 @@ const styles = StyleSheet.create({
         paddingHorizontal: 16,
         gap: 8,
     },
-    purgeButtonText: {
+    destructiveButton: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 999,
+        borderWidth: 1,
+        paddingVertical: 11,
+        paddingHorizontal: 16,
+        gap: 8,
+    },
+    actionButtonText: {
         fontSize: 12,
         fontWeight: '700',
     },

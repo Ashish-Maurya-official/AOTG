@@ -51,10 +51,10 @@ class MainActivity : ReactActivity() {
     if (intent?.action == Intent.ACTION_ASSIST) {
       intent.action = null
       android.app.AlertDialog.Builder(this)
-        .setTitle("Start AOTG voice assistant?")
-        .setMessage("AOTG will use your microphone for voice commands. Use Stop in the notification to end all listening.")
+        .setTitle(getString(R.string.assistant_prompt_title))
+        .setMessage(getString(R.string.assistant_prompt_message))
         .setNegativeButton(android.R.string.cancel, null)
-        .setPositiveButton("Start") { _, _ ->
+        .setPositiveButton(getString(R.string.assistant_prompt_start)) { _, _ ->
           startActivity(Intent(this, AssistantLaunchActivity::class.java).apply {
             action = AssistantLaunchActivity.ACTION_ACTIVATE
             putExtra(AssistantLaunchActivity.EXTRA_TRIGGER, "default_assistant")

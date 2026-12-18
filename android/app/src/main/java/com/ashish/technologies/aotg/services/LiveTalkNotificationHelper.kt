@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.RemoteViews
 import com.ashish.technologies.aotg.MainActivity
 import com.ashish.technologies.aotg.R
+import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveAssistantConfigStore
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 
 internal object LiveTalkNotificationHelper {
@@ -25,10 +26,10 @@ internal object LiveTalkNotificationHelper {
         if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "AOTG Voice Assistant",
+                context.getString(R.string.notif_channel_voice),
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Keeps Live Voice Talk and hands-free wake listening active when AOTG is minimized or closed."
+                description = context.getString(R.string.notif_channel_voice_desc)
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
@@ -130,20 +131,23 @@ internal object LiveTalkNotificationHelper {
         var primaryPending: PendingIntent? = null
         var secondaryLabel: String? = null
         var secondaryPending: PendingIntent? = null
-        val stopLabel = "Stop"
+        val stopLabel = context.getString(R.string.notif_action_stop)
         val stopPending: PendingIntent
 
         when (mode) {
             LiveTalkCoordinator.MODE_WAKE_LISTENING -> {
-                title = "AOTG Voice Assistant"
-                subtitle = if (standbyPaused) {
-                    "Standby paused while another app uses the mic"
-                } else {
-                    "Listening for \"Hey Assistant\"..."
+                val cfg = LiveAssistantConfigStore.loadConfig(context)
+                title = context.getString(R.string.notif_title_voice)
+                subtitle = when {
+                    standbyPaused -> context.getString(R.string.notif_standby_paused)
+                    cfg.wakeHeyAssistant && cfg.wakeHelloAssistant -> "Listening for \"Hey Assistant\" or \"Hello Assistant\""
+                    cfg.wakeHeyAssistant -> "Listening for \"Hey Assistant\""
+                    cfg.wakeHelloAssistant -> "Listening for \"Hello Assistant\""
+                    else -> context.getString(R.string.notif_listening_wake_generic)
                 }
                 badge = if (standbyPaused) "PAUSED" else "STANDBY"
                 showActiveBar = !standbyPaused
-                primaryLabel = "Talk Now"
+                primaryLabel = context.getString(R.string.notif_action_talk_now)
                 primaryPending = PendingIntent.getService(
                     context,
                     11,
@@ -162,8 +166,8 @@ internal object LiveTalkNotificationHelper {
                 )
             }
             LiveTalkCoordinator.MODE_LOADING_MODEL -> {
-                title = "AOTG Assistant"
-                subtitle = "Preparing voice model..."
+                title = context.getString(R.string.notif_title_voice)
+                subtitle = context.getString(R.string.notif_preparing_voice)
                 badge = "LOADING"
                 showActiveBar = true
                 stopPending = PendingIntent.getService(
@@ -176,21 +180,25 @@ internal object LiveTalkNotificationHelper {
                 )
             }
             else -> {
-                title = "AOTG Live Voice"
+                title = context.getString(R.string.notif_title_live_talk)
                 subtitle = when {
-                    muted -> "Microphone muted — tap to open"
-                    engineState == "THINKING" -> "Thinking..."
-                    engineState == "SPEAKING" -> "Speaking..."
-                    else -> "Listening..."
+                    muted -> context.getString(R.string.notif_mic_muted)
+                    engineState == "THINKING" -> context.getString(R.string.notif_state_thinking)
+                    engineState == "SPEAKING" -> context.getString(R.string.notif_state_speaking)
+                    else -> context.getString(R.string.notif_state_listening)
                 }
                 badge = when {
                     muted -> "MUTED"
                     engineState == "THINKING" -> "THINKING"
                     engineState == "SPEAKING" -> "SPEAKING"
-                    else -> "LIVE VOICE"
+                    else -> "LIVE TALK"
                 }
                 showActiveBar = !muted
-                primaryLabel = if (muted) "Unmute" else "Mute"
+                primaryLabel = if (muted) {
+                    context.getString(R.string.notif_action_unmute)
+                } else {
+                    context.getString(R.string.notif_action_mute)
+                }
                 primaryPending = PendingIntent.getService(
                     context,
                     21,
@@ -200,7 +208,7 @@ internal object LiveTalkNotificationHelper {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )
                 if (engineState == "THINKING" || engineState == "SPEAKING") {
-                    secondaryLabel = "Interrupt"
+                    secondaryLabel = context.getString(R.string.notif_action_interrupt)
                     secondaryPending = PendingIntent.getService(
                         context,
                         22,

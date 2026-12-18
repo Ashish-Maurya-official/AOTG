@@ -26,9 +26,9 @@ import {
   canonicalizeUrl,
   coversSubject,
   discoverSearchLinks,
-  ESCALATABLE_HTTP_RE,
   expandOutboundCandidates,
   isBlockedSearchPage,
+  isEscalatableWebFailure,
   isJavaScriptShell,
   matchingTerms,
   publicHttpsUrl,
@@ -238,6 +238,14 @@ async function fetchWaveBatch(
     if (outcome.status === 'fulfilled') return outcome.value;
     const msg = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason ?? 'ERR_FETCH_FAILED');
     const codeMatch = msg.match(/Source unavailable \((\d{3})\)/);
+    const httpStatus =
+      typeof (outcome.reason as { httpStatus?: unknown })?.httpStatus === 'number'
+        ? (outcome.reason as { httpStatus: number }).httpStatus
+        : codeMatch
+          ? Number(codeMatch[1])
+          : undefined;
+    const errObj = outcome.reason as { errorCode?: string; code?: string } | undefined;
+    const errorCode = errObj?.errorCode || errObj?.code || (httpStatus ? `ERR_HTTP_${httpStatus}` : undefined);
     return {
       url: items[idx].url,
       title: '',
@@ -245,7 +253,8 @@ async function fetchWaveBatch(
       fetchedAt: '',
       mimeType: '',
       truncated: false,
-      httpStatus: codeMatch ? Number(codeMatch[1]) : undefined,
+      httpStatus,
+      ...(errorCode ? { errorCode } : {}),
       links: [],
       error: msg,
     };
@@ -387,8 +396,10 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
     } catch (error) {
       if (context.signal.aborted) throw error;
       if (!page || page.text.trim().length < 80 || isJavaScriptShell(page)) {
-        const msg = error instanceof Error ? error.message : '';
-        if (!ESCALATABLE_HTTP_RE.test(msg) && initialBlocked) {
+        if (
+          !isEscalatableWebFailure((error as Record<string, unknown>) ?? {}) &&
+          initialBlocked
+        ) {
           return {
             status: 'unavailable',
             userMessage: 'Website blocked automated access or requires sign-in',
@@ -511,8 +522,13 @@ async function readPage(input: Record<string, JsonValue>, context: ToolContext):
 }
 
 function isChallengeError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  return ESCALATABLE_HTTP_RE.test(msg);
+  if (typeof error === 'string') {
+    return isEscalatableWebFailure({ error });
+  }
+  if (error && typeof error === 'object') {
+    return isEscalatableWebFailure(error as Record<string, unknown>);
+  }
+  return false;
 }
 
 async function search(input: Record<string, JsonValue>, context: ToolContext): Promise<ToolResult> {

@@ -41,6 +41,7 @@ describe('bounded chat context', () => {
   });
 
   it.each([[], [reply(' ')], [reply(overflow)], [reply('oops', 'a-failed-warn')],
+    [{ ...reply('Localized failure', 'err_1'), isError: true }],
     [reply('<think>private</think>')], [reply('Request cancelled')], [reply('Old context', 'a-ctx')],
   ])('recovers an unanswered turn without replaying diagnostics %#', (...missing) => {
     const messages = [user('Name two cities'), reply('Delhi and Pune'), user('Compare their weather'), ...missing];

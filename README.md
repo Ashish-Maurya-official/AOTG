@@ -1,97 +1,101 @@
-This is a new [**React Native**](https://reactnative.dev) project, bootstrapped using [`@react-native-community/cli`](https://github.com/react-native-community/cli).
+# Local AI Assistant Mobile App
 
-# Getting Started
+On-device conversational AI application built with bare **React Native 0.87** (New Architecture), native Kotlin TurboModules powered by **LiteRT-LM**, local hybrid document RAG, Live Voice mode, Live Vision, optional web tools, and optional OpenAI-compatible remote/local server routing.
 
-> **Note**: Make sure you have completed the [Set Up Your Environment](https://reactnative.dev/docs/set-up-your-environment) guide before proceeding.
+## Architecture Overview
 
-## Step 1: Start Metro
+- `App.tsx`, `index.js`: App entry point, Redux store hydration, `AOTGLiveToolsTask` Headless JS task registration.
+- `src/screens/HomePage/`, `src/screens/SettingsPage/`: Primary chat interface, temporary chats, attachments, model selector, assistant profile switcher, and settings.
+- `src/store/slices/`: Redux state (`llmSlice`, `assistantProfilesSlice`, `personalizationSlice`, `liveTalkSlice`, `themeSlice`).
+- `src/rag/`, `src/routing/`, `src/prompts/`: Query routing, local hybrid chunk/BM25/vector document retrieval, and prompt builders.
+- `src/plugins/web/`: Multi-provider web search and page extraction (`DuckDuckGo`, `Bing`, `Brave`, `Wikipedia`, optional user BYOK search providers).
+- `src/services/`: Storage (`chatStorageService`, `personalizationService`), secure credentials via Android Keystore (`NativeChatMemoryStorage`), remote OpenAI-compatible client (`remoteServerService`), local HTTP server control (`localApiServerService`), permissions, and notifications.
+- `src/branding/`: Centralized runtime brand identity generated from `.env` (`brandConfig.ts`, `generated/brand.ts`, `generated/brandAssets.ts`).
+- `src/i18n/`: Typed translations (`en`, `hi`, `es`, `ar`) with placeholder interpolation and pluralization.
+- `android/app/src/main/java/com/ashish/technologies/aotg/`: Native TurboModules (`llm`, `rag`, `liveaudio`, `agenttools`, `document`, `camerapicker`, `memory`) and Android services (`LiveTalkForegroundService`, `AOTGLiveToolsHeadlessService`, `LiveTalkTileService`, `AOTGVoiceInteractionService`, `ModelDownloadService`, `SaveSourceJob`).
+- `backend/`: Optional FastAPI companion service (`server.py`, `privacy.html`) serving `/privacy`, `/api/health`, and `/api/status` when `PUBLIC_API_ORIGIN` is configured.
 
-First, you will need to run **Metro**, the JavaScript build tool for React Native.
+## Setup
 
-To start the Metro dev server, run the following command from the root of your React Native project:
+### Prerequisites
+- Node.js >= 22.11.0 and npm
+- Android SDK + NDK + JDK 17 (for Android native builds)
+- Xcode + CocoaPods + Ruby Bundler (for iOS builds)
+- Python 3.11+ (optional, for `backend/`)
 
+### Configure Environment & Install
+1. Copy the brand environment contract:
+   ```sh
+   cp .env.example .env
+   ```
+2. Install JS dependencies (also runs `scripts/syncBrand.js` via `postinstall`):
+   ```sh
+   npm install
+   ```
+3. For iOS:
+   ```sh
+   cd ios && bundle install && bundle exec pod install && cd ..
+   ```
+
+## Centralized Brand Switching
+
+All display names, Android launcher/adaptive icons, iOS launch/app icon assets, and public privacy metadata are generated from a single source of truth in `.env` (or CI environment variables, which override `.env`):
+
+| Variable | Description | Example |
+| --- | --- | --- |
+| `BRAND_NAME` | Public display name in UI, notifications, launchers, and privacy policy | `AOTG` |
+| `BRAND_LOGO` | Square RGBA PNG logo (`>= 512x512`, `1024x1024` recommended) | `assets/branding/aotg_logo_1024.png` |
+| `BRAND_ICON_MASK` | Optional adaptive foreground/monochrome PNG mask (`<stem>_mask.png` auto-detected if omitted) | `assets/branding/aotg_logo_1024_mask.png` |
+| `PUBLIC_API_ORIGIN` | Optional `https://` origin hosting `/privacy` | `""` |
+| `PRIVACY_CONTACT_EMAIL` | Optional support/privacy contact email shown in About & policy | `""` |
+
+Regenerate or verify brand assets:
 ```sh
-# Using npm
-npm start
-
-# OR using Yarn
-yarn start
+npm run prepare:brand
+npm run check:brand
 ```
 
-## Step 2: Build and run your app
+> **Note:** Changing `BRAND_NAME` updates public display strings and artwork only. Stable technical contracts—Android `applicationId` (`com.ashish.technologies.aotg`), deep-link scheme (`aotg://`), `@aotg/*` storage keys, legacy backup import formats, notification channel IDs, and TurboModule names—remain constant so app upgrades preserve existing chats, models, settings, and tokens. Confirm the intended release iOS `PRODUCT_BUNDLE_IDENTIFIER` separately before App Store distribution (`ios/AOTG.xcodeproj/project.pbxproj`).
 
-With Metro running, open a new terminal window/pane from the root of your React Native project, and use one of the following commands to build and run your Android or iOS app:
+## Privacy Modes & Security
 
-### Android
+- **On-device chat (default):** Chats use a local LiteRT-LM model loaded on your device. No prompts or attachments leave the device.
+- **Temporary chat:** Kept in memory only for the active session and excluded from chat backups and persistent SQLite history.
+- **Web tools (optional):** Disabled by default per query/toggle; when enabled, search queries and visited URLs are requested from the selected public search engine or configured BYOK provider. BYOK API keys are stored in Android Keystore via `NativeChatMemoryStorage`, not plaintext AsyncStorage.
+- **Model servers (optional):** Saving or testing an OpenAI-compatible server URL (`Test and save`) does not route chat there until the user explicitly chooses `Use server` and confirms data transfer to that host.
+- **Local API server (optional):** Binds to loopback `127.0.0.1` by default (optional LAN `0.0.0.0` toggle) over local HTTP with a Keystore-backed bearer token (`aotg_*`).
 
-```sh
-# Using npm
-npm run android
+## Background Services & Tasks
 
-# OR using Yarn
-yarn android
-```
+See [docs/background-agents.md](docs/background-agents.md) for current details on Android foreground/background services (`LiveTalkForegroundService`, `AOTGLiveToolsHeadlessService`, `AOTGLiveToolsTask`, `ModelDownloadService`, `SaveSourceJob`) and [docs/archive/legacy-accessibility-agent.md](docs/archive/legacy-accessibility-agent.md) for archived documentation of the retired accessibility automation design.
 
-### iOS
-
-For iOS, remember to install CocoaPods dependencies (this only needs to be run on first clone or after updating native deps).
-
-The first time you create a new project, run the Ruby bundler to install CocoaPods itself:
+## Automated Validation
 
 ```sh
-bundle install
+# Regenerate brand artifacts & run TypeScript check
+npm run typecheck
+
+# Verify generated brand assets are up-to-date
+npm run check:brand
+
+# Check display brand literals, i18n keys/placeholders, secrets, and asset freshness
+npm run check:guardrails
+
+# Release guardrail check (requires production URLs and non-example iOS bundle ID)
+node scripts/checkGuardrails.js --release
+
+# Lint TypeScript & TSX sources
+npm run lint
+
+# Run Jest unit & component test suites
+npx jest --watchAll=false
+
+# Run Android native unit tests and build arm64 debug APK
+cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug -PreactNativeArchitectures=arm64-v8a
 ```
 
-Then, and every time you update your native dependencies, run:
-
+Companion backend validation:
 ```sh
-bundle exec pod install
+cd backend
+pytest
 ```
-
-For more information, please visit [CocoaPods Getting Started guide](https://guides.cocoapods.org/using/getting-started.html).
-
-```sh
-# Using npm
-npm run ios
-
-# OR using Yarn
-yarn ios
-```
-
-If everything is set up correctly, you should see your new app running in the Android Emulator, iOS Simulator, or your connected device.
-
-This is one way to run your app — you can also build it directly from Android Studio or Xcode.
-
-## Step 3: Modify your app
-
-Now that you have successfully run the app, let's make changes!
-
-Open `App.tsx` in your text editor of choice and make some changes. When you save, your app will automatically update and reflect these changes — this is powered by [Fast Refresh](https://reactnative.dev/docs/fast-refresh).
-
-When you want to forcefully reload, for example to reset the state of your app, you can perform a full reload:
-
-- **Android**: Press the <kbd>R</kbd> key twice or select **"Reload"** from the **Dev Menu**, accessed via <kbd>Ctrl</kbd> + <kbd>M</kbd> (Windows/Linux) or <kbd>Cmd ⌘</kbd> + <kbd>M</kbd> (macOS).
-- **iOS**: Press <kbd>R</kbd> in iOS Simulator.
-
-## Congratulations! :tada:
-
-You've successfully run and modified your React Native App. :partying_face:
-
-### Now what?
-
-- If you want to add this new React Native code to an existing application, check out the [Integration guide](https://reactnative.dev/docs/integration-with-existing-apps).
-- If you're curious to learn more about React Native, check out the [docs](https://reactnative.dev/docs/getting-started).
-
-# Troubleshooting
-
-If you're having issues getting the above steps to work, see the [Troubleshooting](https://reactnative.dev/docs/troubleshooting) page.
-
-# Learn More
-
-To learn more about React Native, take a look at the following resources:
-
-- [React Native Website](https://reactnative.dev) - learn more about React Native.
-- [Getting Started](https://reactnative.dev/docs/environment-setup) - an **overview** of React Native and how setup your environment.
-- [Learn the Basics](https://reactnative.dev/docs/getting-started) - a **guided tour** of the React Native **basics**.
-- [Blog](https://reactnative.dev/blog) - read the latest official React Native **Blog** posts.
-- [`@facebook/react-native`](https://github.com/facebook/react-native) - the Open Source; GitHub **repository** for React Native.

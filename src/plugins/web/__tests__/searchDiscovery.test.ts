@@ -2,6 +2,7 @@ import {
   canonicalizeUrl,
   discoverSearchLinks,
   expandOutboundCandidates,
+  isEscalatableWebFailure,
   rankAndDiversifyCandidates,
   resetSearchEngineBreakers,
   type DiscoveryTransport,
@@ -302,4 +303,25 @@ it('demotes generic glossary/definition pages on role or CEO leadership lookups'
     'OpenAI current CEO leadership 2026'
   );
   expect(ranked[0].url).toBe('https://www.reuters.com/technology/openai-ceo-leadership-2026');
+});
+
+it('classifies escalatable web failures from structured errorCode and httpStatus regardless of localized text', () => {
+  expect(
+    isEscalatableWebFailure({
+      errorCode: 'ERR_CAPTCHA_BLOCKED',
+      error: 'सत्यापन आवश्यक है',
+    })
+  ).toBe(true);
+  expect(
+    isEscalatableWebFailure({
+      httpStatus: 429,
+      error: 'Demasiadas solicitudes',
+    })
+  ).toBe(true);
+  expect(
+    isEscalatableWebFailure({
+      httpStatus: 200,
+      error: 'Normal content loaded',
+    })
+  ).toBe(false);
 });

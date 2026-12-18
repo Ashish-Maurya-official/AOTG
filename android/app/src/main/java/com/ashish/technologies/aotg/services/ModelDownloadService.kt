@@ -1122,7 +1122,7 @@ class ModelDownloadService : Service() {
             } else if (entry.totalBytes > 0L) {
                 "${ModelDownloadHelpers.formatByteCount(entry.bytesDownloaded)} / ${ModelDownloadHelpers.formatByteCount(entry.totalBytes)} \u2022 .litertlm"
             } else {
-                "AOTG \u2022 .litertlm"
+                "Downloading model \u2022 .litertlm"
             }
 
             val collapsed = RemoteViews(context.packageName, R.layout.notification_model_download_collapsed).apply {
@@ -1221,7 +1221,7 @@ class ModelDownloadService : Service() {
                 .setSmallIcon(R.drawable.ic_stat_aotg_download)
                 .setColor(context.getColor(R.color.aotg_notif_brand))
                 .setContentTitle("${entry.modelName}")
-                .setContentText("Downloaded Successfully! ($sizeText)")
+                .setContentText(context.getString(R.string.notif_download_complete_fmt, sizeText))
                 .setContentIntent(buildOpenAppPendingIntent(context))
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_STATUS)

@@ -22,18 +22,19 @@ jest.mock('../../../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStora
 }));
 
 import { configureStore } from '@reduxjs/toolkit';
-import palReducer, {
-  BUILT_IN_PALS,
-  buildPalEffectiveSystemPrompt,
-  deleteCustomPal,
-  exportPalPresetJson,
-  hydratePals,
-  parseDraftedPalJson,
-  parseImportedPalJson,
-  resolveActivePal,
-  selectPal,
-  upsertCustomPal,
-} from '../palSlice';
+import assistantProfilesReducer, {
+  BUILT_IN_ASSISTANT_PROFILES,
+  buildAssistantEffectiveSystemPrompt,
+  deleteCustomAssistantProfile,
+  exportAssistantProfileJson,
+  hydrateAssistantProfiles,
+  parseDraftedAssistantProfileJson,
+  parseImportedAssistantProfileJson,
+  resolveActiveAssistantProfile,
+  setActiveAssistantProfile,
+  upsertCustomAssistantProfile,
+} from '../assistantProfilesSlice';
+import * as legacyPalShim from '../palSlice';
 import {
   clearIncognitoSessions,
   createSession,
@@ -54,13 +55,14 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
     resetMemoryStoreForTesting();
   });
 
-  it('manages built-in and custom personas cleanly in Redux', () => {
-    const store = configureStore({ reducer: { pal: palReducer } });
-    store.dispatch(selectPal('pal_coder'));
+  it('manages built-in and custom assistant profiles cleanly in Redux', () => {
+    const store = configureStore({ reducer: { pal: assistantProfilesReducer } });
+    store.dispatch(setActiveAssistantProfile('pal_coder'));
     expect(store.getState().pal.activePalId).toBe('pal_coder');
+    expect(legacyPalShim.selectPal).toBe(setActiveAssistantProfile);
 
     store.dispatch(
-      upsertCustomPal({
+      upsertCustomAssistantProfile({
         id: 'pal_custom_test',
         name: 'SQL Mentor',
         systemPrompt: 'Always explain query plans.',
@@ -69,21 +71,21 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
     );
     expect(store.getState().pal.customPals[0].temperature).toBe(2);
 
-    store.dispatch(selectPal('pal_custom_test'));
-    const active = resolveActivePal(store.getState().pal.activePalId, store.getState().pal.customPals);
+    store.dispatch(setActiveAssistantProfile('pal_custom_test'));
+    const active = resolveActiveAssistantProfile(store.getState().pal.activePalId, store.getState().pal.customPals);
     expect(active.name).toBe('SQL Mentor');
 
-    // Deleting active custom pal resets activePalId back to default
-    store.dispatch(deleteCustomPal('pal_custom_test'));
+    // Deleting active custom profile resets activePalId back to default
+    store.dispatch(deleteCustomAssistantProfile('pal_custom_test'));
     expect(store.getState().pal.activePalId).toBe('pal_default');
 
-    store.dispatch(hydratePals({ activePalId: 'nonexistent', customPals: [] }));
-    expect(store.getState().pal.activePalId).toBe(BUILT_IN_PALS[0].id);
-    expect(BUILT_IN_PALS[0].name).toBe('General assistant');
+    store.dispatch(hydrateAssistantProfiles({ activePalId: 'nonexistent', customPals: [] }));
+    expect(store.getState().pal.activePalId).toBe(BUILT_IN_ASSISTANT_PROFILES[0].id);
+    expect(BUILT_IN_ASSISTANT_PROFILES[0].name).toBe('General assistant');
 
     // Rich roleplay fields + JSON export/import round-trip + legacy compatibility + AI draft parser
     store.dispatch(
-      upsertCustomPal({
+      upsertCustomAssistantProfile({
         id: 'pal_rp_test',
         name: 'Detective Vega',
         kind: 'roleplay',
@@ -100,28 +102,28 @@ describe('palSlice & Incognito / Bulk Backup storage', () => {
         },
       }),
     );
-    const rp = resolveActivePal('pal_rp_test', store.getState().pal.customPals);
-    expect(buildPalEffectiveSystemPrompt(rp)).toContain('Your Role: Lead Detective');
-    expect(buildPalEffectiveSystemPrompt(rp)).toContain('Respond sharply in character.');
-    const exportedJson = exportPalPresetJson(rp);
+    const rp = resolveActiveAssistantProfile('pal_rp_test', store.getState().pal.customPals);
+    expect(buildAssistantEffectiveSystemPrompt(rp)).toContain('Your Role: Lead Detective');
+    expect(buildAssistantEffectiveSystemPrompt(rp)).toContain('Respond sharply in character.');
+    const exportedJson = exportAssistantProfileJson(rp);
     expect(JSON.parse(exportedJson).format).toBe('assistant_profile_v1');
-    const parsedImport = parseImportedPalJson(exportedJson);
+    const parsedImport = parseImportedAssistantProfileJson(exportedJson);
     expect(parsedImport.kind).toBe('roleplay');
     expect(parsedImport.suggestedPrompts).toEqual(['Inspect the ledger', 'Check alibi timelines']);
 
     // Legacy export format & error cases
-    const legacyProfile = parseImportedPalJson(
+    const legacyProfile = parseImportedAssistantProfileJson(
       JSON.stringify({ format: 'aotg_pal_v1', name: 'Legacy Helper', systemPrompt: 'Be helpful.' }),
     );
     expect(legacyProfile.name).toBe('Legacy Helper');
-    expect(() => parseImportedPalJson('{invalid')).toThrow(
+    expect(() => parseImportedAssistantProfileJson('{invalid')).toThrow(
       'This file isn’t valid JSON. Check the file or choose another one.',
     );
-    expect(() => parseImportedPalJson(JSON.stringify({ systemPrompt: 'Missing name' }))).toThrow(
+    expect(() => parseImportedAssistantProfileJson(JSON.stringify({ systemPrompt: 'Missing name' }))).toThrow(
       'This profile needs a name. Add one to the file and try again.',
     );
 
-    const drafted = parseDraftedPalJson(
+    const drafted = parseDraftedAssistantProfileJson(
       '```json\n{"description":"Code helper","systemPrompt":"Write Rust safely.","greeting":"Hi!","suggestedPrompts":["Check ownership"]}\n```',
       'Rust Coach',
     );

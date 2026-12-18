@@ -339,7 +339,7 @@ export function extractExplicitMemoryCue(userMessage: string): ExplicitMemoryCue
     const fact = cleanSingleLine(rememberMatch[1], MAX_MEMORY_CHARS);
     const category: MemoryCategory = /\b(prefer|like|style|format|concise|detailed|short|bullet)\b/i.test(fact)
       ? 'preference'
-      : /\b(project|app|repo|building|working on|aotg)\b/i.test(fact)
+      : /\b(project|app|repo|codebase|architecture|service|workspace|building|working on|developing|maintaining)\b/i.test(fact)
         ? 'project'
         : 'fact';
     return {

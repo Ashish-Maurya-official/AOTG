@@ -95,7 +95,16 @@ jest.mock('react-redux', () => ({
     }),
 }));
 
-import { APP_LOCALES, isRtlLocale, translate } from '../../i18n';
+import {
+  APP_LOCALES,
+  DICTIONARIES,
+  EN_DICT,
+  formatPlural,
+  getResponseToneLabel,
+  getStreamingModeLabel,
+  isRtlLocale,
+  translate,
+} from '../../i18n';
 import themeReducer, {
   LOCALE_STORAGE_KEY,
   loadPersistedLocale,
@@ -105,6 +114,7 @@ import {
   generateRandomApiToken,
   getLocalApiServerStatus,
   getOrCreateLocalApiToken,
+  getOrCreateLocalApiTokenWithStatus,
   loadLocalApiServerConfig,
   rotateLocalApiToken,
   saveLocalApiServerConfig,
@@ -153,6 +163,21 @@ describe('Step 8: i18n, local HTTP server & remote OpenAI client', () => {
     expect(mockAsyncStore.get(LOCALE_STORAGE_KEY)).toBe('ar');
 
     expect(await loadPersistedLocale()).toBe('ar');
+
+    // Placeholder interpolation, locale-aware plurals, enum label mapping & dictionary parity
+    expect(translate('en', 'serverStatusFormat', { name: 'Local' })).toBe('Server · Local');
+    expect(translate('hi', 'thinkingForLabel', { duration: '4s' })).toContain('4s');
+    expect(formatPlural('en', 1, { one: '{count} chat', other: '{count} chats' })).toBe('1 chat');
+    expect(formatPlural('en', 3, { one: '{count} chat', other: '{count} chats' })).toBe('3 chats');
+    expect(formatPlural('ar', 0, { zero: 'لا جلسات', one: 'جلسة', two: 'جلستان', few: '{count} جلسات', other: '{count} جلسة' })).toBe('لا جلسات');
+    expect(formatPlural('ar', 5, { zero: 'لا جلسات', one: 'جلسة', two: 'جلستان', few: '{count} جلسات', other: '{count} جلسة' })).toBe('5 جلسات');
+    expect(getStreamingModeLabel('Smooth Typewriter', 'es')).toBe('Flujo continuo');
+    expect(getResponseToneLabel('concise', 'en')).toBe('Concise');
+
+    const enKeys = Object.keys(EN_DICT).sort();
+    for (const loc of APP_LOCALES) {
+      expect(Object.keys(DICTIONARIES[loc.code]).sort()).toEqual(enKeys);
+    }
   });
 
   it('creates/rotates Keystore tokens and controls native Android HTTP server', async () => {
@@ -160,7 +185,9 @@ describe('Step 8: i18n, local HTTP server & remote OpenAI client', () => {
     expect(tok1.startsWith('aotg_')).toBe(true);
     expect(tok1.length).toBeGreaterThanOrEqual(24);
 
-    const created = await getOrCreateLocalApiToken();
+    const createdInfo = await getOrCreateLocalApiTokenWithStatus();
+    expect(createdInfo.persistedInKeystore).toBe(true);
+    const created = createdInfo.token;
     expect(created.startsWith('aotg_')).toBe(true);
     expect(await getOrCreateLocalApiToken()).toBe(created);
 
@@ -173,6 +200,7 @@ describe('Step 8: i18n, local HTTP server & remote OpenAI client', () => {
     const prevOs = Platform.OS;
     (Platform as any).OS = 'android';
     try {
+      await expect(startLocalApiServer({ port: 12000, allowLan: false }, '   ')).rejects.toThrow(/token/i);
       const started = await startLocalApiServer({ port: 12000, allowLan: true }, rotated);
       expect(started.running).toBe(true);
       expect(mockStartLocalServer).toHaveBeenCalledWith(12000, true, rotated);
@@ -256,7 +284,9 @@ describe('Step 8: i18n, local HTTP server & remote OpenAI client', () => {
     }
   });
 
-  it('renders ApiServerModal remote & local tabs and connects a remote server', async () => {
+  it('renders ApiServerModal remote & local tabs and requires confirmation before routing to a saved server', async () => {
+    const { Alert } = require('react-native');
+    const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     globalThis.fetch = jest.fn(async () => ({
       ok: true,
       json: async () => ({ data: [{ id: 'gemma3:4b' }] }),
@@ -273,9 +303,37 @@ describe('Step 8: i18n, local HTTP server & remote OpenAI client', () => {
       await saveBtn.props.onPress();
     });
 
+    // Test & save keeps remote routing disabled until confirmed by the user
     const saved = await loadRemoteServersState();
-    expect(saved.enabled).toBe(true);
+    expect(saved.enabled).toBe(false);
     expect(saved.activeModelId).toBe('gemma3:4b');
+    expect(saved.profiles.length).toBe(1);
+
+    const profileId = saved.profiles[0].id;
+    const useBtn = tree.root.findByProps({ testID: `remote-use-server-${profileId}` });
+    await act(async () => {
+      useBtn.props.onPress();
+    });
+
+    expect(alertSpy).toHaveBeenCalled();
+    const lastAlert = alertSpy.mock.calls[alertSpy.mock.calls.length - 1];
+    expect(String(lastAlert[0])).toContain('for chat?');
+    expect(String(lastAlert[1])).toContain('127.0.0.1:11434');
+    const confirmAction = (lastAlert[2] as Array<{ text: string; onPress?: () => void }>)?.find(
+      (b) => b.text === 'Use server',
+    );
+    expect(confirmAction).toBeDefined();
+    await act(async () => {
+      confirmAction?.onPress?.();
+      for (let i = 0; i < 6; i += 1) {
+        await Promise.resolve();
+      }
+    });
+
+    const activated = await loadRemoteServersState();
+    expect(activated.enabled).toBe(true);
+    expect(activated.activeProfileId).toBe(profileId);
+    alertSpy.mockRestore();
 
     const localTab = tree.root.findByProps({ testID: 'api-tab-local' });
     await act(async () => {

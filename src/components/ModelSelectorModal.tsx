@@ -36,7 +36,8 @@ import DriveIcon from '../static/images/SVG/DriveIcon';
 import ShareIcon from '../static/images/SVG/ShareIcon';
 import EditIcon from '../static/images/SVG/EditIcon';
 import { prepareModelTools } from '../agentCore/toolRuntime';
-import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
+import WaveProgressBar from './WaveProgressBar';
+import { isTabletWidth } from '../theme/breakpoints';
 import ModelFamilyIcon from './ModelFamilyIcon';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
 import OrbProgressBar from './OrbProgressBar';
@@ -717,7 +718,7 @@ const ModelItem = memo(
                                 </Text>
                             </View>
 
-                            <ColorOsWaveProgressBar
+                            <WaveProgressBar
                                 progress={clampedProgress}
                                 active={isDownloading && isVisualActive}
                                 paused={isPaused}
@@ -953,11 +954,11 @@ const ModelItem = memo(
                         </View>
                     ) : null}
 
-                    {/* Export Progress Overlay (ColorOS Wave) */}
+                    {/* Export Progress Overlay (Animated Wave) */}
                     {isExporting ? (
                         <View style={styles.exportProgressWrap}>
                             {(exportProgress ?? 0) > 0 ? (
-                                <ColorOsWaveProgressBar
+                                <WaveProgressBar
                                     progress={exportProgress ?? 0}
                                     active
                                     isDark={isDark}
@@ -990,7 +991,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const dispatch = useDispatch();
     const insets = useSafeAreaInsets();
     const { width, height } = useWindowDimensions();
-    const isTablet = width >= 768;
+    const isTablet = isTabletWidth(width);
 
     const translateY = useRef(new Animated.Value(height)).current;
     const sheetScale = useRef(new Animated.Value(0.96)).current;
@@ -1659,7 +1660,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             handleGlobalImport().catch(() => {});
             return;
         }
-        notifyAlert('Import model', 'AOTG will copy the selected file into private app storage. Keep enough free space for one copy. Your original file stays unchanged.', [
+        notifyAlert('Import model?', 'The app will save a copy on this device. Make sure you have enough space. The original file will stay where it is.', [
             { text: 'Cancel', style: 'cancel' },
             { text: 'Choose file', onPress: handleGlobalImport },
         ]);
@@ -2441,12 +2442,12 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         () => (
             <View style={[styles.emptyCard, themeStyles.cardIdle]}>
                 <Text style={[styles.emptyTitle, themeStyles.primaryText]}>
-                    No matching models
+                    No models found
                 </Text>
                 <Text style={[styles.emptySubtitle, themeStyles.secondaryText]}>
                     {activeCategory === 'ready'
-                        ? 'Download a catalog model or import a local .litertlm file to get started.'
-                        : 'No models match this hardware backend and filter combination.'}
+                        ? 'Try another search, show all models, or import a .litertlm file.'
+                        : 'Try another search or show all models.'}
                 </Text>
                 <View style={styles.emptyActionRow}>
                     {activeCategory !== 'all' ? (
@@ -2454,7 +2455,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                             onPress={handleShowAllModels}
                             style={[styles.emptyBtn, themeStyles.pillSolid]}>
                             <Text style={[styles.primaryActionText, themeStyles.pillSolidText]}>
-                                Show All Models
+                                Show all models
                             </Text>
                         </Pressable>
                     ) : null}
@@ -2787,7 +2788,7 @@ const styles = StyleSheet.create({
         paddingBottom: 10,
     },
     quickActionPill: {
-        height: 32,
+        paddingVertical: 7,
         paddingHorizontal: 12,
         borderRadius: 16,
         borderWidth: 1,
@@ -2799,7 +2800,7 @@ const styles = StyleSheet.create({
         fontWeight: '600',
     },
     importPillBtn: {
-        height: 36,
+        paddingVertical: 8,
         paddingHorizontal: 13,
         borderRadius: 18,
         borderWidth: 1,

@@ -8,7 +8,7 @@ import {
 import { buildSystemPrompt, type PromptContext } from './promptRegistry';
 
 const TOKEN_LIMIT = /input token ids are too long|exceeding the maximum number of tokens allowed|context (?:window|length) (?:is )?(?:full|exceeded)/i;
-const LEGACY_ERROR = /^(?:Status Code:\s*\d+\.\s*Message:|Error:|Could not (?:generate a response|prepare the on-device conversation|load )|Failed to process document:|Request cancelled\.?$|Unknown generation error$|Input token ids are too long)/i;
+const LEGACY_ERROR = /^(?:Status Code:\s*\d+\.\s*Message:|Error:|Could(?:n’t|'t| not) (?:generate a (?:reply|response)|prepare the on-device conversation|load )|Failed to process document:|Request cancelled\.?$|Unknown generation error$|Input token ids are too long)/i;
 
 function combineQuestions(previous: string[], current: string, budget: number): string {
   const questions = previous.filter(text => text !== current);
@@ -45,7 +45,7 @@ export function prepareChatHistory(messages: ChatMessage[]) {
     }
     if (!user || message.id.endsWith('-warn') || message.id.endsWith('-ctx')) continue;
     const text = sanitizeAssistantHistoryText(message.text);
-    if (!text || LEGACY_ERROR.test(text) ||
+    if (!text || message.isError || LEGACY_ERROR.test(text) ||
         message.toolActivity?.state === 'no_evidence') continue;
     const question = user.text.trim() || (user.attachment ? `[Attachment: ${user.attachment.name}]` : '');
     history.push(pending.length ? { ...user, text: combineQuestions(pending, question, 100) } : user, message);

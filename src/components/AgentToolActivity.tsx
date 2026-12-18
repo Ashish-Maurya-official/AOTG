@@ -14,13 +14,15 @@ import Reanimated, {
 import { extractSourceHost, groupSourcesByDomain } from '../agentCore/sourceFooter';
 import { subscribeToolActivity } from '../agentCore/toolRuntime';
 import type { TaskStageKind, ToolActivity, VisitingSiteInfo } from '../agentCore/types';
+import { translate, useAppTranslation, type AppLocale, type TranslationDictionary } from '../i18n';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 import GroupedSourcesBar from './GroupedSourcesBar';
 import SourcesSheetModal from './SourcesSheetModal';
 import { AlertCircleIcon, TaskStageIcon } from './TaskIcons';
 import WebsiteFavicon from './WebsiteFavicon';
 
-const isTablet = Dimensions.get('window').width >= 768;
+const isTablet = isTabletWidth(Dimensions.get('window').width);
 const SHIMMER_BEAM_WIDTH = 96;
 const SHIMMER_WING_WIDTH = 900;
 const SHIMMER_SWEEP_MS = 1600;
@@ -170,33 +172,32 @@ const ShimmerStepText = memo(({
   );
 });
 
-const ACTIVITY_LABELS: Record<ToolActivity['state'], string> = {
-  idle: '',
-  running: 'Working on your request',
-  complete: 'Sources ready',
-  partial: 'Partial sources retrieved',
-  no_evidence: 'No matching sources found',
-  timeout: 'Waiting for a connection',
-  cancelled: 'Search cancelled',
-  failed: 'Could not retrieve sources',
+const ACTIVITY_LABEL_KEYS: Record<Exclude<ToolActivity['state'], 'idle'>, keyof TranslationDictionary> = {
+  running: 'workingLabel',
+  complete: 'sourcesReadyLabel',
+  partial: 'partialSourcesLabel',
+  no_evidence: 'noMatchingSourcesLabel',
+  timeout: 'searchTimedOutLabel',
+  cancelled: 'searchCancelledLabel',
+  failed: 'couldNotRetrieveSourcesLabel',
 };
 
-const STAGE_DEFAULT_LABELS: Record<TaskStageKind, string> = {
-  loading_model: 'Preparing AI model',
-  routing: 'Figuring out what you need',
-  planning_search: 'Finding relevant sources',
-  web_search: 'Exploring the web',
-  visit_website: 'Exploring multiple sources',
-  extracting: 'Picking out key details',
-  verifying: 'Cross-checking findings',
-  refining_search: 'Refining search query',
-  recall_sources: 'Searching offline archive',
-  read_document: 'Reviewing your document',
-  analyze_media: 'Understanding your image',
-  analyze_audio: 'Listening to audio',
-  thinking: 'Thinking it through',
-  summarizing: 'Bringing findings together',
-  answering: 'Preparing your answer',
+const STAGE_LABEL_KEYS: Record<TaskStageKind, keyof TranslationDictionary> = {
+  loading_model: 'stageLoadingModel',
+  routing: 'stageRouting',
+  planning_search: 'stagePlanningSearch',
+  web_search: 'stageWebSearch',
+  visit_website: 'stageVisitWebsite',
+  extracting: 'stageExtracting',
+  verifying: 'stageVerifying',
+  refining_search: 'stageRefiningSearch',
+  recall_sources: 'stageRecallSources',
+  read_document: 'stageReadDocument',
+  analyze_media: 'stageAnalyzeMedia',
+  analyze_audio: 'stageAnalyzeAudio',
+  thinking: 'stageThinking',
+  summarizing: 'stageSummarizing',
+  answering: 'stageAnswering',
 };
 
 function resolveStage(activity: ToolActivity): TaskStageKind {
@@ -228,18 +229,21 @@ export function formatThinkingDuration(elapsedSeconds: number): string {
 function resolveSingleStepLabel(
   activity: ToolActivity,
   stage: TaskStageKind,
-  thinkingElapsedSeconds: number = 0
+  thinkingElapsedSeconds: number = 0,
+  locale: AppLocale = 'en',
 ): string {
   if (activity.state !== 'running') {
-    return activity.userMessage || ACTIVITY_LABELS[activity.state];
+    if (activity.userMessage) return activity.userMessage;
+    return activity.state === 'idle' ? '' : translate(locale, ACTIVITY_LABEL_KEYS[activity.state]);
   }
 
+  // Stage-driven thinking timer: never depend on English 'Thinking' / 'Thinking deeply' wording.
   if (stage === 'thinking') {
-    const label = activity.statusLabel?.trim();
-    if (!label || label === 'Thinking' || label === 'Thinking deeply') {
-      return `Thinking for ${formatThinkingDuration(thinkingElapsedSeconds)}`;
-    }
-    return label;
+    const specificDetail = activity.detail?.trim();
+    if (specificDetail) return specificDetail;
+    return translate(locale, 'thinkingForLabel', {
+      duration: formatThinkingDuration(thinkingElapsedSeconds),
+    });
   }
 
   if (stage === 'visit_website') {
@@ -247,16 +251,16 @@ function resolveSingleStepLabel(
     if (sources && sources.length > 0) {
       const latestHost = extractSourceHost(sources[sources.length - 1].url);
       if (latestHost) {
-        return `Searching on ${latestHost}`;
+        return translate(locale, 'searchingOnHostFormat', { host: latestHost });
       }
     }
     const detail = activity.detail?.trim();
     if (detail && /^[\w.-]+\.[a-z]{2,}$/i.test(detail)) {
-      return `Searching on ${detail}`;
+      return translate(locale, 'searchingOnHostFormat', { host: detail });
     }
   }
 
-  return activity.statusLabel || STAGE_DEFAULT_LABELS[stage] || ACTIVITY_LABELS.running;
+  return activity.statusLabel || translate(locale, STAGE_LABEL_KEYS[stage] ?? 'workingLabel');
 }
 
 export interface AgentToolActivityProps {
@@ -267,6 +271,7 @@ export interface AgentToolActivityProps {
 
 const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: AgentToolActivityProps) => {
   const { colors, mode: themeMode } = useTheme();
+  const { locale } = useAppTranslation();
   const [liveActivity, setLiveActivity] = useState<ToolActivity>();
   const [liveSheetOpen, setLiveSheetOpen] = useState(false);
 
@@ -505,7 +510,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
 
   const isErrorLike = activity.state === 'failed' || activity.state === 'timeout';
   const effectiveVisitingSite = isVisitRunning ? (currentVisitSite ?? initialVisitFallback) : null;
-  const singleStepLabel = resolveSingleStepLabel(activity, activeStage, thinkingElapsedSec);
+  const singleStepLabel = resolveSingleStepLabel(activity, activeStage, thinkingElapsedSec, locale);
   const overflowCount = Math.max(0, domainGroups.length - previewGroups.length);
 
   const renderVisitingRow = (site: VisitingSiteInfo, isLiveMode: boolean) => {

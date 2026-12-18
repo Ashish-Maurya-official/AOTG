@@ -11,6 +11,7 @@ export interface ScrapedWebPage {
   mimeType: string;
   truncated: boolean;
   httpStatus?: number;
+  errorCode?: string;
   iconUrl?: string;
   links: WebLink[];
   nextForms?: Array<Record<string, string>>;
@@ -45,8 +46,36 @@ export const BLOCKED_TITLE_RE =
   /^(just a moment|access denied|verify you are human|attention required|anomaly|captcha|bot verification|security check|one more step)/i;
 export const JS_REQUIRED_RE =
   /(enable javascript|javascript (is |must be )?(enabled|required)|please turn on javascript|checking your browser|please wait while we verify)/i;
+export const ESCALATABLE_HTTP_STATUSES = new Set([202, 403, 406, 429, 503]);
+export const ESCALATABLE_ERROR_CODES = new Set([
+  'ERR_CAPTCHA_BLOCKED',
+  'ERR_RENDER_CANCELLED',
+  'ERR_HTTP_202',
+  'ERR_HTTP_403',
+  'ERR_HTTP_406',
+  'ERR_HTTP_429',
+  'ERR_HTTP_503',
+]);
 export const ESCALATABLE_HTTP_RE =
   /Source unavailable \((403|406|429|503|202)\)|Rendering cancelled|ERR_CAPTCHA_BLOCKED/i;
+
+export function isEscalatableWebFailure(input: {
+  httpStatus?: number;
+  errorCode?: string;
+  code?: string;
+  error?: string;
+  message?: string;
+}): boolean {
+  if (typeof input.httpStatus === 'number' && ESCALATABLE_HTTP_STATUSES.has(input.httpStatus)) {
+    return true;
+  }
+  const code = input.errorCode || input.code;
+  if (code && ESCALATABLE_ERROR_CODES.has(code)) {
+    return true;
+  }
+  const text = input.error || input.message || '';
+  return text.length > 0 && ESCALATABLE_HTTP_RE.test(text);
+}
 
 export const QUERY_FILLER = new Set(
   'a an and are as at by can did do does for from how i in is it me now of on or present that the this to what when where which who why with please plz pls find search web website websites online official current currently latest today recent update updates batao bataiye kaisa kitna kitne kaun hain मुझे क्या कैसे की के का में है और'.split(' ')
@@ -699,7 +728,7 @@ export async function discoverSearchLinks(params: {
       const page = responses[i];
       if (!page) continue;
       if (page.error) {
-        if (ESCALATABLE_HTTP_RE.test(page.error) || page.httpStatus === 202 || page.httpStatus === 403 || page.httpStatus === 429) {
+        if (isEscalatableWebFailure(page)) {
           sawChallenge = true;
           tripEngineBreaker(req.engine);
         }
@@ -863,8 +892,8 @@ export async function discoverSearchLinks(params: {
         }
       } catch (err) {
         if (transport.isAborted()) throw err;
-        const msg = err instanceof Error ? err.message : String(err ?? '');
-        if (ESCALATABLE_HTTP_RE.test(msg)) sawChallenge = true;
+        const e = err as { code?: string; errorCode?: string; httpStatus?: number; message?: string };
+        if (isEscalatableWebFailure(e ?? {})) sawChallenge = true;
       }
     }
   }

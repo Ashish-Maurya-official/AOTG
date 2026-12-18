@@ -195,7 +195,7 @@ const LiveVisionModal: React.FC<LiveVisionModalProps> = ({
         let liveRaw = '';
         const promptText =
           focusPromptRef.current.trim() || QUICK_PROMPTS[0].prompt;
-        const t0 = Date.now();
+        const inferenceStartedAtMs = Date.now();
         const resultText = await LLMService.generateWithVision(
           promptText,
           frame.path,
@@ -222,7 +222,7 @@ const LiveVisionModal: React.FC<LiveVisionModalProps> = ({
           }
         }
         const rawMetrics = LLMService.consumeLastGenerationMetrics?.();
-        const elapsedMs = Math.max(1, Date.now() - t0);
+        const elapsedMs = Math.max(1, Date.now() - inferenceStartedAtMs);
         if (rawMetrics?.decodeTokPerSec) {
           setMetricsLabel(
             `${rawMetrics.decodeTokPerSec.toFixed(1)} tok/s · ${Math.round(elapsedMs)} ms`,

@@ -51,7 +51,8 @@ import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
 import AgentToolActivity from './AgentToolActivity';
 import GroupedSourcesBar from './GroupedSourcesBar';
 import { mergeUniqueSources, splitSourceFooter } from '../agentCore/sourceFooter';
-import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
+import WaveProgressBar from './WaveProgressBar';
+import { isTabletWidth } from '../theme/breakpoints';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
 import { InlineText } from './MessageBlocks/InlineText';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
@@ -823,7 +824,7 @@ const SpeechModelRow = memo(
                 <Text style={[styles.studioOutlineBtnText, titleStyle]}>Cancel</Text>
               </ScalePressable>
             </View>
-            <ColorOsWaveProgressBar progress={model.percent} active isDark={isDark} />
+            <WaveProgressBar progress={model.percent} active isDark={isDark} />
           </View>
         ) : (
           <View style={styles.bannerTopRow}>
@@ -1189,7 +1190,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     const { mode } = useTheme();
     const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
-    const isTablet = (width || Dimensions.get('window').width) >= 768;
+    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
     const isDark = mode === 'dark';
 
     const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -2085,7 +2086,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                       </ScalePressable>
                     </View>
                   </View>
-                  <ColorOsWaveProgressBar
+                  <WaveProgressBar
                     progress={activeDownloadingModel.percent}
                     active={liveTalk.isVisible && isAppActive}
                     isDark={isDark}

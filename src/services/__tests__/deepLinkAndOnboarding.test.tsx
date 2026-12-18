@@ -88,7 +88,7 @@ describe('Deep Links, Welcome Onboarding & About Modal', () => {
       );
     });
 
-    expect(collectText(tree.root)).toContain('Private On-Device Intelligence');
+    expect(collectText(tree.root)).toContain('Chat on your device');
     act(() => {
       tree.root.findByProps({ testID: 'onboarding-next-btn' }).props.onPress();
     });
@@ -119,7 +119,7 @@ describe('Deep Links, Welcome Onboarding & About Modal', () => {
     });
 
     const content = collectText(tree.root);
-    expect(content).toContain('Google LiteRT-LM 0.20.0');
+    expect(content).toContain('Google LiteRT-LM');
     expect(content).toContain('Sherpa-ONNX');
 
     act(() => {

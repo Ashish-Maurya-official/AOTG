@@ -277,12 +277,10 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
     const res = await purgeNativeAllocatorWithStats();
     if (res) {
       setPurgeSummary(
-        res.purged
-          ? `Native heap: ${fmtMB(res.nativeHeapBeforeBytes)} → ${fmtMB(res.nativeHeapAfterBytes)}`
-          : `Purge attempted (heap now ${fmtMB(res.nativeHeapAfterBytes)})`,
+        `Native heap: ${fmtMB(res.nativeHeapBeforeBytes)} → ${fmtMB(res.nativeHeapAfterBytes)}`,
       );
     } else {
-      setPurgeSummary('Allocator purge is only supported on Android native builds.');
+      setPurgeSummary('Releasing unused native memory is supported on Android builds.');
     }
     await refreshDiagnostics();
   }, [refreshDiagnostics]);
@@ -630,7 +628,7 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
                     style={[styles.secondaryBtn, { borderColor, backgroundColor: subBg }]}
                   >
                     <Text style={[styles.secondaryBtnText, { color: primaryInk }]}>
-                      Purge Native Allocator RAM
+                      Release unused memory
                     </Text>
                   </Pressable>
                   {purgeSummary ? (

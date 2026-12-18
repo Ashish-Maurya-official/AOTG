@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_prompt_title">¿Iniciar el asistente de voz?</string>
+    <string name="assistant_prompt_message">El asistente usará tu micrófono para comandos de voz. Toca Detener en la notificación para dejar de escuchar.</string>
+    <string name="assistant_prompt_start">Iniciar</string>
+    <string name="tile_subtitle_preparing">Preparando</string>
+    <string name="tile_subtitle_active">Activo</string>
+    <string name="tile_subtitle_standby">En espera</string>
+    <string name="tile_subtitle_off">Apagado</string>
+    <string name="notif_channel_voice">Asistente de voz</string>
+    <string name="notif_channel_voice_desc">Mantiene activos Charla en vivo y la escucha por voz en segundo plano.</string>
+    <string name="notif_title_voice">Asistente de voz</string>
+    <string name="notif_title_live_talk">Charla en vivo</string>
+    <string name="notif_standby_paused">En espera en pausa mientras otra app usa el micrófono</string>
+    <string name="notif_listening_wake_generic">Escuchando frase de activación</string>
+    <string name="notif_preparing_voice">Preparando modelo de voz…</string>
+    <string name="notif_mic_muted">Micrófono silenciado — toca para abrir</string>
+    <string name="notif_state_thinking">Pensando…</string>
+    <string name="notif_state_speaking">Hablando…</string>
+    <string name="notif_state_listening">Escuchando…</string>
+    <string name="notif_action_talk_now">Hablar ahora</string>
+    <string name="notif_action_stop">Detener</string>
+    <string name="notif_action_mute">Silenciar</string>
+    <string name="notif_action_unmute">Activar voz</string>
+    <string name="notif_action_interrupt">Interrumpir</string>
+    <string name="notif_channel_web_tools">Herramientas web en segundo plano</string>
+    <string name="notif_channel_web_tools_desc">Ejecuta búsquedas web durante sesiones de voz en segundo plano.</string>
+    <string name="notif_web_search_title">Buscando en la web</string>
+    <string name="notif_web_search_subtitle">Usando herramientas en línea…</string>
+    <string name="notif_web_search_cancel">Cancelar búsqueda</string>
+    <string name="notif_download_complete_fmt">Descarga completa · %s</string>
+</resources>

@@ -174,7 +174,7 @@ jest.mock('../../../components/AssistantSettingsSection', () => {
     return mockReact.createElement(
       View,
       { testID: 'mock-assistant-settings' },
-      mockReact.createElement(Text, null, 'Hands-Free Assistant Mode'),
+      mockReact.createElement(Text, null, 'Hands-free mode'),
     );
   };
 });
@@ -190,7 +190,7 @@ import llmReducer, {
 import themeReducer from '../../../store/slices/themeSlice';
 import liveTalkReducer from '../../../store/slices/liveTalkSlice';
 import personalizationReducer from '../../../store/slices/personalizationSlice';
-import palReducer from '../../../store/slices/palSlice';
+import assistantProfilesReducer from '../../../store/slices/assistantProfilesSlice';
 
 function createTestStore() {
   const store = configureStore({
@@ -199,7 +199,7 @@ function createTestStore() {
       theme: themeReducer,
       liveTalk: liveTalkReducer,
       personalization: personalizationReducer,
-      pal: palReducer,
+      pal: assistantProfilesReducer,
     },
   });
   store.dispatch(
@@ -254,13 +254,13 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
 
     const initialText = collectText(tree.root);
-    // All 6 category titles exist
+    // All 7 category titles exist
     expect(initialText).toContain('Appearance');
     expect(initialText).toContain('Personalization and memory');
     expect(initialText).toContain('Reasoning and context');
-    expect(initialText).toContain('AI Engine & Inference');
-    expect(initialText).toContain('Voice & Hands-Free Assistant');
-    expect(initialText).toContain('Online Tools');
+    expect(initialText).toContain('Model settings');
+    expect(initialText).toContain('Voice and hands-free controls');
+    expect(initialText).toContain('Online tools');
     expect(initialText).toContain('Data and privacy');
     expect(initialText).not.toContain('Android Accessibility Service');
 
@@ -274,9 +274,9 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
             'Appearance',
             'Personalization and memory',
             'Reasoning and context',
-            'AI Engine & Inference',
-            'Voice & Hands-Free Assistant',
-            'Online Tools',
+            'Model settings',
+            'Voice and hands-free controls',
+            'Online tools',
             'Data and privacy',
           ].includes(node.props.children),
       );
@@ -351,7 +351,7 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
 
     // Trigger sliding pill layout measurement safely
     const chunkGroup = tree.root
-      .findByProps({ accessibilityLabel: 'Document Chunk Size' })
+      .findByProps({ accessibilityLabel: 'Document section size' })
       .find(n => typeof n.props?.onLayout === 'function');
     act(() => {
       chunkGroup.props.onLayout({ nativeEvent: { layout: { width: 320 } } });
@@ -401,24 +401,24 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
 
     const text = collectText(tree.root);
-    expect(text).toContain('Hands-Free Assistant Mode');
+    expect(text).toContain('Hands-free mode');
     expect(text).toContain('Online tools in chat and LiveTalk');
     expect(text).toContain('1 Model');
     expect(text).toContain('/data/user/0/ai.aotg.mobile/files/models');
 
-    // Copy Models Directory
+    // Copy Model folder path
     act(() => {
-      tree.root.findByProps({ accessibilityLabel: 'Copy Models Directory' }).props.onPress();
+      tree.root.findByProps({ accessibilityLabel: 'Copy model folder path' }).props.onPress();
     });
     expect(mockClipboardSetString).toHaveBeenCalledWith('/data/user/0/ai.aotg.mobile/files/models');
 
-    // Purge All Chats confirmation executes atomic clearAllSessions
+    // Delete all chats confirmation executes atomic clearAllSessions
     act(() => {
-      tree.root.findByProps({ accessibilityLabel: 'Purge All Chats' }).props.onPress();
+      tree.root.findByProps({ accessibilityLabel: 'Delete all chats' }).props.onPress();
     });
     expect(alertSpy).toHaveBeenCalled();
     const purgeArgs = alertSpy.mock.calls[0];
-    const confirmPurgeBtn = purgeArgs[2]?.find((b) => b.text === 'Purge All');
+    const confirmPurgeBtn = purgeArgs[2]?.find((b) => b.text === 'Delete all chats');
     await act(async () => {
       await confirmPurgeBtn?.onPress?.();
     });
@@ -512,7 +512,7 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
       tree.root.findByProps({ testID: 'personalization-clear-memories-btn' }).props.onPress();
     });
     const clearArgs = alertSpy.mock.calls[0];
-    const confirmClearBtn = clearArgs[2]?.find((b) => b.text === 'Clear All');
+    const confirmClearBtn = clearArgs[2]?.find((b) => b.text === 'Delete all');
     act(() => {
       confirmClearBtn?.onPress?.();
     });
@@ -540,8 +540,9 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
 
     expect(collectText(tree.root)).toContain('512.0 MB');
-    expect(collectText(tree.root)).toContain('Export chats');
-    expect(collectText(tree.root)).toContain('Export personalization data');
+    expect(collectText(tree.root)).toContain('Share chat backup');
+    expect(collectText(tree.root)).toContain('Share personalization backup');
+    expect(collectText(tree.root)).not.toContain('No such repeat');
 
     await act(async () => {
       tree.root.findByProps({ accessibilityLabel: 'Clear App Cache' }).props.onPress();
@@ -597,8 +598,8 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
       await Promise.resolve();
     });
 
-    expect(collectText(tree.root)).toContain('Idle Auto-Unload');
-    expect(collectText(tree.root)).toContain('Thermal Guard');
+    expect(collectText(tree.root)).toContain('Unload idle models');
+    expect(collectText(tree.root)).toContain('Heat protection');
     expect(collectText(tree.root)).toContain('Warm');
 
     act(() => {
@@ -652,16 +653,54 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
     });
     expect(store.getState().llm.inferencePrefs.thinkingEnabled).toBe(true);
 
-    act(() => {
-      tree.root.findByProps({ accessibilityLabel: 'Clear temporary context' }).props.onPress();
+    await act(async () => {
+      await tree.root.findByProps({ accessibilityLabel: 'Reset model session' }).props.onPress();
     });
     expect(mockResetConversation).toHaveBeenCalledTimes(1);
     expect(alertSpy).toHaveBeenCalledWith(
-      'Temporary context cleared',
-      'The assistant cleared its temporary cache and will rebuild context with your next message.',
+      'Model session reset',
+      'Model session reset. Your messages are still here.',
+    );
+
+    mockResetConversation.mockResolvedValueOnce(false);
+    await act(async () => {
+      await tree.root.findByProps({ accessibilityLabel: 'Reset model session' }).props.onPress();
+    });
+    expect(alertSpy).toHaveBeenCalledWith(
+      'Couldn’t reset the model session',
+      'Check that a model is loaded and try again.',
     );
 
     alertSpy.mockRestore();
+    act(() => {
+      tree.unmount();
+    });
+  });
+
+  it('shows Folder unavailable and disables copy when models directory lookup fails', async () => {
+    mockGetModelsDirectory.mockResolvedValueOnce('');
+    const store = createTestStore();
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} initialCategory="storage" />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const text = collectText(tree.root);
+    expect(text).toContain('Folder unavailable');
+    expect(text).not.toContain('/data/user/0/ai.aotg.mobile/files/models');
+    const copyBtn = tree.root.findByProps({ accessibilityLabel: 'Copy model folder path' });
+    expect(copyBtn.props.disabled).toBe(true);
+    mockClipboardSetString.mockClear();
+    copyBtn.props.onPress();
+    expect(mockClipboardSetString).not.toHaveBeenCalled();
+
     act(() => {
       tree.unmount();
     });

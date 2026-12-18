@@ -3,11 +3,16 @@
   "version": "0.0.1",
   "private": true,
   "scripts": {
-    "android": "react-native run-android",
-    "ios": "react-native run-ios",
+    "prepare:brand": "node scripts/syncBrand.js",
+    "check:brand": "node scripts/syncBrand.js --check",
+    "check:guardrails": "node scripts/checkGuardrails.js",
+    "postinstall": "node scripts/syncBrand.js",
+    "android": "node scripts/syncBrand.js && react-native run-android",
+    "ios": "node scripts/syncBrand.js && react-native run-ios",
     "lint": "eslint .",
-    "start": "react-native start",
-    "test": "jest"
+    "start": "node scripts/syncBrand.js && react-native start",
+    "test": "node scripts/syncBrand.js && jest",
+    "typecheck": "node scripts/syncBrand.js && tsc --noEmit"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "^3.1.1",

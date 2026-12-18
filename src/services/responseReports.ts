@@ -1,6 +1,7 @@
-// Set this origin to the deployed AOTG FastAPI service before distribution.
-export const SERVICE_ORIGIN: string = 'https://aotg.example.invalid';
-export const PRIVACY_URL = SERVICE_ORIGIN + '/api/privacy';
+import { brand } from '../branding/brandConfig';
+
+export const SERVICE_ORIGIN: string = brand.publicApiOrigin;
+export const PRIVACY_URL = SERVICE_ORIGIN ? `${SERVICE_ORIGIN}/api/privacy` : '';
 export const serviceConfigured = /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(SERVICE_ORIGIN)
   && !/\.invalid(?::\d+)?$/i.test(SERVICE_ORIGIN);
 

@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "التقط صوراً وسجّل مقاطع فيديو لإرفاقها بالمحادثة.";
+"NSMicrophoneUsageDescription" = "استخدم الميكروفون لتسجيل الصوت مع الفيديو.";
+"NSPhotoLibraryUsageDescription" = "اختر صوراً ومقاطع فيديو لمشاركتها في المحادثة.";

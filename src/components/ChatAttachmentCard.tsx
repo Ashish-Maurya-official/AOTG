@@ -10,6 +10,7 @@ import {
 import Svg, { Path, Polygon } from 'react-native-svg';
 import type { Attachment } from '../services/chatStorageService';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 
 interface ChatAttachmentCardProps {
     attachment: Attachment;
@@ -149,7 +150,7 @@ const ChatAttachmentCard: React.FC<ChatAttachmentCardProps> = memo(({
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
     const { width: windowWidth } = useWindowDimensions();
-    const isTablet = windowWidth >= 768;
+    const isTablet = isTabletWidth(windowWidth);
 
     const kind = useMemo(() => detectAttachmentKind(attachment), [attachment]);
     const [aspectRatio, setAspectRatio] = useState(1.25);

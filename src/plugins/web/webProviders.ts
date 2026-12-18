@@ -10,6 +10,16 @@ function getAsyncStorage(): {
   }
 }
 
+function getMemStorage():
+  | typeof import('../../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default
+  | null {
+  try {
+    return require('../../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default ?? null;
+  } catch {
+    return null;
+  }
+}
+
 export type ByokSearchProvider = 'none' | 'tavily' | 'brave' | 'exa';
 
 export interface WebSearchSettingsState {
@@ -17,6 +27,8 @@ export interface WebSearchSettingsState {
   byokProvider: ByokSearchProvider;
   byokApiKey: string;
   jinaReaderEnabled: boolean;
+  keyStoredInKeystore?: boolean;
+  keySaveFailed?: boolean;
 }
 
 export interface ExternalSearchHit {
@@ -27,6 +39,7 @@ export interface ExternalSearchHit {
 }
 
 const WEB_SETTINGS_STORAGE_KEY = '@aotg/web_search_settings_v1';
+export const WEB_BYOK_KEYSTORE_KEY = 'web_byok_api_key';
 
 const DEFAULT_SETTINGS: WebSearchSettingsState = {
   deepResearchEnabled: false,
@@ -42,31 +55,89 @@ export function getWebSearchSettingsSync(): WebSearchSettingsState {
   return cachedSettings ?? DEFAULT_SETTINGS;
 }
 
+export async function saveWebSearchApiKey(apiKey: string): Promise<boolean> {
+  const storage = getMemStorage();
+  const clean = apiKey.trim();
+  if (!storage) return false;
+  if (!clean) {
+    if (typeof storage.deleteSecureToken === 'function') {
+      return storage.deleteSecureToken(WEB_BYOK_KEYSTORE_KEY).catch(() => false);
+    }
+    return false;
+  }
+  if (typeof storage.saveSecureToken === 'function') {
+    return storage.saveSecureToken(WEB_BYOK_KEYSTORE_KEY, clean).catch(() => false);
+  }
+  return false;
+}
+
+export async function loadWebSearchApiKey(): Promise<{ key: string; fromKeystore: boolean }> {
+  const storage = getMemStorage();
+  if (!storage || typeof storage.getSecureToken !== 'function') {
+    return { key: '', fromKeystore: false };
+  }
+  try {
+    const val = (await storage.getSecureToken(WEB_BYOK_KEYSTORE_KEY)) || '';
+    const trimmed = val.trim();
+    return { key: trimmed, fromKeystore: Boolean(trimmed) };
+  } catch {
+    return { key: '', fromKeystore: false };
+  }
+}
+
 export async function loadWebSearchSettings(): Promise<WebSearchSettingsState> {
   if (cachedSettings) return cachedSettings;
+  let deepResearchEnabled = false;
+  let byokProvider: ByokSearchProvider = 'none';
+  let jinaReaderEnabled = false;
+  let legacyPlainKey = '';
+
   try {
     const storage = getAsyncStorage();
     const raw = storage ? await storage.getItem(WEB_SETTINGS_STORAGE_KEY) : null;
     if (raw) {
       const parsed = JSON.parse(raw);
-      const provider =
+      byokProvider =
         parsed?.byokProvider === 'tavily' ||
         parsed?.byokProvider === 'brave' ||
         parsed?.byokProvider === 'exa'
           ? parsed.byokProvider
           : 'none';
-      cachedSettings = {
-        deepResearchEnabled: Boolean(parsed?.deepResearchEnabled),
-        byokProvider: provider,
-        byokApiKey: typeof parsed?.byokApiKey === 'string' ? parsed.byokApiKey.trim() : '',
-        jinaReaderEnabled: Boolean(parsed?.jinaReaderEnabled),
-      };
-      return cachedSettings;
+      deepResearchEnabled = Boolean(parsed?.deepResearchEnabled);
+      jinaReaderEnabled = Boolean(parsed?.jinaReaderEnabled);
+      if (typeof parsed?.byokApiKey === 'string' && parsed.byokApiKey.trim()) {
+        legacyPlainKey = parsed.byokApiKey.trim();
+      }
     }
   } catch {
     // Non-fatal storage error
   }
-  cachedSettings = { ...DEFAULT_SETTINGS };
+
+  let { key: keystoreKey, fromKeystore } = await loadWebSearchApiKey();
+  if (!keystoreKey && legacyPlainKey) {
+    const migrated = await saveWebSearchApiKey(legacyPlainKey);
+    if (migrated) {
+      keystoreKey = legacyPlainKey;
+      fromKeystore = true;
+      const storage = getAsyncStorage();
+      if (storage) {
+        await storage
+          .setItem(
+            WEB_SETTINGS_STORAGE_KEY,
+            JSON.stringify({ deepResearchEnabled, byokProvider, jinaReaderEnabled }),
+          )
+          .catch(() => {});
+      }
+    }
+  }
+
+  cachedSettings = {
+    deepResearchEnabled,
+    byokProvider,
+    byokApiKey: keystoreKey || legacyPlainKey,
+    jinaReaderEnabled,
+    ...(keystoreKey ? { keyStoredInKeystore: fromKeystore } : {}),
+  };
   return cachedSettings;
 }
 
@@ -74,23 +145,50 @@ export async function saveWebSearchSettings(
   patch: Partial<WebSearchSettingsState>,
 ): Promise<WebSearchSettingsState> {
   const current = await loadWebSearchSettings();
+  let keySaveFailed = false;
+  let byokApiKey = current.byokApiKey;
+  let keyStoredInKeystore = current.keyStoredInKeystore;
+
+  if (patch.byokApiKey !== undefined) {
+    const trimmed = patch.byokApiKey.trim();
+    const persisted = await saveWebSearchApiKey(trimmed);
+    if (!persisted) {
+      keySaveFailed = true;
+      keyStoredInKeystore = false;
+    } else {
+      byokApiKey = trimmed;
+      keyStoredInKeystore = Boolean(trimmed);
+    }
+  }
+
   const next: WebSearchSettingsState = {
     deepResearchEnabled:
       patch.deepResearchEnabled !== undefined
         ? Boolean(patch.deepResearchEnabled)
         : current.deepResearchEnabled,
     byokProvider: patch.byokProvider ?? current.byokProvider,
-    byokApiKey:
-      patch.byokApiKey !== undefined ? patch.byokApiKey.trim() : current.byokApiKey,
+    byokApiKey,
     jinaReaderEnabled:
       patch.jinaReaderEnabled !== undefined
         ? Boolean(patch.jinaReaderEnabled)
         : current.jinaReaderEnabled,
+    ...(keyStoredInKeystore !== undefined ? { keyStoredInKeystore } : {}),
+    ...(keySaveFailed ? { keySaveFailed: true } : {}),
   };
   cachedSettings = next;
   const storage = getAsyncStorage();
   if (storage) {
-    await storage.setItem(WEB_SETTINGS_STORAGE_KEY, JSON.stringify(next)).catch(() => {});
+    // Store only non-secret settings in AsyncStorage; API keys stay in Keystore.
+    await storage
+      .setItem(
+        WEB_SETTINGS_STORAGE_KEY,
+        JSON.stringify({
+          deepResearchEnabled: next.deepResearchEnabled,
+          byokProvider: next.byokProvider,
+          jinaReaderEnabled: next.jinaReaderEnabled,
+        }),
+      )
+      .catch(() => {});
   }
   settingsListeners.forEach((listener) => {
     try {

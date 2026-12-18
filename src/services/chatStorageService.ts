@@ -36,12 +36,14 @@ export interface ChatMessage {
   backend?: string;
   toolActivity?: ToolActivity;
   metrics?: MessageMetrics;
+  isError?: boolean;
 }
 
 export interface ChatSessionSummary {
   id: string;
   title: string;
   titleLocked?: boolean;
+  isDefaultTitle?: boolean;
   createdAt: number;
   updatedAt: number;
   pinned?: boolean;
@@ -58,6 +60,7 @@ export interface ChatSession {
   id: string;
   title: string;
   titleLocked?: boolean;
+  isDefaultTitle?: boolean;
   createdAt: number;
   updatedAt: number;
   pinned?: boolean;
@@ -145,16 +148,42 @@ function enqueueStorage<T>(fn: () => Promise<T>): Promise<T> {
   return result;
 }
 
-export function deriveSessionTitle(text?: string, attachmentName?: string): string {
+export const UNTITLED_CHAT_FALLBACK = 'New Chat';
+
+export function deriveSessionTitleInfo(
+  text?: string,
+  attachmentName?: string,
+): { title: string; isDefaultTitle: boolean } {
   const cleaned = (text || '')
     .replace(/^[#>*\-\s]+/, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (cleaned.length > 0) {
-    return cleaned.length > 32 ? `${cleaned.substring(0, 32)}...` : cleaned;
+    return {
+      title: cleaned.length > 32 ? `${cleaned.substring(0, 32)}...` : cleaned,
+      isDefaultTitle: false,
+    };
   }
   const att = attachmentName?.trim();
-  return att || 'New Chat';
+  if (att) {
+    return { title: att, isDefaultTitle: false };
+  }
+  return { title: UNTITLED_CHAT_FALLBACK, isDefaultTitle: true };
+}
+
+export function deriveSessionTitle(text?: string, attachmentName?: string): string {
+  return deriveSessionTitleInfo(text, attachmentName).title;
+}
+
+export function isUntitledSession(session: {
+  title?: string;
+  titleLocked?: boolean;
+  isDefaultTitle?: boolean;
+}): boolean {
+  if (session.titleLocked) return false;
+  if (session.isDefaultTitle) return true;
+  const trimmed = (session.title || '').trim();
+  return trimmed.length === 0 || trimmed === UNTITLED_CHAT_FALLBACK;
 }
 
 export function deriveLastPreview(messages: ChatMessage[]): string {
@@ -173,10 +202,14 @@ export function deriveLastPreview(messages: ChatMessage[]): string {
 }
 
 function toSummary(session: ChatSession): ChatSessionSummary {
+  const hasExplicitTitle = Boolean(session.title && session.title.trim().length > 0);
+  const derivedDefault =
+    Boolean(session.isDefaultTitle && !session.titleLocked) || !hasExplicitTitle;
   return {
     id: session.id,
-    title: session.title || 'New Chat',
+    title: hasExplicitTitle ? session.title : UNTITLED_CHAT_FALLBACK,
     ...(session.titleLocked ? { titleLocked: true } : {}),
+    ...(derivedDefault ? { isDefaultTitle: true } : {}),
     createdAt: session.createdAt,
     updatedAt: session.updatedAt,
     ...(session.pinned ? { pinned: true } : {}),
@@ -777,13 +810,14 @@ export function createSession(
 ): ChatSession {
   const now = Date.now();
   const messages = initialMessage ? [initialMessage] : [];
-  const title = options?.incognito
-    ? 'Incognito Chat'
-    : deriveSessionTitle(initialMessage?.text, initialMessage?.attachment?.name);
+  const derived = options?.incognito
+    ? { title: 'Temporary chat', isDefaultTitle: false }
+    : deriveSessionTitleInfo(initialMessage?.text, initialMessage?.attachment?.name);
 
   return {
     id: `${options?.incognito ? 'incog-' : ''}${now}-${Math.random().toString(36).substring(2, 9)}`,
-    title,
+    title: derived.title,
+    ...(derived.isDefaultTitle ? { isDefaultTitle: true } : {}),
     createdAt: now,
     updatedAt: now,
     pinned: false,

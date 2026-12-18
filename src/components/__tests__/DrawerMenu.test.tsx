@@ -3,8 +3,13 @@ import TestRenderer, { act } from 'react-test-renderer';
 import { Alert, BackHandler, Dimensions, FlatList, Share, Text, TextInput } from 'react-native';
 import { Provider } from 'react-redux';
 import { configureStore } from '@reduxjs/toolkit';
+import {
+    saveRemoteServersState,
+    DEFAULT_REMOTE_SERVERS_STATE,
+} from '../../services/remoteServerService';
+import { setToolsEnabled } from '../../agentCore/toolRuntime';
 import DrawerMenu from '../DrawerMenu';
-import OneUiFluidProgressBar from '../OneUiFluidProgressBar';
+import FluidProgressBar from '../FluidProgressBar';
 import llmReducer, {
     AVAILABLE_MODELS,
     setLoadedModel,
@@ -164,6 +169,12 @@ jest.mock('../../services/chatStorageService', () => ({
     exportSelectedSessionsArchiveJson: jest.fn(async (ids: string[]) =>
         JSON.stringify({ format: 'chat_backup_v1', sessionCount: ids.length, sessions: [] }),
     ),
+    isUntitledSession: jest.fn((session: { title?: string; titleLocked?: boolean; isDefaultTitle?: boolean }) => {
+        if (session.titleLocked) return false;
+        if (session.isDefaultTitle) return true;
+        const trimmed = (session.title || '').trim();
+        return trimmed.length === 0 || trimmed === 'New Chat';
+    }),
     subscribeSessionChanges: jest.fn(() => () => {}),
 }));
 
@@ -236,7 +247,7 @@ function createTestStore() {
     });
 }
 
-describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
+describe('DrawerMenu redesign & FluidProgressBar', () => {
     const origGet = Dimensions.get;
 
     beforeEach(() => {
@@ -252,11 +263,11 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         Dimensions.get = origGet;
     });
 
-    it('renders OneUiFluidProgressBar in active and standby modes with clamped bounds', () => {
+    it('renders FluidProgressBar in active and standby modes with clamped bounds', () => {
         let renderer!: TestRenderer.ReactTestRenderer;
         act(() => {
             renderer = TestRenderer.create(
-                <OneUiFluidProgressBar progress={55} active isDark testID="ram-bar" />,
+                <FluidProgressBar progress={55} active isDark testID="ram-bar" />,
             );
         });
 
@@ -270,7 +281,7 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
 
         act(() => {
             renderer.update(
-                <OneUiFluidProgressBar
+                <FluidProgressBar
                     progress={160}
                     active={false}
                     isDark={false}
@@ -284,7 +295,7 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
 
         act(() => {
             renderer.update(
-                <OneUiFluidProgressBar progress={Number.NaN} active={false} isDark testID="ram-bar" />,
+                <FluidProgressBar progress={Number.NaN} active={false} isDark testID="ram-bar" />,
             );
         });
         expect(
@@ -324,7 +335,7 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         expect(closedRoot.props.pointerEvents).toBe('none');
         expect(closedRoot.props.accessibilityElementsHidden).toBe(true);
 
-        // Even with a model loaded in RAM, offscreen drawer keeps OneUiFluidProgressBar inactive
+        // Even with a model loaded in RAM, offscreen drawer keeps FluidProgressBar inactive
         act(() => {
             store.dispatch(setLoadedModel({ modelId: AVAILABLE_MODELS[0].id, backend: 'GPU' }));
         });
@@ -627,7 +638,7 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
                 .props.onPress({ stopPropagation: jest.fn() });
         });
         act(() => {
-            findButtonByText(renderer.root, 'Rename Conversation').props.onPress();
+            findButtonByText(renderer.root, 'Rename chat').props.onPress();
         });
         const renameInput = renderer.root.findByProps({ testID: 'drawer-rename-input' });
         act(() => {
@@ -641,14 +652,14 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
         });
         expect(mockRenameSession).toHaveBeenCalledWith('s-yesterday', 'Renamed Debugging Session');
 
-        // Re-open actions -> Pin -> Export Markdown -> Archive
+        // Re-open actions -> Pin -> Share as Markdown -> Archive
         act(() => {
             renderer.root
                 .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
                 .props.onPress({ stopPropagation: jest.fn() });
         });
         await act(async () => {
-            findButtonByText(renderer.root, 'Pin to Top').props.onPress();
+            findButtonByText(renderer.root, 'Pin to top').props.onPress();
             await Promise.resolve();
         });
         expect(mockTogglePinSession).toHaveBeenCalledWith('s-yesterday');
@@ -659,7 +670,7 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
                 .props.onPress({ stopPropagation: jest.fn() });
         });
         await act(async () => {
-            findButtonByText(renderer.root, 'Export Markdown').props.onPress();
+            findButtonByText(renderer.root, 'Share as Markdown').props.onPress();
             for (let i = 0; i < 10; i += 1) {
                 await Promise.resolve();
             }
@@ -677,19 +688,19 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
                 .props.onPress({ stopPropagation: jest.fn() });
         });
         await act(async () => {
-            findButtonByText(renderer.root, 'Archive Conversation').props.onPress();
+            findButtonByText(renderer.root, 'Archive chat').props.onPress();
             await Promise.resolve();
         });
         expect(mockToggleArchiveSession).toHaveBeenCalledWith('s-yesterday');
 
-        // Duplicate Conversation action
+        // Duplicate chat action
         act(() => {
             renderer.root
                 .findByProps({ accessibilityLabel: 'Manage chat Yesterday Debugging' })
                 .props.onPress({ stopPropagation: jest.fn() });
         });
         await act(async () => {
-            findButtonByText(renderer.root, 'Duplicate Conversation').props.onPress();
+            findButtonByText(renderer.root, 'Duplicate chat').props.onPress();
             for (let i = 0; i < 6; i += 1) {
                 await Promise.resolve();
             }
@@ -718,6 +729,43 @@ describe('DrawerMenu redesign & OneUiFluidProgressBar', () => {
                 title: expect.stringMatching(/^\d+ chats?$/),
             }),
         );
+
+        // Routing status reflects Choose a model / Server · Name / On-device model & Web tools
+        const dump1 = collectAllText(renderer.root);
+        expect(dump1).not.toContain('Zero-Egress');
+        expect(dump1).not.toContain('Zero-Cloud');
+        expect(dump1).not.toContain('100% OFFLINE');
+        expect(dump1).toContain('Web tools off');
+
+        await act(async () => {
+            await setToolsEnabled(true);
+            await saveRemoteServersState({
+                enabled: true,
+                activeProfileId: 'srv-1',
+                activeModelId: 'qwen3:8b',
+                profiles: [
+                    {
+                        id: 'srv-1',
+                        name: 'Work Box',
+                        preset: 'ollama',
+                        baseUrl: 'http://192.168.1.10:11434/v1',
+                        defaultModelId: 'qwen3:8b',
+                        hasApiKey: false,
+                    },
+                ],
+            });
+            for (let i = 0; i < 6; i += 1) {
+                await Promise.resolve();
+            }
+        });
+        const dump2 = collectAllText(renderer.root);
+        expect(dump2).toContain('Server · Work Box');
+        expect(dump2).toContain('Web tools on');
+
+        await act(async () => {
+            await saveRemoteServersState(DEFAULT_REMOTE_SERVERS_STATE);
+            await setToolsEnabled(false);
+        });
 
         // Footer personalization shortcut triggers navigation after drawer closes
         act(() => {

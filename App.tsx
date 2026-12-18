@@ -8,7 +8,10 @@ import {Platform, StatusBar, View, useColorScheme} from 'react-native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import {Provider} from 'react-redux';
 import {store} from './src/store/store';
-import {hydratePals, loadPersistedPalsState} from './src/store/slices/palSlice';
+import {
+  hydrateAssistantProfiles,
+  loadPersistedAssistantProfilesState,
+} from './src/store/slices/assistantProfilesSlice';
 import {ThemeProvider} from './src/theme/ThemeProvider';
 import HomePage from './src/screens/HomePage/HomePage';
 import SettingsPage, { type SettingsCategoryId } from './src/screens/SettingsPage/SettingsPage';
@@ -24,9 +27,9 @@ function App() {
   const [onboardingReplaySeq, setOnboardingReplaySeq] = useState(0);
 
   useEffect(() => {
-    loadPersistedPalsState()
+    loadPersistedAssistantProfilesState()
       .then((persisted) => {
-        store.dispatch(hydratePals(persisted));
+        store.dispatch(hydrateAssistantProfiles(persisted));
       })
       .catch(() => {});
   }, []);

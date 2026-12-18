@@ -4,7 +4,6 @@ import {
     AppState,
     BackHandler,
     FlatList,
-    Image,
     Modal,
     NativeModules,
     PanResponder,
@@ -33,6 +32,9 @@ import Reanimated, {
 } from 'react-native-reanimated';
 import Svg, { Circle, G, Path, Rect } from 'react-native-svg';
 import { useTheme } from '../theme/ThemeProvider';
+import { brand } from '../branding/brandConfig';
+import { useAppTranslation } from '../i18n';
+import BrandLogo from './BrandLogo';
 import { toggleTheme } from '../store/slices/themeSlice';
 import { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
@@ -45,6 +47,7 @@ import {
     duplicateSession,
     exportSelectedSessionsArchiveJson,
     formatSessionAsMarkdown,
+    isUntitledSession,
     loadSessionById,
     loadSessionIndex,
     loadSessions,
@@ -54,18 +57,26 @@ import {
     toggleArchiveSession,
     togglePinSession,
 } from '../services/chatStorageService';
+import {
+    DEFAULT_REMOTE_SERVERS_STATE,
+    loadRemoteServersState,
+    subscribeRemoteServersChanged,
+    type RemoteServerConfigState,
+} from '../services/remoteServerService';
+import { getToolsEnabled, subscribeToolsEnabled } from '../agentCore/toolRuntime';
 import { DEFAULT_PERSONALIZATION_STATE } from '../services/personalizationService';
 import NativeMemory from '../native/turbo_modules/Memory/NativeMemory';
-import OneUiFluidProgressBar from './OneUiFluidProgressBar';
+import FluidProgressBar from './FluidProgressBar';
+import { isTabletWidth } from '../theme/breakpoints';
 
 // ── Static Device Information ───────────────────────────────────────
 const getDeviceName = (): string => {
-    const brand = (Platform.constants as any)?.Brand || (Platform.OS === 'ios' ? 'Apple' : '');
+    const deviceManufacturer = (Platform.constants as any)?.Brand || (Platform.OS === 'ios' ? 'Apple' : '');
     const model =
         (Platform.constants as any)?.Model ||
         (Platform.OS === 'ios' ? 'iPhone' : 'Android Device');
-    const formattedBrand = brand
-        ? `${brand.charAt(0).toUpperCase()}${brand.slice(1).toLowerCase()} `
+    const formattedBrand = deviceManufacturer
+        ? `${deviceManufacturer.charAt(0).toUpperCase()}${deviceManufacturer.slice(1).toLowerCase()} `
         : '';
     return `${formattedBrand}${model}`;
 };
@@ -73,9 +84,9 @@ const getDeviceName = (): string => {
 const getDeviceSubtitle = (): string => {
     if (Platform.OS === 'android') {
         const release = (Platform.constants as any)?.Release || Platform.Version;
-        return `Android ${release} · Zero-Cloud`;
+        return `Android ${release}`;
     }
-    return `iOS ${Platform.Version} · Zero-Cloud`;
+    return `iOS ${Platform.Version}`;
 };
 
 const REAL_DEVICE_NAME = getDeviceName();
@@ -84,25 +95,6 @@ const GLASS_SHEEN_START = { x: 0.5, y: 0 };
 const GLASS_SHEEN_END = { x: 0.5, y: 1 };
 
 // ── Monochrome Vector Icons (Memoized) ──────────────────────────────
-
-const ShieldCheckIcon = memo(({ color, size = 13 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Path
-            d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        />
-        <Path
-            d="M9 12l2 2 4-4"
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        />
-    </Svg>
-));
 
 const MemoryChipIcon = memo(({ color, size = 18 }: { color: string; size?: number }) => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -319,6 +311,7 @@ interface DrawerTelemetryFooterProps {
     activeDisplayModelSize?: string;
     isModelActiveInMemory: boolean;
     realHardwareLabel: string;
+    webToolsEnabled: boolean;
     personalizationLabel: string;
     personalizationBadge: string;
     themeStyles: DrawerThemeStyles;
@@ -337,6 +330,7 @@ const DrawerTelemetryFooter = memo(
         activeDisplayModelSize,
         isModelActiveInMemory,
         realHardwareLabel,
+        webToolsEnabled,
         personalizationLabel,
         personalizationBadge,
         themeStyles,
@@ -492,8 +486,8 @@ const DrawerTelemetryFooter = memo(
                         </View>
                     </View>
 
-                    {/* One UI-inspired Fluid Monochrome Progress Bar */}
-                    <OneUiFluidProgressBar
+                    {/* Fluid Monochrome Progress Bar */}
+                    <FluidProgressBar
                         progress={telemetry.usedPercentage}
                         active={isModelActiveInMemory && isPollActive}
                         isDark={isDark}
@@ -526,7 +520,7 @@ const DrawerTelemetryFooter = memo(
                         </View>
                     </View>
 
-                    {/* Hardware Accelerator & Zero-Egress Row */}
+                    {/* Processor & Web Tools Status Row */}
                     <View style={styles.telemetrySubRow}>
                         <View style={styles.telemetrySubItem}>
                             <View
@@ -544,12 +538,11 @@ const DrawerTelemetryFooter = memo(
                                 {realHardwareLabel}
                             </Text>
                         </View>
-                        <View style={styles.telemetryShieldWrap}>
-                            <ShieldCheckIcon color={primaryInk} size={13} />
-                            <Text numberOfLines={1} style={[styles.telemetryShieldText, themeStyles.primaryText]}>
-                                Zero-Egress
-                            </Text>
-                        </View>
+                        <Text
+                            numberOfLines={1}
+                            style={[styles.telemetryShieldText, themeStyles.secondaryText]}>
+                            {webToolsEnabled ? 'Web tools on' : 'Web tools off'}
+                        </Text>
                     </View>
                 </View>
 
@@ -778,10 +771,11 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     onDeleteSession,
 }) => {
     const { mode } = useTheme();
+    const { t, plural } = useAppTranslation();
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
     const { width } = useWindowDimensions();
-    const isTablet = width >= 768;
+    const isTablet = isTabletWidth(width);
     const dispatch = useDispatch();
 
     const drawerWidth = isTablet
@@ -808,6 +802,54 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     const [isAppActive, setIsAppActive] = useState(
         () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
     );
+    const [remoteServersState, setRemoteServersState] = useState<RemoteServerConfigState>(
+        DEFAULT_REMOTE_SERVERS_STATE,
+    );
+    const [webToolsEnabled, setWebToolsEnabled] = useState(false);
+
+    useEffect(() => {
+        let mounted = true;
+        if (typeof loadRemoteServersState === 'function') {
+            loadRemoteServersState()
+                .then((st) => {
+                    if (mounted && st) setRemoteServersState(st);
+                })
+                .catch(() => {});
+        }
+        if (typeof getToolsEnabled === 'function') {
+            getToolsEnabled()
+                .then((enabledVal) => {
+                    if (mounted) setWebToolsEnabled(Boolean(enabledVal));
+                })
+                .catch(() => {});
+        }
+        const unsubRemote =
+            typeof subscribeRemoteServersChanged === 'function'
+                ? subscribeRemoteServersChanged((nextState) => {
+                      if (mounted && nextState) setRemoteServersState(nextState);
+                  })
+                : undefined;
+        const unsubTools =
+            typeof subscribeToolsEnabled === 'function'
+                ? subscribeToolsEnabled((nextVal) => {
+                      if (mounted) setWebToolsEnabled(Boolean(nextVal));
+                  })
+                : undefined;
+        return () => {
+            mounted = false;
+            unsubRemote?.();
+            unsubTools?.();
+        };
+    }, []);
+
+    const activeRemoteProfile = useMemo(() => {
+        if (!remoteServersState.enabled || !remoteServersState.activeProfileId) return null;
+        return (
+            remoteServersState.profiles.find((p) => p.id === remoteServersState.activeProfileId) ||
+            null
+        );
+    }, [remoteServersState]);
+    const isRemoteActive = Boolean(activeRemoteProfile);
 
     useEffect(() => {
         const sub = AppState.addEventListener('change', (nextState) => {
@@ -1346,7 +1388,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
         const toChatItem = (s: ChatSessionSummary | ChatSession): ChatItemData => ({
             id: s.id,
-            title: s.title || 'Untitled Chat',
+            title: isUntitledSession(s) ? t('newChatLabel') : s.title || t('newChatLabel'),
             time: formatTime(s.updatedAt || s.createdAt),
             pinned: Boolean(s.pinned),
             archived: Boolean(s.archived),
@@ -1364,7 +1406,10 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 kind: 'header',
                 id,
                 title,
-                badge: `${items.length} SESSIONS`,
+                badge: plural(items.length, {
+                    one: '{count} SESSION',
+                    other: '{count} SESSIONS',
+                }).toUpperCase(),
             });
             items.forEach((chat) => entries.push({ kind: 'chat', id: chat.id, chat }));
         };
@@ -1374,7 +1419,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 .filter((s) => Boolean(s.archived) && matchesQuery(s))
                 .map(toChatItem);
             const entries: DrawerHistoryEntry[] = [];
-            pushSection(entries, 'section-archived', 'ARCHIVED', archived);
+            pushSection(entries, 'section-archived', t('bucketArchived'), archived);
             return entries;
         }
 
@@ -1383,7 +1428,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 .filter((s) => !s.archived && Boolean(s.pinned) && matchesQuery(s))
                 .map(toChatItem);
             const entries: DrawerHistoryEntry[] = [];
-            pushSection(entries, 'section-pinned', 'PINNED', pinned);
+            pushSection(entries, 'section-pinned', t('bucketPinned'), pinned);
             return entries;
         }
 
@@ -1416,39 +1461,95 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         });
 
         const entries: DrawerHistoryEntry[] = [];
-        pushSection(entries, 'section-pinned', 'PINNED', pinned);
-        pushSection(entries, 'section-today', 'TODAY', today);
-        pushSection(entries, 'section-yesterday', 'YESTERDAY', yesterday);
-        pushSection(entries, 'section-previous', 'PREVIOUS 7 DAYS', previous7);
-        pushSection(entries, 'section-previous-30', 'PREVIOUS 30 DAYS', previous30);
-        pushSection(entries, 'section-older', 'OLDER', older);
+        pushSection(entries, 'section-pinned', t('bucketPinned'), pinned);
+        pushSection(entries, 'section-today', t('bucketToday'), today);
+        pushSection(entries, 'section-yesterday', t('bucketYesterday'), yesterday);
+        pushSection(entries, 'section-previous', t('bucketPrev7Days'), previous7);
+        pushSection(entries, 'section-previous-30', t('bucketPrev30Days'), previous30);
+        pushSection(entries, 'section-older', t('bucketOlder'), older);
         return entries;
-    }, [activeSessionId, historyFilter, searchQuery, sessions]);
+    }, [activeSessionId, historyFilter, plural, searchQuery, sessions, t]);
 
-    const realBackendTag = useMemo(() => {
+    const backendLabel = useMemo(() => {
         if (isModelActiveInMemory) {
             return activeBackend || 'GPU';
         }
         return `Target: ${preferredBackend}`;
     }, [isModelActiveInMemory, activeBackend, preferredBackend]);
 
-    const realHardwareLabel = useMemo(() => {
-        if (!isModelActiveInMemory) {
-            return `Engine Standby · ${preferredBackend}`;
+    const hasOnDeviceModelSelected = Boolean(
+        isModelActiveInMemory ||
+            currentModelStatus === 'loading' ||
+            currentModelStatus === 'downloaded' ||
+            Boolean(loadedModelId),
+    );
+
+    const routeStatusPrimary = useMemo(() => {
+        if (isRemoteActive && activeRemoteProfile) {
+            return `Model: ${
+                remoteServersState.activeModelId ||
+                activeRemoteProfile.defaultModelId ||
+                activeRemoteProfile.name
+            }`;
         }
-        if (activeBackend === 'NPU') return 'NPU Acceleration Active';
-        if (activeBackend === 'GPU') return 'GPU Acceleration Active';
-        if (activeBackend === 'CPU') return 'CPU Multi-Thread Active';
-        return `${activeBackend} Hardware Active`;
-    }, [isModelActiveInMemory, activeBackend, preferredBackend]);
+        if (isModelActiveInMemory) {
+            return activeBackend ? `${activeBackend} in use` : 'Model loaded';
+        }
+        if (currentModelStatus === 'loading') {
+            return 'Loading model';
+        }
+        if (currentModelStatus === 'downloaded') {
+            return 'Model ready';
+        }
+        return 'No model ready';
+    }, [
+        isRemoteActive,
+        activeRemoteProfile,
+        remoteServersState.activeModelId,
+        isModelActiveInMemory,
+        activeBackend,
+        currentModelStatus,
+    ]);
+
+    const routeStatusBadge = useMemo(() => {
+        if (isRemoteActive && activeRemoteProfile) {
+            return t('serverStatusFormat', { name: activeRemoteProfile.name });
+        }
+        if (hasOnDeviceModelSelected) {
+            return t('onDeviceModelLabel');
+        }
+        return t('chooseModelLabel');
+    }, [isRemoteActive, activeRemoteProfile, hasOnDeviceModelSelected, t]);
+
+    const realHardwareLabel = useMemo(() => {
+        if (isRemoteActive && activeRemoteProfile) {
+            return t('serverStatusFormat', { name: activeRemoteProfile.name });
+        }
+        if (!isModelActiveInMemory) {
+            return `Standby · ${preferredBackend}`;
+        }
+        if (activeBackend) return t('processorInUseFormat', { processor: activeBackend });
+        return t('modelLoadedLabel');
+    }, [isRemoteActive, activeRemoteProfile, isModelActiveInMemory, activeBackend, preferredBackend, t]);
 
     const modelStatusBadge = useMemo(() => {
-        if (currentModelStatus === 'loaded') return `${activeBackend || 'GPU'} Active`;
+        if (isRemoteActive && activeRemoteProfile) {
+            return 'Server in use';
+        }
+        if (currentModelStatus === 'loaded') {
+            return activeBackend ? `${activeBackend} in use` : 'Model loaded';
+        }
         if (currentModelStatus === 'loading') return 'Loading...';
-        if (currentModelStatus === 'downloaded') return 'Ready to Load';
+        if (currentModelStatus === 'downloaded') return 'Ready';
         if (currentModelStatus === 'downloading') return 'Downloading';
-        return activeDisplayModel?.size || 'On-Device';
-    }, [currentModelStatus, activeBackend, activeDisplayModel]);
+        return activeDisplayModel?.size || 'Choose a model';
+    }, [
+        isRemoteActive,
+        activeRemoteProfile,
+        currentModelStatus,
+        activeBackend,
+        activeDisplayModel,
+    ]);
 
     const primaryInk = isDark ? '#FFFFFF' : '#09090B';
     const mutedInk = isDark ? '#A1A1AA' : '#52525B';
@@ -1645,16 +1746,16 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             <View style={styles.emptyContainer}>
                 <Text style={[styles.emptyHistoryText, themeStyles.secondaryText]}>
                     {searchQuery.trim()
-                        ? 'No matching conversations found.'
+                        ? t('noSearchMatches')
                         : historyFilter === 'archived'
-                            ? 'No archived conversations.'
+                            ? t('noArchivedChats')
                             : historyFilter === 'pinned'
-                                ? 'No pinned conversations yet.'
-                                : 'No conversations yet. Start a chat to see history.'}
+                                ? t('noPinnedChats')
+                                : t('emptyHistoryLabel')}
                 </Text>
             </View>
         ),
-        [historyFilter, searchQuery, themeStyles.secondaryText],
+        [historyFilter, searchQuery, t, themeStyles.secondaryText],
     );
 
     return (
@@ -1697,10 +1798,9 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 <View style={styles.headerContainer}>
                     <View style={styles.brandRow}>
                         <View style={[styles.neuralBadge, themeStyles.subSurface]}>
-                            <Image
-                                source={require('../static/images/aotg_logo_128.png')}
+                            <BrandLogo
+                                size={28}
                                 style={styles.brandLogoImage}
-                                resizeMode="contain"
                             />
                             <NeuralPulseDot
                                 active={isOpenSettled && isVisible && isAppActive}
@@ -1715,17 +1815,14 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                         <View style={styles.brandTextCol}>
                             <View style={styles.brandTitleRow}>
                                 <Text numberOfLines={1} style={[styles.brandTitle, themeStyles.primaryText]}>
-                                    AOTG
+                                    {brand.name}
                                 </Text>
-                                <View style={[styles.versionPill, themeStyles.pillSubtle]}>
-                                    <Text numberOfLines={1} style={[styles.versionText, themeStyles.primaryText]}>
-                                        {realBackendTag}
+                                <View style={[styles.backendBadge, themeStyles.pillSubtle]}>
+                                    <Text numberOfLines={1} style={[styles.backendBadgeText, themeStyles.primaryText]}>
+                                        {backendLabel}
                                     </Text>
                                 </View>
                             </View>
-                            <Text numberOfLines={1} style={[styles.brandSubtitle, themeStyles.secondaryText]}>
-                                AI ON THE GO
-                            </Text>
                         </View>
 
                         <Pressable
@@ -1737,13 +1834,13 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                         </Pressable>
                     </View>
 
-                    {/* Offline Engine Status Strip */}
+                    {/* Active Route & Model Status Strip */}
                     <View style={[styles.statusBanner, themeStyles.subSurface]}>
                         <View style={styles.statusBannerLeft}>
                             <View
                                 style={[
                                     styles.statusIndicatorDot,
-                                    isModelActiveInMemory
+                                    isModelActiveInMemory || isRemoteActive
                                         ? themeStyles.dotActive
                                         : themeStyles.dotStandby,
                                 ]}
@@ -1752,25 +1849,26 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                 numberOfLines={1}
                                 ellipsizeMode="tail"
                                 style={[styles.statusTextPrimary, themeStyles.primaryText]}>
-                                {isModelActiveInMemory
-                                    ? `Engine: ${activeBackend || 'Local'}`
-                                    : 'Engine: Standby'}
+                                {routeStatusPrimary}
                             </Text>
                         </View>
-                        <Text numberOfLines={1} style={[styles.statusTextSecondary, themeStyles.secondaryText]}>
-                            100% OFFLINE
+                        <Text
+                            numberOfLines={1}
+                            ellipsizeMode="tail"
+                            style={[styles.statusTextSecondary, themeStyles.secondaryText]}>
+                            {routeStatusBadge}
                         </Text>
                     </View>
 
                     {/* Inverted Pure B&W New Chat Pill */}
                     <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel="New Chat"
+                        accessibilityLabel={t('newChatLabel')}
                         style={getNewChatButtonStyle}
                         onPress={handleNewChatPress}>
                         <PlusIcon color={invertedInk} />
                         <Text style={[styles.newChatButtonText, themeStyles.pillSolidText]}>
-                            New Chat
+                            {t('newChatLabel')}
                         </Text>
                     </Pressable>
 
@@ -1780,7 +1878,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                             <View style={styles.navLinkLeft}>
                                 <MemoryChipIcon color={primaryInk} size={18} />
                                 <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
-                                    Models & Local NPU
+                                    {t('modelsButton')}
                                 </Text>
                             </View>
                             <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
@@ -1788,7 +1886,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                     numberOfLines={1}
                                     style={[
                                         styles.navBadgeText,
-                                        isModelActiveInMemory
+                                        isModelActiveInMemory || isRemoteActive
                                             ? themeStyles.primaryText
                                             : themeStyles.secondaryText,
                                     ]}>
@@ -1801,12 +1899,12 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                             <Pressable style={getNavLinkStyle} onPress={handleNewIncognitoPress}>
                                 <View style={styles.navLinkLeft}>
                                     <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
-                                        Incognito Chat
+                                        {t('temporaryChatLabel')}
                                     </Text>
                                 </View>
                                 <View style={[styles.navBadgePill, themeStyles.pillSubtle]}>
                                     <Text numberOfLines={1} style={[styles.navBadgeText, themeStyles.secondaryText]}>
-                                        Zero Disk
+                                        {t('notInHistoryLabel')}
                                     </Text>
                                 </View>
                             </Pressable>
@@ -1820,7 +1918,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                             testID="drawer-history-search"
                             value={searchQuery}
                             onChangeText={setSearchQuery}
-                            placeholder="Search conversations..."
+                            placeholder={t('searchChatsPlaceholder')}
                             placeholderTextColor={mutedInk}
                             style={[styles.searchInput, themeStyles.primaryText]}
                         />
@@ -1974,10 +2072,17 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     isDark={isDark}
                     primaryInk={primaryInk}
                     mutedInk={mutedInk}
-                    activeDisplayModelName={activeDisplayModel?.name || 'Local LLM'}
+                    activeDisplayModelName={
+                        isRemoteActive && activeRemoteProfile
+                            ? remoteServersState.activeModelId ||
+                              activeRemoteProfile.defaultModelId ||
+                              activeRemoteProfile.name
+                            : activeDisplayModel?.name || 'Local model'
+                    }
                     activeDisplayModelSize={activeDisplayModel?.size}
                     isModelActiveInMemory={isModelActiveInMemory}
                     realHardwareLabel={realHardwareLabel}
+                    webToolsEnabled={webToolsEnabled}
                     personalizationLabel={personalization.displayName || 'Personalization & Memory'}
                     personalizationBadge={
                         personalization.enabled
@@ -2055,42 +2160,42 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                                     onPress={handleTogglePinAction}
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {actionTarget?.pinned ? 'Unpin Conversation' : 'Pin to Top'}
+                                        {actionTarget?.pinned ? t('actionUnpinChat') : t('actionPinChat')}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={handleStartRenameAction}
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        Rename Conversation
+                                        {t('actionRenameChat')}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={handleExportMarkdownAction}
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        Export Markdown
+                                        {t('actionShareMarkdown')}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={handleDuplicateAction}
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        Duplicate Conversation
+                                        {t('actionDuplicateChat')}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={handleToggleArchiveAction}
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {actionTarget?.archived ? 'Unarchive Conversation' : 'Archive Conversation'}
+                                        {actionTarget?.archived ? t('actionRestoreChat') : t('actionArchiveChat')}
                                     </Text>
                                 </Pressable>
                                 <Pressable
                                     onPress={handleDeleteFromActions}
                                     style={[styles.actionSheetItem, themeStyles.subSurface]}>
                                     <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        Delete Conversation
+                                        {t('actionDeleteChat')}
                                     </Text>
                                 </Pressable>
                             </View>
@@ -2182,14 +2287,14 @@ const styles = StyleSheet.create({
         fontWeight: '800',
         letterSpacing: 0.2,
     },
-    versionPill: {
+    backendBadge: {
         paddingHorizontal: 7,
         paddingVertical: 2,
         borderRadius: 999,
         borderWidth: 1,
         flexShrink: 1,
     },
-    versionText: {
+    backendBadgeText: {
         fontSize: 9,
         fontWeight: '700',
         letterSpacing: 0.3,
@@ -2246,7 +2351,8 @@ const styles = StyleSheet.create({
         fontSize: 9.5,
         fontWeight: '600',
         letterSpacing: 0.4,
-        flexShrink: 0,
+        flexShrink: 1,
+        maxWidth: '54%',
     },
     newChatPillBtn: {
         flexDirection: 'row',

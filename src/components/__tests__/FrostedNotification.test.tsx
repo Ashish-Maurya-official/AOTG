@@ -164,6 +164,23 @@ describe('Monochrome Frosted Notifications & PermissionModal', () => {
 
         expect(tree.root.findAllByProps({ testID: 'frosted-toast-card' })).toHaveLength(0);
 
+    // Explicit tone & presentation override 140-char heuristic and English text inference
+    const dialogEvents: Array<{ tone: string; title: string }> = [];
+    const { subscribeNotifications } = require('../../services/appNotificationService');
+    const unsub = subscribeNotifications((ev: any) => {
+      if (ev.kind === 'dialog') {
+        dialogEvents.push({ tone: ev.payload.tone, title: ev.payload.title });
+      }
+    });
+    await act(async () => {
+      notifyAlert('चेतावनी', 'अस्थायी संदेश', undefined, {
+        tone: 'warning',
+        presentation: 'dialog',
+      });
+    });
+    unsub();
+    expect(dialogEvents).toContainEqual({ tone: 'warning', title: 'चेतावनी' });
+
         await act(async () => {
             tree.unmount();
         });
@@ -192,6 +209,23 @@ describe('Monochrome Frosted Notifications & PermissionModal', () => {
         });
 
         expect(tree.root.findAllByProps({ testID: 'frosted-toast-card' })).toHaveLength(0);
+
+    // Explicit tone & presentation override 140-char heuristic and English text inference
+    const dialogEvents: Array<{ tone: string; title: string }> = [];
+    const { subscribeNotifications } = require('../../services/appNotificationService');
+    const unsub = subscribeNotifications((ev: any) => {
+      if (ev.kind === 'dialog') {
+        dialogEvents.push({ tone: ev.payload.tone, title: ev.payload.title });
+      }
+    });
+    await act(async () => {
+      notifyAlert('चेतावनी', 'अस्थायी संदेश', undefined, {
+        tone: 'warning',
+        presentation: 'dialog',
+      });
+    });
+    unsub();
+    expect(dialogEvents).toContainEqual({ tone: 'warning', title: 'चेतावनी' });
 
         await act(async () => {
             tree.unmount();

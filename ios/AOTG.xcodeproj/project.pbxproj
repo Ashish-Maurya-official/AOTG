@@ -11,6 +11,7 @@
 		13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 13B07FB51A68108700A75B9A /* Images.xcassets */; };
 		761780ED2CA45674006654EE /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 761780EC2CA45674006654EE /* AppDelegate.swift */; };
 		81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */; };
+		BE0000030000000000000001 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = BE0000030000000000000010 /* InfoPlist.strings */; };
 		CA0000010000000000000101 /* AOTGDependencyProvider.mm in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000203 /* AOTGDependencyProvider.mm */; };
 		CA0000010000000000000102 /* CameraPickerPermissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000204 /* CameraPickerPermissions.swift */; };
 		CA0000010000000000000103 /* GalleryStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA0000010000000000000205 /* GalleryStripView.swift */; };
@@ -28,6 +29,11 @@
 		5709B34CF0A7D63546082F79 /* Pods-AOTG.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-AOTG.release.xcconfig"; path = "Target Support Files/Pods-AOTG/Pods-AOTG.release.xcconfig"; sourceTree = "<group>"; };
 		5DCACB8F33CDC322A6C60F78 /* libPods-AOTG.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-AOTG.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		761780EC2CA45674006654EE /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AppDelegate.swift; path = AOTG/AppDelegate.swift; sourceTree = "<group>"; };
+		BE0000010000000000000001 /* Brand.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = Brand.xcconfig; path = AOTG/Generated/Brand.xcconfig; sourceTree = "<group>"; };
+		BE0000030000000000000002 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = AOTG/en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		BE0000030000000000000003 /* hi */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = hi; path = AOTG/hi.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		BE0000030000000000000004 /* es */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = es; path = AOTG/es.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		BE0000030000000000000005 /* ar */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ar; path = AOTG/ar.lproj/InfoPlist.strings; sourceTree = "<group>"; };
 		81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = file.storyboard; name = LaunchScreen.storyboard; path = AOTG/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		CA0000010000000000000201 /* AOTG-Bridging-Header.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "AOTG-Bridging-Header.h"; path = "AOTG/AOTG-Bridging-Header.h"; sourceTree = "<group>"; };
 		CA0000010000000000000202 /* AOTGDependencyProvider.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = AOTGDependencyProvider.h; path = AOTG/AOTGDependencyProvider.h; sourceTree = "<group>"; };
@@ -64,8 +70,10 @@
 				CA0000010000000000000203 /* AOTGDependencyProvider.mm */,
 				CA0000010000000000000301 /* CameraPicker */,
 				13B07FB61A68108700A75B9A /* Info.plist */,
+				BE0000030000000000000010 /* InfoPlist.strings */,
 				81AB9BB72411601600AC10FF /* LaunchScreen.storyboard */,
 				13B07FB81A68108700A75B9A /* PrivacyInfo.xcprivacy */,
+				BE0000010000000000000001 /* Brand.xcconfig */,
 			);
 			name = AOTG;
 			sourceTree = "<group>";
@@ -138,6 +146,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 13B07F931A680F5B00A75B9A /* Build configuration list for PBXNativeTarget "AOTG" */;
 			buildPhases = (
+				BE0000020000000000000001 /* Prepare Brand Assets */,
 				C38B50BA6285516D6DCD4F65 /* [CP] Check Pods Manifest.lock */,
 				13B07F871A680F5B00A75B9A /* Sources */,
 				13B07F8C1A680F5B00A75B9A /* Frameworks */,
@@ -174,6 +183,9 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				hi,
+				es,
+				ar,
 				Base,
 			);
 			mainGroup = 83CBB9F61A601CBA00E9B192;
@@ -193,12 +205,45 @@
 			files = (
 				81AB9BB82411601600AC10FF /* LaunchScreen.storyboard in Resources */,
 				13B07FBF1A68108700A75B9A /* Images.xcassets in Resources */,
+				BE0000030000000000000001 /* InfoPlist.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
 
+/* Begin PBXVariantGroup section */
+		BE0000030000000000000010 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				BE0000030000000000000002 /* en */,
+				BE0000030000000000000003 /* hi */,
+				BE0000030000000000000004 /* es */,
+				BE0000030000000000000005 /* ar */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
 /* Begin PBXShellScriptBuildPhase section */
+		BE0000020000000000000001 /* Prepare Brand Assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../.env.example",
+				"$(SRCROOT)/../scripts/syncBrand.js",
+			);
+			name = "Prepare Brand Assets";
+			outputPaths = (
+				"$(SRCROOT)/AOTG/Generated/Brand.xcconfig",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nif [ -f \"$SRCROOT/.xcode.env\" ]; then . \"$SRCROOT/.xcode.env\"; fi\nif [ -f \"$SRCROOT/.xcode.env.local\" ]; then . \"$SRCROOT/.xcode.env.local\"; fi\nNODE_BIN=\"${NODE_BINARY:-$(command -v node || true)}\"\nif [ -z \"$NODE_BIN\" ] && [ -x /opt/homebrew/bin/node ]; then NODE_BIN=/opt/homebrew/bin/node; fi\nif [ -z \"$NODE_BIN\" ] && [ -x /usr/local/bin/node ]; then NODE_BIN=/usr/local/bin/node; fi\n\"$NODE_BIN\" \"$SRCROOT/../scripts/syncBrand.js\"\n";
+		};
 		00DD1BFF1BD5951E006B06BC /* Bundle React Native code and images */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
@@ -353,6 +398,7 @@
 		};
 		83CBBA201A601CBA00E9B192 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BE0000010000000000000001 /* Brand.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;
@@ -426,6 +472,7 @@
 		};
 		83CBBA211A601CBA00E9B192 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = BE0000010000000000000001 /* Brand.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ANALYZER_LOCALIZABILITY_NONLOCALIZED = YES;

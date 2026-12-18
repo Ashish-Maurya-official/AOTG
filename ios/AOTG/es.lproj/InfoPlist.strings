@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Toma fotos y graba videos para adjuntarlos a un chat.";
+"NSMicrophoneUsageDescription" = "Usa el micrófono para grabar audio con el video.";
+"NSPhotoLibraryUsageDescription" = "Elige fotos y videos para compartir en un chat.";

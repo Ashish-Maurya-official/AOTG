@@ -22,7 +22,8 @@ import { useTheme } from '../theme/ThemeProvider';
 import { BackendType, ModelInfo } from '../store/slices/llmSlice';
 import BrainIcon from '../static/images/SVG/BrainIcon';
 import ImageIcon from '../static/images/SVG/ImageIcon';
-import MicIcon from '../static/images/SVG/MicIcon';
+import AudioWaveformIcon from '../static/images/SVG/AudioWaveformIcon';
+import { isTabletWidth } from '../theme/breakpoints';
 import CpuIcon from '../static/images/SVG/CpuIcon';
 import GpuIcon from '../static/images/SVG/GpuIcon';
 import NpuIcon from '../static/images/SVG/NpuIcon';
@@ -168,7 +169,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
     const isDark = mode === 'dark';
     const insets = useSafeAreaInsets();
     const { width, height } = useWindowDimensions();
-    const isTablet = width >= 768;
+    const isTablet = isTabletWidth(width);
 
     const [displayName, setDisplayName] = useState('');
     const [supportsVision, setSupportsVision] = useState(false);
@@ -485,7 +486,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
                             <View style={[styles.toggleRow, themeStyles.rowSurface]}>
                                 <View style={styles.toggleInfo}>
                                     <View style={styles.toggleTitleRow}>
-                                        <MicIcon color={primaryInk} size={18} />
+                                        <AudioWaveformIcon color={primaryInk} size={18} />
                                         <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
                                             Audio Support
                                         </Text>

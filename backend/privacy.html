@@ -2,20 +2,35 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AOTG privacy policy</title>
+<title>{{BRAND_NAME}} privacy policy</title>
 <style>body{max-width:42rem;margin:auto;padding:2rem 1.25rem;font:1.05rem/1.6 system-ui;color:#182c34}h1,h2{line-height:1.2}h2{font-size:1.25rem;margin-top:2rem}</style>
 <main>
-<h1>AOTG privacy policy</h1>
-<p>Effective 12 December 2026. Contact the AOTG developer at {{CONTACT}} with privacy questions or deletion requests.</p>
-<h2>What stays on your device</h2>
-<p>AOTG runs its language models locally. It stores conversations, selected attachments, transcripts, settings, saved pages, model files and personal memories in app storage. AOTG uses the camera for photos and video and the microphone for video sound and voice interaction. Files selected for import may be copied into app storage.</p>
-<p>Delete conversations individually or purge chats in Settings. Purging chats preserves memories and instructions. Remove these in personalization settings. Delete downloaded models from the model list and saved sources in web settings. Clearing Android app data removes local app data. Original files and exports remain under your control.</p>
-<h2>Voice</h2>
-<p>Hands-free listening uses on-device speech recognition in the background to detect wake phrases. Stop listening using the notification or turn off assistant mode. During Live Talk, if you approve external transcription, your Android speech provider may process microphone audio remotely for that session. The system text-to-speech provider can process reply text according to its own settings. Choose a downloaded voice for local synthesis.</p>
-<h2>Network requests and service providers</h2>
-<p>Model and voice downloads contact hosting services such as Hugging Face and GitHub. Online tools may send queries derived from your conversation to DuckDuckGo, Bing or Brave and request pages and icons from websites. This includes background searches if enabled. Opening a link or loading a remote image contacts its host. These services receive request information such as IP address and URL and apply their own retention policies. Avoid sharing sensitive details in online queries.</p>
-<p>Google ML Kit processes OCR input locally. Google receives SDK diagnostic and usage information including app and device details, identifiers and performance metrics. See <a href="https://developers.google.com/ml-kit/android-data-disclosure">Google's ML Kit disclosures</a>.</p>
-<h2>Reporting AI responses</h2>
-<p>When you select Send report, AOTG sends the displayed reason and edited excerpt over HTTPS to the developer for safety review. No additional chat history, attachments or audio are appended. Remove private details first. Reports receive a random reference and creation time. The private report database schedules deletion after 90 days. For earlier deletion, contact the developer with your reference. Network infrastructure processes connection information to deliver requests.</p>
+<h1>{{BRAND_NAME}} privacy policy</h1>
+<p>Effective 17 December 2026. This policy is published for the {{BRAND_NAME}} app distribution. Contact {{CONTACT}} with privacy questions or deletion requests.</p>
+<p>{{BRAND_NAME}} can run downloaded models on your device. If you use a server, web search or an external speech service, the selected service receives the information it needs to process your request. Data held inside the app stays on your device unless you choose an online feature or share an export; providers you choose apply their own terms and retention policies.</p>
+
+<h2>Chats on this device</h2>
+<p>When using an on-device model, prompts, replies, saved chats, selected attachments, voice transcripts, saved pages, assistant profiles and personalization details (preferred name, background details, custom instructions and saved memories) are stored locally in app storage.</p>
+<p>Temporary chats are kept only in memory while active and are excluded from saved history and backups, although opening attachments or enabled online tools can create temporary cache files or contact external servers.</p>
+<p>You can delete chats individually or delete all saved chats in Settings. Deleting saved chats leaves saved memories, preferred name, custom instructions and profiles intact; remove those separately under Personalization and memory, remove downloaded models under Models and remove saved pages under Online tools. Shared JSON or Markdown exports remain with the recipient. Uninstalling or clearing app data removes local app storage.</p>
+
+<h2>When you choose a server</h2>
+<p>If you turn on a server for chat in Model servers, requests are sent directly to the endpoint you selected (which may run on this device, on your local network or on a remote host). Requests contain your prompt and may include recent chat history, rolling session context, assistant profile instructions and enabled personalization details or memories. Current server connections support text only and do not send image, audio or video attachments.</p>
+
+<h2>Hosting a model on your device</h2>
+<p>On Android, hosting a model runs a plain HTTP OpenAI-compatible server on this device. By default it binds only to loopback (127.0.0.1); enabling local network access binds all interfaces (0.0.0.0) so other devices on your network can reach it. The server checks an access token generated and stored in Android Keystore when available. Stop hosting or replace the access token at any time in Model servers; apps using the old token will lose access. This local HTTP server is not TLS-encrypted.</p>
+
+<h2>Search, websites and images</h2>
+<p>When online tools are enabled, search discovery may send queries derived from your chat to DuckDuckGo, Bing, Brave or Mojeek. Optional providers (Tavily, Brave or Exa) receive search queries when selected with your own API key. If Jina Reader fallback is enabled and a page cannot be read directly, its HTTPS URL may be sent to r.jina.ai. Opening links, fetching saved pages in the background, loading site icons or choosing to load remote images in a message connects directly to those hosts and reveals your IP address and requested URL. Turn online tools or background features off at any time in Settings.</p>
+
+<h2>Voice and camera</h2>
+<p>Hands-free wake listening uses on-device speech recognition in the background to detect enabled wake phrases; stop listening from the notification or Voice and hands-free controls. During Live Talk, audio is processed on device unless you approve an external speech recognition provider for that session. Spoken replies use downloaded Phonon voices on device or your system text-to-speech provider according to device settings.</p>
+<p>Camera and Live Vision process captured photos, video or live frames locally through selected files or vision models and may write temporary files in app cache. Document OCR uses Google ML Kit locally; Google receives SDK diagnostic and usage metrics including app and device identifiers and performance data as described in <a href="https://developers.google.com/ml-kit/android-data-disclosure">Google's ML Kit disclosures</a>.</p>
+
+<h2>Credentials and downloads</h2>
+<p>Downloading models or speech packs contacts hosts such as Hugging Face and GitHub. On Android, saved server API keys, Hugging Face tokens, local server access tokens and optional web search API keys are stored using Android Keystore encryption in private storage.</p>
+
+<h2>Service reports and deletion</h2>
+<p>When a build is connected to the companion service and submits a response report, only the selected reason and edited excerpt are stored, tagged with a random reference and timestamp and scheduled for automatic deletion after 90 days. Contact {{CONTACT}} with a reference ID to request earlier deletion. Data sent to third-party servers, search providers or download hosts is governed by those services.</p>
 </main>
 </html>

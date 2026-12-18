@@ -1,6 +1,6 @@
 import React from 'react';
 import TestRenderer, { act } from 'react-test-renderer';
-import { Alert, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import * as notifications from '../../services/appNotificationService';
 import { saveDocuments, errorCodes } from '@react-native-documents/picker';
 import ModelSelectorModal from '../ModelSelectorModal';

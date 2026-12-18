@@ -262,7 +262,7 @@ describe('ModelSelectorModal direct file path import & existence guard', () => {
       await flushPromises();
     });
 
-    const confirm = mockNotifyAlert.mock.calls.find(([title]) => title === 'Import model');
+    const confirm = mockNotifyAlert.mock.calls.find(([title]) => title === 'Import model?');
     expect(mockPick).not.toHaveBeenCalled();
     await act(async () => {
       await confirm?.[2]?.[1].onPress?.();

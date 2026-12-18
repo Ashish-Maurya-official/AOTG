@@ -241,9 +241,16 @@ internal object AgentToolsRuntime {
                             val msg = safeWebMessage(err, "ERR_FETCH_FAILED")
                             val httpCode = Regex("""Source unavailable \((\d{3})\)""")
                                 .find(msg)?.groupValues?.get(1)?.toIntOrNull()
+                            val errorCode = when {
+                                msg.contains("ERR_CAPTCHA_BLOCKED") -> "ERR_CAPTCHA_BLOCKED"
+                                msg.contains("Rendering cancelled") -> "ERR_RENDER_CANCELLED"
+                                httpCode != null -> "ERR_HTTP_$httpCode"
+                                else -> "ERR_FETCH_FAILED"
+                            }
                             JSONObject()
                                 .put("url", rawUrl)
                                 .put("error", msg)
+                                .put("errorCode", errorCode)
                                 .apply { if (httpCode != null) put("httpStatus", httpCode) }
                         } finally {
                             withContext(NonCancellable) {

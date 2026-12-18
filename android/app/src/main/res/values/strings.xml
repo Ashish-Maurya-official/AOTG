@@ -1,4 +1,3 @@
 <resources>
-    <string name="app_name">AOTG</string>
-    <string name="assistant_tile_label">AOTG Voice</string>
+    <!-- app_name and assistant_tile_label are generated in android/app/src/brandGenerated/res/values/brand_strings.xml -->
 </resources>

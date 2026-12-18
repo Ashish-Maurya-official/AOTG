@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useTheme } from '../../theme/ThemeProvider';
+import { isTabletWidth } from '../../theme/breakpoints';
 
 interface ImageBlockProps {
     uri: string;
@@ -21,7 +22,7 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
     const { colors, mode } = useTheme();
     const isDark = mode === 'dark';
     const { width: windowWidth } = useWindowDimensions();
-    const isTablet = windowWidth >= 768;
+    const isTablet = isTabletWidth(windowWidth);
 
     const [aspectRatio, setAspectRatio] = useState(16 / 10);
     const [loading, setLoading] = useState(true);

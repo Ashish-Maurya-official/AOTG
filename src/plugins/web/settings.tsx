@@ -73,13 +73,36 @@ const WebSettings = memo(() => {
     byokApiKey: '',
     jinaReaderEnabled: false,
   });
+  const [byokKeyDraft, setByokKeyDraft] = useState('');
+  const [byokKeyNotice, setByokKeyNotice] = useState('');
 
   useEffect(() => {
-    loadWebSearchSettings().then(setWebSettings).catch(() => {});
+    loadWebSearchSettings()
+      .then((loaded) => {
+        setWebSettings(loaded);
+        setByokKeyDraft(loaded.byokApiKey || '');
+      })
+      .catch(() => {});
   }, []);
 
   const updateWebSettings = useCallback((patch: Partial<WebSearchSettingsState>) => {
-    saveWebSearchSettings(patch).then(setWebSettings).catch(() => {});
+    saveWebSearchSettings(patch)
+      .then((next) => {
+        setWebSettings(next);
+        if (patch.byokApiKey !== undefined) {
+          if (next.keySaveFailed) {
+            setByokKeyNotice('Couldn’t save API key. Secure storage is unavailable.');
+            notifyAlert('Couldn’t save token', 'Secure storage is unavailable.');
+          } else if (next.byokApiKey) {
+            setByokKeyDraft(next.byokApiKey);
+            setByokKeyNotice('API key stored in encrypted Keystore.');
+          } else {
+            setByokKeyDraft('');
+            setByokKeyNotice('API key removed.');
+          }
+        }
+      })
+      .catch(() => {});
   }, []);
   const textStyle = useMemo(
     () => [styles.text, { color: isDark ? '#A1A1AA' : '#52525B' }],
@@ -233,16 +256,16 @@ const WebSettings = memo(() => {
   return (
     <View style={styles.container}>
       <View style={styles.providerSection}>
-        <Text style={[titleStyle, { marginBottom: 4 }]}>Search Mode & Optional Providers</Text>
+        <Text style={[titleStyle, { marginBottom: 4 }]}>Web search</Text>
         <View style={styles.toggleRow}>
           <View style={styles.sourceMetaCol}>
-            <Text style={titleStyle}>Deep Research by default</Text>
-            <Text style={metaStyle}>Off: fast 5-site search (~2-5s). On: multi-query 100-site crawl.</Text>
+            <Text style={titleStyle}>Deep research</Text>
+            <Text style={metaStyle}>Search more sources and compare results. This can take longer.</Text>
           </View>
           <Pressable
             accessibilityRole="switch"
             accessibilityState={{ checked: webSettings.deepResearchEnabled }}
-            accessibilityLabel="Deep Research by default"
+            accessibilityLabel="Deep research"
             onPress={() => updateWebSettings({ deepResearchEnabled: !webSettings.deepResearchEnabled })}
             style={[
               secondaryActionRowStyle,
@@ -255,13 +278,13 @@ const WebSettings = memo(() => {
         </View>
         <View style={styles.toggleRow}>
           <View style={styles.sourceMetaCol}>
-            <Text style={titleStyle}>r.jina.ai Clean Reader fallback</Text>
-            <Text style={metaStyle}>Fallback markdown extraction if a page blocks direct scraping.</Text>
+            <Text style={titleStyle}>Use Jina Reader</Text>
+            <Text style={metaStyle}>If a page can’t be read directly, send its URL to Jina Reader.</Text>
           </View>
           <Pressable
             accessibilityRole="switch"
             accessibilityState={{ checked: webSettings.jinaReaderEnabled }}
-            accessibilityLabel="r.jina.ai Clean Reader fallback"
+            accessibilityLabel="Use Jina Reader"
             onPress={() => updateWebSettings({ jinaReaderEnabled: !webSettings.jinaReaderEnabled })}
             style={[
               secondaryActionRowStyle,
@@ -272,7 +295,7 @@ const WebSettings = memo(() => {
             </Text>
           </Pressable>
         </View>
-        <Text style={metaStyle}>Optional BYOK Search API (local key, used only for web search):</Text>
+        <Text style={metaStyle}>Search provider · Use your own API key to connect to a provider:</Text>
         <View style={styles.actionLinksRow}>
           {(['none', 'tavily', 'brave', 'exa'] as ByokSearchProvider[]).map(provider => {
             const active = webSettings.byokProvider === provider;
@@ -293,17 +316,48 @@ const WebSettings = memo(() => {
           })}
         </View>
         {webSettings.byokProvider !== 'none' ? (
-          <TextInput
-            accessibilityLabel={`${webSettings.byokProvider} API key`}
-            value={webSettings.byokApiKey}
-            onChangeText={text => updateWebSettings({ byokApiKey: text })}
-            placeholder={`Enter ${webSettings.byokProvider.toUpperCase()} API key`}
-            placeholderTextColor={isDark ? '#71717A' : '#9CA3AF'}
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-            style={inputStyle}
-          />
+          <>
+            <TextInput
+              testID="web-byok-key-input"
+              accessibilityLabel={`${webSettings.byokProvider} API key`}
+              value={byokKeyDraft}
+              onChangeText={(text) => {
+                setByokKeyDraft(text);
+                if (byokKeyNotice) setByokKeyNotice('');
+              }}
+              placeholder={`Enter ${webSettings.byokProvider.toUpperCase()} API key`}
+              placeholderTextColor={isDark ? '#71717A' : '#9CA3AF'}
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              style={inputStyle}
+            />
+            <View style={styles.actionLinksRow}>
+              <Pressable
+                testID="web-byok-save-btn"
+                accessibilityRole="button"
+                accessibilityLabel="Save API key"
+                onPress={() => updateWebSettings({ byokApiKey: byokKeyDraft })}
+                style={secondaryActionRowStyle}>
+                <Text style={secondaryActionTextStyle}>Save API key</Text>
+              </Pressable>
+              {webSettings.byokApiKey ? (
+                <Pressable
+                  testID="web-byok-clear-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel="Remove API key"
+                  onPress={() => updateWebSettings({ byokApiKey: '' })}
+                  style={secondaryActionRowStyle}>
+                  <Text style={secondaryActionTextStyle}>Remove key</Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {byokKeyNotice ? (
+              <Text accessibilityLiveRegion="polite" style={metaStyle}>
+                {byokKeyNotice}
+              </Text>
+            ) : null}
+          </>
         ) : null}
       </View>
 

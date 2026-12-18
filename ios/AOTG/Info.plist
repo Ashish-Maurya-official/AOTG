@@ -7,7 +7,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>AOTG</string>
+	<string>$(BRAND_DISPLAY_NAME)</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -48,13 +48,11 @@
 		<true/>
 	</dict>
 	<key>NSCameraUsageDescription</key>
-	<string>AOTG uses the camera to capture photos and videos for your conversations.</string>
+	<string>Take photos and record videos to attach to a chat.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>AOTG uses the microphone for live voice conversations and video recording.</string>
+	<string>Use the microphone to record sound with video.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>AOTG accesses your photo library so you can attach recent photos and videos.</string>
-	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>AOTG uses on-device speech recognition for live voice conversations.</string>
+	<string>Choose photos and videos to share in a chat.</string>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
 	<key>UIRequiredDeviceCapabilities</key>

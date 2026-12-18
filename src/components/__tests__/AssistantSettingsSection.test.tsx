@@ -171,7 +171,7 @@ describe('AssistantSettingsSection Monochrome Controls', () => {
     });
 
     const text = collectText(tree.root);
-    expect(text).toContain('Hands-Free Assistant Mode');
+    expect(text).toContain('Hands-free mode');
     expect(text).toContain('Wake on "Hey Assistant"');
     expect(text).toContain('Spoken Language');
     expect(text).toContain('Standby Auto-Sleep Timeout');
@@ -214,7 +214,7 @@ describe('AssistantSettingsSection Monochrome Controls', () => {
         </Provider>,
       );
     });
-    expect(collectText(tree.root)).toContain('Hands-Free Assistant Mode');
+    expect(collectText(tree.root)).toContain('Hands-free mode');
 
     // Guard against disabling both wake phrases simultaneously
     const alertSpy = jest.spyOn(Alert, 'alert').mockImplementation(() => {});

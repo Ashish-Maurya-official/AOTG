@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_prompt_title">تشغيل المساعد الصوتي؟</string>
+    <string name="assistant_prompt_message">سيستخدم المساعد الميكروفون للأوامر الصوتية. اضغط على إيقاف في الإشعار لإنهاء الاستماع.</string>
+    <string name="assistant_prompt_start">بدء</string>
+    <string name="tile_subtitle_preparing">جارٍ التحضير</string>
+    <string name="tile_subtitle_active">نشط</string>
+    <string name="tile_subtitle_standby">استعداد</string>
+    <string name="tile_subtitle_off">متوقف</string>
+    <string name="notif_channel_voice">المساعد الصوتي</string>
+    <string name="notif_channel_voice_desc">يبقي الحديث المباشر والاستماع في الخلفية نشطين.</string>
+    <string name="notif_title_voice">المساعد الصوتي</string>
+    <string name="notif_title_live_talk">الحديث المباشر</string>
+    <string name="notif_standby_paused">تم إيقاف الاستعداد مؤقتاً أثناء استخدام تطبيق آخر للميكروفون</string>
+    <string name="notif_listening_wake_generic">جارٍ الاستماع لعبارة التنشيط</string>
+    <string name="notif_preparing_voice">جارٍ تجهيز نموذج الصوت…</string>
+    <string name="notif_mic_muted">الميكروفون مكتوم — اضغط للفتح</string>
+    <string name="notif_state_thinking">يفكر…</string>
+    <string name="notif_state_speaking">يتحدث…</string>
+    <string name="notif_state_listening">يستمع…</string>
+    <string name="notif_action_talk_now">تحدث الآن</string>
+    <string name="notif_action_stop">إيقاف</string>
+    <string name="notif_action_mute">كتم</string>
+    <string name="notif_action_unmute">إلغاء الكتم</string>
+    <string name="notif_action_interrupt">مقاطعة</string>
+    <string name="notif_channel_web_tools">أدوات الويب في الخلفية</string>
+    <string name="notif_channel_web_tools_desc">يشغّل البحث على الويب أثناء جلسات الصوت في الخلفية.</string>
+    <string name="notif_web_search_title">البحث على الويب</string>
+    <string name="notif_web_search_subtitle">استخدام الأدوات المتصلة…</string>
+    <string name="notif_web_search_cancel">إلغاء البحث</string>
+    <string name="notif_download_complete_fmt">اكتمل التنزيل · %s</string>
+</resources>

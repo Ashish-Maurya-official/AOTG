@@ -1,15 +1,15 @@
 """
-AOTG companion backend.
+Companion web & privacy service for the local AI assistant app.
 
-The AOTG app itself runs fully on-device (LiteRT-LM inference + Android
-accessibility agent), so it does not depend on this server for its core
-features. This lightweight FastAPI service exists to satisfy the Emergent
-full-stack deploy contract (build reads backend/.env, the service must bind
-0.0.0.0:8001, expose /api routes for the health check, and connect to MongoDB
-for the migrate step). It is a clean place to add future sync/telemetry
-endpoints without touching the mobile app's on-device logic.
+Core assistant capabilities run directly on the mobile device (LiteRT-LM chat
+and vision inference, local document RAG, Live Voice, and on-device web tools),
+so the app works without relying on this backend. When configured via
+`PUBLIC_API_ORIGIN`, this FastAPI service hosts the public privacy policy page
+(`/privacy`) alongside standard `/api/` health and status routes backed by
+MongoDB.
 """
 
+import json
 import os
 import logging
 from html import escape
@@ -29,6 +29,28 @@ from motor.motor_asyncio import AsyncIOMotorClient
 # ── Environment ──────────────────────────────────────────────────────────────
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
+
+def _load_public_brand_defaults() -> dict[str, str]:
+    brand_file = ROOT_DIR / "generated" / "brand.json"
+    if not brand_file.exists():
+        return {}
+    try:
+        parsed = json.loads(brand_file.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+_BRAND_DEFAULTS = _load_public_brand_defaults()
+BRAND_NAME = (
+    os.getenv("BRAND_NAME")
+    or str(_BRAND_DEFAULTS.get("brand_name") or "")
+    or "Assistant"
+).strip()
+PRIVACY_CONTACT_EMAIL = (
+    os.getenv("PRIVACY_CONTACT_EMAIL")
+    or os.getenv("AOTG_PRIVACY_EMAIL")
+    or str(_BRAND_DEFAULTS.get("privacy_contact_email") or "")
+).strip()
 
 MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
@@ -60,7 +82,7 @@ async def lifespan(_app: FastAPI):
             logger.info("MongoDB connection closed")
 
 
-app = FastAPI(title="AOTG Backend", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title=f"{BRAND_NAME} Backend", version="1.0.0", lifespan=lifespan)
 
 # All API routes are served under /api to match the Kubernetes ingress rules.
 api = APIRouter(prefix="/api")
@@ -105,14 +127,20 @@ async def report_response(report: ResponseReport):
 
 @api.get("/privacy", response_class=HTMLResponse)
 async def privacy():
-    contact = escape(os.getenv("AOTG_PRIVACY_EMAIL", "privacy@example.invalid"))
-    return (ROOT_DIR / "privacy.html").read_text(encoding="utf-8").replace("{{CONTACT}}", contact)
+    escaped_brand = escape(BRAND_NAME)
+    contact = escape(PRIVACY_CONTACT_EMAIL) if PRIVACY_CONTACT_EMAIL else "the privacy contact listed in the app distribution page"
+    return (
+        (ROOT_DIR / "privacy.html")
+        .read_text(encoding="utf-8")
+        .replace("{{BRAND_NAME}}", escaped_brand)
+        .replace("{{CONTACT}}", contact)
+    )
 
 
 # ── Routes ───────────────────────────────────────────────────────────────────
 @api.get("/")
 async def root():
-    return {"message": "AOTG backend is running", "status": "ok"}
+    return {"message": f"{BRAND_NAME} backend is running", "status": "ok"}
 
 
 @api.get("/health")

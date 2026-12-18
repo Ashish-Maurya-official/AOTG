@@ -77,6 +77,15 @@ yarn-error.log
 .env
 .env.*
 *.env
+!.env.example
+
+# Generated brand outputs (created from root .env / .env.example via scripts/syncBrand.js)
+src/branding/generated/
+android/app/src/brandGenerated/
+ios/AOTG/Generated/
+ios/AOTG/Images.xcassets/LaunchLogo.imageset/
+backend/generated/
+
 credentials.json
 *.pem
 *.key

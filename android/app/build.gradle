@@ -81,10 +81,44 @@ def useLocalInstall = !hasUploadKey && !providers.gradleProperty("android.inject
  */
 def jscFlavor = 'io.github.react-native-community:jsc-android:2026004.+'
 
+def findNodeExecutable = {
+    def explicit = providers.environmentVariable("NODE_BINARY").orNull
+    if (explicit && file(explicit).canExecute()) return explicit
+    def candidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node", "node"]
+    return candidates.find { it == "node" || file(it).canExecute() } ?: "node"
+}
+def brandScriptFile = file("../../scripts/syncBrand.js")
+if (!file("src/brandGenerated/res/values/brand_strings.xml").exists()) {
+    providers.exec {
+        workingDir = file("../..")
+        commandLine findNodeExecutable(), brandScriptFile.absolutePath, "--quiet"
+    }.result.get()
+}
+
+tasks.register("prepareBrand", Exec) {
+    workingDir = file("../..")
+    commandLine findNodeExecutable(), brandScriptFile.absolutePath
+}
+
+afterEvaluate {
+    tasks.named("preBuild").configure {
+        dependsOn("prepareBrand")
+    }
+    tasks.matching { it.name.startsWith("createBundle") }.configureEach {
+        dependsOn("prepareBrand")
+    }
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
+
+    sourceSets {
+        main {
+            res.srcDirs += ['src/brandGenerated/res']
+        }
+    }
 
     namespace "com.ashish.technologies.aotg"
     compileOptions {

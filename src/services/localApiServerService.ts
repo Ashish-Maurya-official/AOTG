@@ -40,25 +40,46 @@ export function generateRandomApiToken(): string {
   return out;
 }
 
-export async function getOrCreateLocalApiToken(): Promise<string> {
+export interface LocalApiTokenResult {
+  token: string;
+  persistedInKeystore: boolean;
+}
+
+export async function getOrCreateLocalApiTokenWithStatus(): Promise<LocalApiTokenResult> {
   const storage = getMemStorage();
   if (storage && typeof storage.getSecureToken === 'function' && typeof storage.saveSecureToken === 'function') {
     const existing = await storage.getSecureToken(LOCAL_API_TOKEN_KEY).catch(() => '');
-    if (existing && existing.trim()) return existing.trim();
+    if (existing && existing.trim()) {
+      return { token: existing.trim(), persistedInKeystore: true };
+    }
     const fresh = generateRandomApiToken();
-    await storage.saveSecureToken(LOCAL_API_TOKEN_KEY, fresh).catch(() => {});
-    return fresh;
+    const saved = await storage.saveSecureToken(LOCAL_API_TOKEN_KEY, fresh).catch(() => false);
+    return { token: saved ? fresh : '', persistedInKeystore: Boolean(saved) };
   }
+  return { token: '', persistedInKeystore: false };
+}
+
+export async function getOrCreateLocalApiToken(): Promise<string> {
+  const res = await getOrCreateLocalApiTokenWithStatus();
+  if (res.token) return res.token;
   return generateRandomApiToken();
 }
 
-export async function rotateLocalApiToken(): Promise<string> {
+export async function rotateLocalApiTokenWithStatus(): Promise<LocalApiTokenResult> {
   const fresh = generateRandomApiToken();
   const storage = getMemStorage();
   if (storage && typeof storage.saveSecureToken === 'function') {
-    await storage.saveSecureToken(LOCAL_API_TOKEN_KEY, fresh).catch(() => {});
+    const saved = await storage.saveSecureToken(LOCAL_API_TOKEN_KEY, fresh).catch(() => false);
+    if (saved) {
+      return { token: fresh, persistedInKeystore: true };
+    }
   }
-  return fresh;
+  return { token: '', persistedInKeystore: false };
+}
+
+export async function rotateLocalApiToken(): Promise<string> {
+  const res = await rotateLocalApiTokenWithStatus();
+  return res.token || generateRandomApiToken();
 }
 
 export async function loadLocalApiServerConfig(): Promise<LocalApiServerConfig> {
@@ -95,10 +116,14 @@ export async function startLocalApiServer(
 ): Promise<LocalServerStatusResult> {
   const nativeLlm = getNativeLlm();
   if (!isLocalServerSupported() || !nativeLlm?.startLocalServer) {
-    throw new Error('Local OpenAI server is currently supported on native Android builds.');
+    throw new Error('Local HTTP server requires native Android support.');
+  }
+  const cleanToken = token.trim();
+  if (!cleanToken) {
+    throw new Error('An access token could not be stored securely. Check device Keystore availability.');
   }
   await saveLocalApiServerConfig(cfg);
-  return nativeLlm.startLocalServer(cfg.port, cfg.allowLan, token);
+  return nativeLlm.startLocalServer(cfg.port, cfg.allowLan, cleanToken);
 }
 
 export async function stopLocalApiServer(): Promise<boolean> {

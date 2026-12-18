@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="assistant_prompt_title">वॉइस असिस्टेंट शुरू करें?</string>
+    <string name="assistant_prompt_message">असिस्टेंट वॉइस कमांड के लिए आपके माइक्रोफ़ोन का उपयोग करेगा। सुनना बंद करने के लिए सूचना में रोकें पर टैप करें।</string>
+    <string name="assistant_prompt_start">शुरू करें</string>
+    <string name="tile_subtitle_preparing">तैयारी हो रही है</string>
+    <string name="tile_subtitle_active">सक्रिय</string>
+    <string name="tile_subtitle_standby">स्टैंडबाय</string>
+    <string name="tile_subtitle_off">बंद</string>
+    <string name="notif_channel_voice">वॉइस असिस्टेंट</string>
+    <string name="notif_channel_voice_desc">बैकग्राउंड में लाइव टॉक और वेक-वर्ड सक्रिय रखता है।</string>
+    <string name="notif_title_voice">वॉइस असिस्टेंट</string>
+    <string name="notif_title_live_talk">लाइव टॉक</string>
+    <string name="notif_standby_paused">जब कोई अन्य ऐप माइक का उपयोग कर रहा हो तब स्टैंडबाय रुका हुआ है</string>
+    <string name="notif_listening_wake_generic">वेक वाक्यांश सुन रहा है</string>
+    <string name="notif_preparing_voice">वॉइस मॉडल तैयार हो रहा है…</string>
+    <string name="notif_mic_muted">माइक्रोफ़ोन म्यूट है — खोलने के लिए टैप करें</string>
+    <string name="notif_state_thinking">सोच रहा है…</string>
+    <string name="notif_state_speaking">बोल रहा है…</string>
+    <string name="notif_state_listening">सुन रहा है…</string>
+    <string name="notif_action_talk_now">अभी बोलें</string>
+    <string name="notif_action_stop">रोकें</string>
+    <string name="notif_action_mute">म्यूट</string>
+    <string name="notif_action_unmute">अनम्यूट</string>
+    <string name="notif_action_interrupt">रोकें</string>
+    <string name="notif_channel_web_tools">बैकग्राउंड वेब टूल्स</string>
+    <string name="notif_channel_web_tools_desc">बैकग्राउंड वॉइस सत्रों के दौरान वेब खोज चलाता है।</string>
+    <string name="notif_web_search_title">वेब पर खोजा जा रहा है</string>
+    <string name="notif_web_search_subtitle">ऑनलाइन टूल्स का उपयोग हो रहा है…</string>
+    <string name="notif_web_search_cancel">खोज रद्द करें</string>
+    <string name="notif_download_complete_fmt">डाउनलोड पूरा · %s</string>
+</resources>

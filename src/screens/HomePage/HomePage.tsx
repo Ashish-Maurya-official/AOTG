@@ -30,9 +30,10 @@ import {
 } from 'react-native';
 import { useSelector, useDispatch } from 'react-redux';
 import { useTheme } from '../../theme/ThemeProvider';
+import { isTabletWidth } from '../../theme/breakpoints';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RootState } from '../../store/store';
-import MicIcon from '../../static/images/SVG/MicIcon';
+import AudioWaveformIcon from '../../static/images/SVG/AudioWaveformIcon';
 import MicrophoneIcon from '../../static/images/SVG/MicrophoneIcon';
 import LiveIcon from '../../static/images/SVG/LiveIcon';
 import {
@@ -102,12 +103,12 @@ import {
     subscribeToolsEnabled,
 } from '../../agentCore/toolRuntime';
 import {
-    BUILT_IN_PALS,
-    buildPalEffectiveSystemPrompt,
-    resolveActivePal,
-    selectPal,
-    type PalPreset,
-} from '../../store/slices/palSlice';
+    BUILT_IN_ASSISTANT_PROFILES,
+    buildAssistantEffectiveSystemPrompt,
+    resolveActiveAssistantProfile,
+    setActiveAssistantProfile,
+    type AssistantProfile,
+} from '../../store/slices/assistantProfilesSlice';
 import WelcomeOnboardingModal, { loadOnboardingCompleted } from '../../components/WelcomeOnboardingModal';
 import { parseAotgDeepLink } from '../../services/deepLinkService';
 import { assessModelMemoryFit, type MemoryFitLevel } from '../../services/memory/memoryBudget';
@@ -125,6 +126,7 @@ import {
 import { extractSourceHost, mergeUniqueSources, splitSourceFooter } from '../../agentCore/sourceFooter';
 import type { EvidenceSource, TaskStageKind, ToolActivity, ToolProgressUpdate } from '../../agentCore/types';
 import PermissionModal from '../../components/PermissionModal';
+import BrandLogo from '../../components/BrandLogo';
 import { confirmOnlineTools } from '../../services/onlineConsent';
 import useLLM from '../../hooks/useLLM';
 import useLiveAudio from '../../hooks/useLiveAudio';
@@ -164,8 +166,9 @@ import {
     ChatMessage,
     ChatSession,
     clearIncognitoSessions,
-    deriveSessionTitle,
+    deriveSessionTitleInfo,
     isIncognitoSessionId,
+    isUntitledSession,
     loadSessionById,
     saveSession,
     loadActiveSessionId,
@@ -199,7 +202,7 @@ import KeyEvent from 'react-native-keyevent';
 import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon } from '../../components/SharedIcons';
 
 const { width, height: windowHeight } = Dimensions.get('window');
-const isTablet = width >= 768;
+const isTablet = isTabletWidth(width);
 const BANNER_SHEEN_START = { x: 0.5, y: 0 };
 const BANNER_SHEEN_END = { x: 0.5, y: 1 };
 
@@ -751,7 +754,7 @@ const HomePage = ({
     const insets = useSafeAreaInsets();
     const dispatch = useDispatch();
     const { width: windowWidth } = useWindowDimensions();
-    const isWideLayout = windowWidth >= 768;
+    const isWideLayout = isTabletWidth(windowWidth);
     const { isRtl, t } = useAppTranslation();
 
     // Redux LLM Model State
@@ -783,17 +786,21 @@ const HomePage = ({
         useSelector((state: RootState) => state.personalization) ?? DEFAULT_PERSONALIZATION_STATE;
     const personalizationRef = useRef<UserPersonalizationState>(personalization);
     personalizationRef.current = personalization;
-    const palState = useSelector((state: RootState) => state.pal) ?? {
+    const assistantProfilesState = useSelector((state: RootState) => state.pal) ?? {
         activePalId: 'pal_default',
-        customPals: [] as PalPreset[],
+        customPals: [] as AssistantProfile[],
         hydrated: false,
     };
-    const activePal = useMemo(
-        () => resolveActivePal(palState.activePalId, palState.customPals),
-        [palState.activePalId, palState.customPals],
+    const activeAssistantProfile = useMemo(
+        () =>
+            resolveActiveAssistantProfile(
+                assistantProfilesState.activePalId,
+                assistantProfilesState.customPals,
+            ),
+        [assistantProfilesState.activePalId, assistantProfilesState.customPals],
     );
-    const activePalRef = useRef(activePal);
-    activePalRef.current = activePal;
+    const activeAssistantProfileRef = useRef(activeAssistantProfile);
+    activeAssistantProfileRef.current = activeAssistantProfile;
     const currentStatus =
         modelStatuses[selectedModelId]?.status || 'not_downloaded';
 
@@ -934,11 +941,13 @@ const HomePage = ({
                                 AVAILABLE_MODELS[0];
                             const canNativeTools = Boolean(activeModel?.supportsFunctionCalling);
                             const maxHistoryTokens = Math.min(Math.floor(prefs.contextCap * 0.35), 1600);
-                            const persSummaryRaw = formatPersonalizationContext(persState, 420);
-                            const palPrompt = activePalRef.current?.systemPrompt?.trim();
-                            const persSummary = [
-                                persSummaryRaw,
-                                palPrompt ? `Assistant profile (${activePalRef.current.name}): ${palPrompt}` : '',
+                            const personalizationSummaryBase = formatPersonalizationContext(persState, 420);
+                            const profileInstruction = activeAssistantProfileRef.current?.systemPrompt?.trim();
+                            const personalizationContext = [
+                                personalizationSummaryBase,
+                                profileInstruction
+                                    ? `Assistant profile (${activeAssistantProfileRef.current.name}): ${profileInstruction}`
+                                    : '',
                             ]
                                 .filter(Boolean)
                                 .join('\n');
@@ -948,13 +957,15 @@ const HomePage = ({
                                 toolsEnabled: canNativeTools,
                                 prefs: {
                                     responseTone: prefs.responseTone,
-                                    ...(persSummary ? { personalizationSummary: persSummary } : {}),
+                                    ...(personalizationContext
+                                        ? { personalizationSummary: personalizationContext }
+                                        : {}),
                                 },
                                 sessionSummary: session.rollingSummary,
                             });
                             const ok = await LLMService.rehydrateConversation(prepareChatHistory(session.messages).history, sys, {
                                 enableThinking: prefs.thinkingEnabled,
-                                temperature: activePalRef.current?.temperature ?? prefs.temperature,
+                                temperature: activeAssistantProfileRef.current?.temperature ?? prefs.temperature,
                                 topK: prefs.topK ?? undefined,
                                 topP: prefs.topP ?? undefined,
                                 enableTools: canNativeTools,
@@ -969,12 +980,12 @@ const HomePage = ({
                                     calendarDate: getLocalCalendarDateKey(nowHydrate),
                                     toolsEnabled: canNativeTools,
                                     useThinking: prefs.thinkingEnabled,
-                                    temperature: activePalRef.current?.temperature ?? prefs.temperature,
+                                    temperature: activeAssistantProfileRef.current?.temperature ?? prefs.temperature,
                                     topK: prefs.topK ?? null,
                                     topP: prefs.topP ?? null,
                                     responseTone: prefs.responseTone,
                                     personalizationKey: getPersonalizationDigest(persState),
-                                    palId: activePalRef.current.id,
+                                    palId: activeAssistantProfileRef.current.id,
                                     sessionId: session.id,
                                     epoch: postUsage?.epoch,
                                 };
@@ -1038,7 +1049,7 @@ const HomePage = ({
         return 'GPU';
     }, [activeBackend, preferredBackend, selectedModel]);
 
-    const remoteActiveInfo = useMemo(() => {
+    const activeServerConnection = useMemo(() => {
         if (
             !remoteServerState?.enabled ||
             !remoteServerState.activeProfileId ||
@@ -1585,10 +1596,11 @@ const HomePage = ({
         }
         if (nextIncognito) {
             showAppToast({
-                title: 'Incognito Chat',
-                message: 'Nothing in this chat is saved to disk.',
+                title: 'Temporary chat',
+                message:
+                    'This chat won’t appear in your history. Attachments and enabled online services may still create temporary files or contact servers.',
                 tone: 'info',
-                durationMs: 2200,
+                durationMs: 2800,
             });
         }
     }, [isGenerating, stopGeneration, resetStreamedText, currentStatus, inputHeightAnim, discardDraftTempFile]);
@@ -1640,9 +1652,14 @@ const HomePage = ({
                 const now = new Date();
                 const maxHistoryTokens = Math.min(Math.floor((inferencePrefs.contextCap || 4096) * 0.35), 1600);
                 const persState = personalizationRef.current;
-                const persSummaryRaw = formatPersonalizationContext(persState, 420);
-                const palPrompt = activePalRef.current?.systemPrompt?.trim();
-                const persSummary = [persSummaryRaw, palPrompt ? `Assistant profile (${activePalRef.current.name}): ${palPrompt}` : '']
+                const personalizationSummaryBase = formatPersonalizationContext(persState, 420);
+                const profileInstruction = activeAssistantProfileRef.current?.systemPrompt?.trim();
+                const personalizationContext = [
+                    personalizationSummaryBase,
+                    profileInstruction
+                        ? `Assistant profile (${activeAssistantProfileRef.current.name}): ${profileInstruction}`
+                        : '',
+                ]
                     .filter(Boolean)
                     .join('\n');
                 const sys = buildSystemPrompt('chat_direct', {
@@ -1650,13 +1667,13 @@ const HomePage = ({
                     toolsEnabled: canUseTools,
                     prefs: {
                         responseTone: inferencePrefs.responseTone,
-                        ...(persSummary ? { personalizationSummary: persSummary } : {}),
+                        ...(personalizationContext ? { personalizationSummary: personalizationContext } : {}),
                     },
                     sessionSummary: found.rollingSummary,
                 });
                 const ok = await LLMService.rehydrateConversation(prepareChatHistory(found.messages || []).history, sys, {
                     enableThinking: useThinking,
-                    temperature: activePalRef.current?.temperature ?? inferencePrefs.temperature,
+                    temperature: activeAssistantProfileRef.current?.temperature ?? inferencePrefs.temperature,
                     topK: inferencePrefs.topK ?? undefined,
                     topP: inferencePrefs.topP ?? undefined,
                     enableTools: canUseTools,
@@ -1671,12 +1688,12 @@ const HomePage = ({
                         calendarDate: getLocalCalendarDateKey(now),
                         toolsEnabled: canUseTools,
                         useThinking,
-                        temperature: activePalRef.current?.temperature ?? inferencePrefs.temperature,
+                        temperature: activeAssistantProfileRef.current?.temperature ?? inferencePrefs.temperature,
                         topK: inferencePrefs.topK ?? null,
                         topP: inferencePrefs.topP ?? null,
                         responseTone: inferencePrefs.responseTone,
                         personalizationKey: getPersonalizationDigest(persState),
-                        palId: activePalRef.current.id,
+                        palId: activeAssistantProfileRef.current.id,
                         sessionId: found.id,
                         epoch: postUsage?.epoch,
                     };
@@ -1945,7 +1962,7 @@ const HomePage = ({
             if (!parsed) return;
             if (parsed.kind === 'chat') {
                 if (parsed.palId) {
-                    dispatch(selectPal(parsed.palId));
+                    dispatch(setActiveAssistantProfile(parsed.palId));
                 }
                 if (parsed.prompt) {
                     setInputText(parsed.prompt);
@@ -2114,8 +2131,8 @@ const HomePage = ({
 
             if (fileSize > MAX_FILE_SIZE_BYTES) {
                 notifyAlert(
-                    'File Too Large',
-                    `"${file.name}" is ${(fileSize / (1024 * 1024)).toFixed(1)} MB. Maximum allowed is 50 MB.`,
+                    'File too large',
+                    `Choose a file no larger than 50 MB. "${file.name}" is ${(fileSize / (1024 * 1024)).toFixed(1)} MB.`,
                     [{ text: 'OK' }]
                 );
                 return;
@@ -2158,7 +2175,7 @@ const HomePage = ({
         } catch (err: any) {
             if (isErrorWithCode(err) && err.code === errorCodes.OPERATION_CANCELED) return;
             console.error('[HomePage] handlePickFile error:', err);
-            notifyAlert('Error', 'Could not pick file. Please try again.', [{ text: 'OK' }]);
+            notifyAlert('Couldn’t attach file', 'Try selecting the file again.', [{ text: 'OK' }]);
         }
     }, [animateInputHeight, discardDraftTempFile]);
 
@@ -2274,7 +2291,8 @@ const HomePage = ({
             msgText: string,
             customId?: string,
             toolActivity?: ToolActivity,
-            metrics?: MessageMetrics
+            metrics?: MessageMetrics,
+            isError?: boolean
         ) => Promise<void>;
         personalizationOverride?: UserPersonalizationState;
         skipAutoMemory?: boolean;
@@ -2295,8 +2313,13 @@ const HomePage = ({
         const turnSeq = ++activeTurnSeqRef.current;
         const isSuperseded = () => activeTurnSeqRef.current !== turnSeq;
         // Keep app notices visible without counting them as answers in future prompts.
-        const appendAssistantMessage = (text: string, id = `${assistantMsgId}-failed-warn`, activity?: ToolActivity) =>
-            saveReply(text, id, activity);
+        const appendAssistantMessage = (
+            text: string,
+            id = `${assistantMsgId}-failed-warn`,
+            activity?: ToolActivity,
+            metrics?: MessageMetrics,
+            isError = id.endsWith('-failed-warn')
+        ) => saveReply(text, id, activity, metrics, isError);
         isTurnInFlightRef.current = true;
         setStreamingAssistantId(assistantMsgId);
         resetStreamedText();
@@ -2311,16 +2334,16 @@ const HomePage = ({
         const isVideoAttachment = !!attachment && isVideoAttachmentData(attachment);
         const isDocumentAttachment = !!attachment && !isImageAttachment && !isAudioAttachment && !isVideoAttachment;
 
-        if (remoteActiveInfo && !modelOverride) {
+        if (activeServerConnection && !modelOverride) {
             if (isImageAttachment || isAudioAttachment || isVideoAttachment) {
                 await appendAssistantMessage(
-                    'Remote OpenAI server mode currently supports text conversations. Disable the remote endpoint or switch back to a local model for image, audio, or video inputs.'
+                    'This connection supports text only. Choose an on-device model that supports this attachment.'
                 );
                 return;
             }
             activeTurnModelMetaRef.current = {
-                modelName: remoteActiveInfo.modelId,
-                backend: remoteActiveInfo.profileName,
+                modelName: activeServerConnection.modelId,
+                backend: activeServerConnection.profileName,
             };
             const turnController = new AbortController();
             turnAbortControllerRef.current = turnController;
@@ -2332,14 +2355,18 @@ const HomePage = ({
             dispatch(setIsGenerating(true));
 
             try {
-                const currentPal = activePalRef.current;
+                const activeProfile = activeAssistantProfileRef.current;
                 const activePersonalization = personalizationOverride ?? personalizationRef.current;
-                const rawPersSummary = formatPersonalizationContext(activePersonalization, 420);
-                const effectivePalPrompt = currentPal ? buildPalEffectiveSystemPrompt(currentPal) : '';
-                const palInstruction = effectivePalPrompt
-                    ? `Assistant profile (${currentPal.name}): ${effectivePalPrompt}`
+                const personalizationSummaryBase = formatPersonalizationContext(activePersonalization, 420);
+                const effectiveProfilePrompt = activeProfile
+                    ? buildAssistantEffectiveSystemPrompt(activeProfile)
                     : '';
-                const personalizationSummary = [rawPersSummary, palInstruction].filter(Boolean).join('\n');
+                const profileInstruction = effectiveProfilePrompt
+                    ? `Assistant profile (${activeProfile.name}): ${effectiveProfilePrompt}`
+                    : '';
+                const personalizationSummary = [personalizationSummaryBase, profileInstruction]
+                    .filter(Boolean)
+                    .join('\n');
                 const recent = prepareChatHistory(priorMessages);
                 const plan = planChatTurn(
                     {
@@ -2366,15 +2393,15 @@ const HomePage = ({
                     })),
                     { role: 'user', content: plan.prompt || query },
                 ];
-                const apiKey = await loadRemoteServerApiKey(remoteActiveInfo.profileId).catch(() => '');
+                const apiKey = await loadRemoteServerApiKey(activeServerConnection.profileId).catch(() => '');
                 const result = await streamRemoteChatCompletion({
-                    baseUrl: remoteActiveInfo.baseUrl,
+                    baseUrl: activeServerConnection.baseUrl,
                     apiKey,
-                    model: remoteActiveInfo.modelId,
+                    model: activeServerConnection.modelId,
                     messages: openAiMessages,
-                    temperature: currentPal?.temperature ?? inferencePrefs.temperature,
-                    topP: currentPal?.topP ?? inferencePrefs.topP ?? null,
-                    topK: currentPal?.topK ?? inferencePrefs.topK ?? null,
+                    temperature: activeProfile?.temperature ?? inferencePrefs.temperature,
+                    topP: activeProfile?.topP ?? inferencePrefs.topP ?? null,
+                    topK: activeProfile?.topK ?? inferencePrefs.topK ?? null,
                     signal: turnController.signal,
                     onToken: (delta) => {
                         if (isSuperseded()) return;
@@ -2413,7 +2440,11 @@ const HomePage = ({
                 await appendAssistantMessage(
                     streamedTextRef.current ||
                     remoteErr?.message ||
-                    'Could not complete request on remote OpenAI server.',
+                    'Couldn’t complete the request on this server. Check your connection and try again.',
+                    `${assistantMsgId}-failed-warn`,
+                    undefined,
+                    undefined,
+                    !streamedTextRef.current,
                 );
                 return;
             } finally {
@@ -2464,14 +2495,14 @@ const HomePage = ({
 
         if (isImageAttachment && !modelSupportsVision) {
             await appendAssistantMessage(
-                `"${turnModel.name}" doesn't support image input. Please select a vision-capable model to process images, or send a text-only message.`
+                `${turnModel.name} can’t read images. Choose a model with image support or remove the image.`
             );
             return;
         }
 
         if (isAudioAttachment && !modelSupportsAudio) {
             await appendAssistantMessage(
-                `"${turnModel.name}" doesn't support audio input. Please select an audio-capable model (e.g. Gemma 4) to process audio files, or send a text-only message.`
+                `${turnModel.name} can’t read audio. Choose a model with audio support or remove the audio file.`
             );
             return;
         }
@@ -2489,13 +2520,13 @@ const HomePage = ({
                     ? allModels.find((m) => m.id === loadingModelId)?.name || turnModel.name
                     : turnModel.name;
                 await appendAssistantMessage(
-                    `"${activeLoadingModel}" is still loading. Please wait a moment and send your message again.`
+                    `${activeLoadingModel} is still loading. Send your message again when it’s ready.`
                 );
                 return;
             }
             if (turnModelStatus !== 'downloaded') {
                 await appendAssistantMessage(
-                    `"${turnModel.name}" isn't downloaded yet. Open the model selector (top-right) to download and load it before chatting.`
+                    `${turnModel.name} isn’t downloaded yet. Open Models to download it before chatting.`
                 );
                 setIsModelModalVisible(true);
                 return;
@@ -2516,7 +2547,7 @@ const HomePage = ({
                         dispatch(deleteModel(turnModel.id));
                     }
                     await appendAssistantMessage(
-                        `"${turnModel.name}" could not be found at ${modelPath}. It may have been moved or deleted from device storage. Please import or download it again.`
+                        `Model file not found. Import or download ${turnModel.name} again.`
                     );
                     setIsModelModalVisible(true);
                     return;
@@ -2606,19 +2637,23 @@ const HomePage = ({
         const isSessionIncognito = Boolean(
             isIncognitoModeRef.current || (sessionId && isIncognitoSessionId?.(sessionId)),
         );
-        const currentPal = activePalRef.current;
-        const effectiveTemperature = currentPal?.temperature ?? inferencePrefs.temperature;
-        const effectiveTopK = currentPal?.topK ?? inferencePrefs.topK ?? null;
-        const effectiveTopP = currentPal?.topP ?? inferencePrefs.topP ?? null;
-        const effectiveThinking = currentPal?.thinkingEnabled ?? useThinking;
+        const activeProfile = activeAssistantProfileRef.current;
+        const effectiveTemperature = activeProfile?.temperature ?? inferencePrefs.temperature;
+        const effectiveTopK = activeProfile?.topK ?? inferencePrefs.topK ?? null;
+        const effectiveTopP = activeProfile?.topP ?? inferencePrefs.topP ?? null;
+        const effectiveThinking = activeProfile?.thinkingEnabled ?? useThinking;
         const activePersonalization = personalizationOverride ?? personalizationRef.current;
         const personalizationKey = getPersonalizationDigest(activePersonalization);
-        const rawPersSummary = formatPersonalizationContext(activePersonalization, 420);
-        const effectivePalPrompt = currentPal ? buildPalEffectiveSystemPrompt(currentPal) : '';
-        const palInstruction = effectivePalPrompt
-            ? `Assistant profile (${currentPal.name}): ${effectivePalPrompt}`
+        const personalizationSummaryBase = formatPersonalizationContext(activePersonalization, 420);
+        const effectiveProfilePrompt = activeProfile
+            ? buildAssistantEffectiveSystemPrompt(activeProfile)
             : '';
-        const personalizationSummary = [rawPersSummary, palInstruction].filter(Boolean).join('\n');
+        const profileInstruction = effectiveProfilePrompt
+            ? `Assistant profile (${activeProfile.name}): ${effectiveProfilePrompt}`
+            : '';
+        const personalizationSummary = [personalizationSummaryBase, profileInstruction]
+            .filter(Boolean)
+            .join('\n');
         const promptPrefs: PromptPrefs = {
             responseTone: inferencePrefs.responseTone,
             ...(personalizationSummary ? { personalizationSummary } : {}),
@@ -3143,7 +3178,7 @@ const HomePage = ({
                     (meta.topP ?? null) !== effectiveTopP ||
                     meta.responseTone !== inferencePrefs.responseTone ||
                     meta.personalizationKey !== personalizationKey ||
-                    meta.palId !== (currentPal?.id || 'pal_default') ||
+                    meta.palId !== (activeProfile?.id || 'pal_default') ||
                     (liveUsageBefore?.epoch != null && meta.epoch !== liveUsageBefore.epoch) ||
                     decision.stage !== 'stage0';
 
@@ -3155,7 +3190,7 @@ const HomePage = ({
                         toolsEnabled: canUseModelTools, useThinking: effectiveThinking, temperature: effectiveTemperature,
                         topK: effectiveTopK, topP: effectiveTopP,
                         responseTone: inferencePrefs.responseTone, personalizationKey,
-                        palId: currentPal?.id || 'pal_default',
+                        palId: activeProfile?.id || 'pal_default',
                         sessionId,
                         epoch: liveUsageAfter?.epoch,
                     };
@@ -3342,9 +3377,11 @@ const HomePage = ({
             await appendAssistantMessage(
                 streamedTextRef.current ||
                 err?.message ||
-                'Error: Could not generate a response on device. Please try again.',
+                'Couldn’t generate a reply. Try again.',
                 undefined,
-                lastTool && lastTool.state !== 'idle' ? lastTool : undefined
+                lastTool && lastTool.state !== 'idle' ? lastTool : undefined,
+                undefined,
+                !streamedTextRef.current,
             );
         } finally {
             activeTurnModelMetaRef.current = null;
@@ -3390,7 +3427,7 @@ const HomePage = ({
         generate,
         generateWithVision,
         generateWithAudio,
-        remoteActiveInfo,
+        activeServerConnection,
     ]);
 
     // Send Message / Generate Output
@@ -3548,8 +3585,13 @@ const HomePage = ({
                     }
                     existing.messages = updatedMsgs;
                     existing.updatedAt = Date.now();
-                    if (!existing.titleLocked && !existing.incognito && (existing.title === 'New Chat' || !existing.title)) {
-                        existing.title = deriveSessionTitle(userMessage.text, userMessage.attachment?.name);
+                    if (!existing.incognito && isUntitledSession(existing)) {
+                        const titleInfo = deriveSessionTitleInfo(
+                            userMessage.text,
+                            userMessage.attachment?.name,
+                        );
+                        existing.title = titleInfo.title;
+                        existing.isDefaultTitle = titleInfo.isDefaultTitle;
                     }
                     activeRollingSummaryRef.current = existing.rollingSummary || activeRollingSummaryRef.current;
                     currentSession = existing;
@@ -3576,7 +3618,8 @@ const HomePage = ({
                 msgText: string,
                 customId?: string,
                 toolActivity?: ToolActivity,
-                metrics?: MessageMetrics
+                metrics?: MessageMetrics,
+                isError?: boolean
             ) => {
                 if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
                     return;
@@ -3589,6 +3632,7 @@ const HomePage = ({
                     backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
                     ...(toolActivity ? { toolActivity } : {}),
                     ...(metrics ? { metrics } : {}),
+                    ...(isError ? { isError: true } : {}),
                 };
                 if (activeSessionIdRef.current === currentSession?.id) {
                     setMessages((prev) => [...prev, msg]);
@@ -3723,7 +3767,8 @@ const HomePage = ({
                 msgText: string,
                 customId?: string,
                 toolActivity?: ToolActivity,
-                metrics?: MessageMetrics
+                metrics?: MessageMetrics,
+                isError?: boolean
             ) => {
                 if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
                     return;
@@ -3736,6 +3781,7 @@ const HomePage = ({
                     backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
                     ...(toolActivity ? { toolActivity } : {}),
                     ...(metrics ? { metrics } : {}),
+                    ...(isError ? { isError: true } : {}),
                 };
                 if (activeSessionIdRef.current === regenerateSessionId) {
                     setMessages((prev) => [...prev, msg]);
@@ -3925,10 +3971,10 @@ const HomePage = ({
     const liveBannerIconColor = isDark ? '#FFFFFF' : '#09090B';
     const liveBannerLabel =
         liveTalk.assistantModeStatus === 'LOADING_MODEL'
-            ? 'Preparing voice'
+            ? t('preparingVoiceLabel')
             : liveTalk.isMuted
-                ? 'Muted'
-                : 'Live Voice';
+                ? t('mutedLabel')
+                : t('liveTalkLabel');
     const plusMenuItemIdleStyle = useMemo(
         () => [styles.plusMenuItem, { backgroundColor: isDark ? colors.background : '#FFF', transform: [{ scale: 1 }] }],
         [colors.background, isDark]
@@ -4026,11 +4072,11 @@ const HomePage = ({
             id: streamingAssistantId || 'streaming-active',
             role: 'assistant',
             text: activeStreamedText,
-            modelName: remoteActiveInfo ? remoteActiveInfo.modelId : selectedModel.name,
-            backend: remoteActiveInfo ? remoteActiveInfo.profileName : currentBackendName,
+            modelName: activeServerConnection ? activeServerConnection.modelId : selectedModel.name,
+            backend: activeServerConnection ? activeServerConnection.profileName : currentBackendName,
             ...(chatToolActivity ? { toolActivity: chatToolActivity } : {}),
         };
-    }, [activeStreamedText, chatToolActivity, currentBackendName, isGenerating, remoteActiveInfo, selectedModel.name, streamingAssistantId]);
+    }, [activeStreamedText, chatToolActivity, currentBackendName, isGenerating, activeServerConnection, selectedModel.name, streamingAssistantId]);
 
     const liveTurnId = useMemo(() => {
         if (!liveAssistantMessage) return null;
@@ -4211,11 +4257,11 @@ const HomePage = ({
                                 <MenuIcon color={colors.text} />
                             </Pressable>
                             <Text style={[styles.headerTitle, { color: colors.text }]}>
-                                {isIncognitoMode ? 'Incognito' : 'Chat'}
+                                {isIncognitoMode ? t('temporaryChatLabel') : t('chatHeaderTitle')}
                             </Text>
                             {isIncognitoMode ? (
                                 <View style={[styles.headerPillBadge, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                                    <Text style={[styles.headerPillBadgeText, { color: secondaryTextColor }]}>Zero Disk</Text>
+                                    <Text style={[styles.headerPillBadgeText, { color: secondaryTextColor }]}>{t('notInHistoryLabel')}</Text>
                                 </View>
                             ) : null}
                         </View>
@@ -4239,8 +4285,8 @@ const HomePage = ({
                                     styles.modelSelectorText,
                                     { color: colors.text },
                                 ]}>
-                                {remoteActiveInfo
-                                    ? `${remoteActiveInfo.modelId} · ${remoteActiveInfo.profileName}`
+                                {activeServerConnection
+                                    ? `${activeServerConnection.modelId} · ${activeServerConnection.profileName}`
                                     : selectedModel.name}
                             </Text>
                             <ChevronDownIcon color={secondaryTextColor} />
@@ -4260,7 +4306,7 @@ const HomePage = ({
                                 style={styles.liveActiveBannerTap}
                                 onPress={restoreLiveSession}
                                 accessibilityRole="button"
-                                accessibilityLabel="Restore minimized Live Voice session">
+                                accessibilityLabel="Return to Live Talk">
                                 <Animated.View style={liveBannerDotStyle} />
                                 <LiveIcon
                                     size={14}
@@ -4275,8 +4321,8 @@ const HomePage = ({
                                 style={liveBannerEndBtnStyle}
                                 onPress={stopLiveSession}
                                 accessibilityRole="button"
-                                accessibilityLabel="End active Live Voice session">
-                                <Text style={liveBannerEndTextStyle}>End</Text>
+                                accessibilityLabel="End Live Talk">
+                                <Text style={liveBannerEndTextStyle}>{t('endLabel')}</Text>
                             </Pressable>
                         </Animated.View>
                     ) : null}
@@ -4284,40 +4330,62 @@ const HomePage = ({
                     {/* Main Body: Empty State or Active Conversation */}
                     {!hasMessages ? (
                         <View style={[styles.centerContent, { flex: 1 }]}>
-                            {/* Sovereign AOTG Master Brandmark */}
+                            {/* Primary Brandmark */}
                             <View
                                 style={[
                                     styles.avatarCircle,
                                     { backgroundColor: colors.card, borderColor: colors.border },
                                 ]}>
-                                <Image
-                                    source={require('../../static/images/aotg_logo_256.png')}
+                                <BrandLogo
+                                    size={84}
                                     style={styles.avatarImage}
-                                    resizeMode="contain"
                                 />
                             </View>
 
                             {/* Empty State Heading */}
                             <Text style={[styles.title, { color: colors.text }]}>
-                                {activePal.id !== 'pal_default' ? activePal.name : 'What would you like to work on?'}
+                                {activeAssistantProfile.id !== 'pal_default'
+                                    ? activeAssistantProfile.name
+                                    : 'What would you like to work on?'}
                             </Text>
                             <Text
                                 style={[
                                     styles.subtitle,
                                     { color: secondaryTextColor },
                                 ]}>
-                                {activePal.greeting
-                                    ? activePal.greeting
-                                    : 'Chat locally with a downloaded model.\nDownloads and online tools use the internet.'}
+                                {activeAssistantProfile.greeting
+                                    ? activeAssistantProfile.greeting
+                                    : 'Ask questions, share a document or try a suggestion below.'}
                             </Text>
-                            {(activePal.suggestedPrompts?.length || BUILT_IN_PALS[0].suggestedPrompts?.length) ? (
+                            <Text
+                                style={[
+                                    styles.subtitle,
+                                    { color: secondaryTextColor, marginTop: 6, fontSize: 12.5 },
+                                ]}>
+                                {activeServerConnection
+                                    ? `Using server · ${activeServerConnection.profileName}`
+                                    : currentStatus === 'loaded'
+                                        ? `Using ${selectedModel.name} on this device.`
+                                        : currentStatus === 'loading'
+                                            ? `Loading ${selectedModel.name}...`
+                                            : currentStatus === 'downloaded' ||
+                                                Object.values(modelStatuses).some(
+                                                    (entry) =>
+                                                        entry?.status === 'downloaded' ||
+                                                        entry?.status === 'loaded',
+                                                )
+                                                ? `Ready to chat with ${selectedModel.name}.`
+                                                : 'Choose a model to start chatting.'}
+                            </Text>
+                            {(activeAssistantProfile.suggestedPrompts?.length ||
+                                BUILT_IN_ASSISTANT_PROFILES[0].suggestedPrompts?.length) ? (
                                 <View style={styles.starterChipsWrap}>
-                                    {(activePal.suggestedPrompts?.length
-                                        ? activePal.suggestedPrompts
-                                        : BUILT_IN_PALS[0].suggestedPrompts || []
+                                    {(activeAssistantProfile.suggestedPrompts?.length
+                                        ? activeAssistantProfile.suggestedPrompts
+                                        : BUILT_IN_ASSISTANT_PROFILES[0].suggestedPrompts || []
                                     ).map((promptText, idx) => (
                                         <Pressable
-                                            key={`${activePal.id}-sp-${idx}`}
+                                            key={`${activeAssistantProfile.id}-sp-${idx}`}
                                             onPress={() => sendPrompt(promptText)}
                                             style={[
                                                 styles.starterChip,
@@ -4650,7 +4718,7 @@ const HomePage = ({
                                         ) : (
                                             <Reanimated.View key="live" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
                                                 <Pressable accessibilityLabel="Open Live Talk" onPress={handleMicPress} style={styles.iconButton}>
-                                                    <MicIcon color={isDark ? '#090A0D' : '#FFFFFF'} size={17} />
+                                                    <AudioWaveformIcon color={isDark ? '#090A0D' : '#FFFFFF'} size={17} />
                                                 </Pressable>
                                             </Reanimated.View>
                                         )}
@@ -4849,6 +4917,7 @@ const HomePage = ({
 
                 <WelcomeOnboardingModal
                     visible={isOnboardingVisible}
+                    supportsLiveVision={Platform.OS === 'android' && Boolean(selectedModel.supportsVision)}
                     onClose={() => setIsOnboardingVisible(false)}
                     onOpenModels={openModelSelector}
                     onOpenHfHub={() => {
@@ -4887,8 +4956,13 @@ const HomePage = ({
                 {/* Microphone Permission Prompt */}
                 <PermissionModal
                     visible={micPermissionModal.visible}
-                    title="Microphone Access"
-                    description="AOTG uses your microphone for Live Talk, including when minimized. Transcripts are saved on this device. External speech recognition requires separate consent."
+                    title="Allow microphone access?"
+                    description={
+                        isIncognitoMode
+                            ? 'Live Talk uses your microphone, even in the background. You can stop listening from the notification. Temporary chats stay out of your history. External speech recognition requires separate consent.'
+                            : 'Live Talk uses your microphone, even in the background. You can stop listening from the notification. Transcripts are saved on this device. External speech recognition requires separate consent.'
+                    }
+                    deniedDescription="Microphone access is off. Open Settings to allow access."
                     isPermanentlyDenied={micPermissionModal.isPermanentlyDenied}
                     icon={micPermissionIcon}
                     onGrant={micPermissionModal.onGrant}
@@ -5254,7 +5328,9 @@ const styles = StyleSheet.create({
     },
     actionCopiedPill: {
         width: 'auto',
+        height: 'auto',
         paddingHorizontal: 10,
+        paddingVertical: 6,
         gap: 5,
     },
     actionLabel: {

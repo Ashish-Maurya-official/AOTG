@@ -32,6 +32,7 @@ export async function saveOnboardingCompleted(done: boolean = true): Promise<voi
 
 export interface WelcomeOnboardingModalProps {
   visible: boolean;
+  supportsLiveVision?: boolean;
   onClose: () => void;
   onOpenModels: () => void;
   onOpenHfHub: () => void;
@@ -45,41 +46,48 @@ interface GuideStep {
   highlights: string[];
 }
 
-const GUIDE_STEPS: GuideStep[] = [
-  {
-    title: 'Private On-Device Intelligence',
-    badge: 'STEP 1 OF 3 · LOCAL CORE',
-    body: 'AOTG runs local LLMs directly on your device via Google LiteRT-LM 0.20.0 across NPU, GPU, and CPU backends.',
-    highlights: [
-      'Your conversations, attachments, and personal memories stay on device.',
-      'Use Incognito Chats for ephemeral zero-storage sessions.',
-      'Pre-download RAM fit checks keep large models from crashing low-memory devices.',
-    ],
-  },
-  {
-    title: 'Set up your assistant',
-    badge: 'STEP 2 OF 3 · MODELS AND PROFILES',
-    body: 'The model generates replies. The profile sets the assistant’s role and tone.',
-    highlights: [
-      'Choose a model to run privately on this device or explore Hugging Face repositories.',
-      'Choose a profile (General assistant, Code Architect, Study Tutor, Role-play, or JSON).',
-      'You can switch profiles at any time in Settings.',
-    ],
-  },
-  {
-    title: 'Multimodal, Voice & Optional Tools',
-    badge: 'STEP 3 OF 3 · HANDS-FREE',
-    body: 'Ask questions about photos, documents, live camera frames, or speak naturally with full-duplex Live Talk.',
-    highlights: [
-      'Tap the composer Mic to dictate into chat, or the wave icon for hands-free Live Talk.',
-      'Use Live Vision in the + menu with vision models for continuous camera analysis.',
-      'Optional web tools (Tavily, Brave, Exa, DuckDuckGo) stay gated behind your consent.',
-    ],
-  },
-];
+function getGuideSteps(supportsLiveVision: boolean): GuideStep[] {
+  const step3Highlights = [
+    'Tap the microphone to dictate a message. Tap the waveform to start Live Talk.',
+    ...(supportsLiveVision
+      ? ['To ask about your surroundings, choose Live Vision from the attachment menu.']
+      : []),
+    'Optional web tools stay gated behind your consent.',
+  ];
+
+  return [
+    {
+      title: 'Chat on your device',
+      badge: 'STEP 1 OF 3 · MODELS',
+      body: 'Download a model to chat on this device. You can also connect to a server.',
+      highlights: [
+        'If you use a server or online tools, some information may leave your device.',
+        'Use a temporary chat to keep it out of your history.',
+        'Check the memory estimate before downloading a model.',
+      ],
+    },
+    {
+      title: 'Set up your assistant',
+      badge: 'STEP 2 OF 3 · PROFILES',
+      body: 'The model generates replies. The profile sets the assistant’s role and tone.',
+      highlights: [
+        'Choose a model to run on this device or explore Hugging Face repositories.',
+        'Choose a built-in profile or create your own.',
+        'You can switch profiles at any time in Settings.',
+      ],
+    },
+    {
+      title: 'Talk, share files and search the web',
+      badge: 'STEP 3 OF 3 · VOICE AND TOOLS',
+      body: 'Ask questions about photos, documents, or speak naturally with Live Talk.',
+      highlights: step3Highlights,
+    },
+  ];
+}
 
 const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
   visible,
+  supportsLiveVision = true,
   onClose,
   onOpenModels,
   onOpenHfHub,
@@ -99,8 +107,9 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
   const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
   const solidBg = isDark ? '#FFFFFF' : '#090A0D';
   const solidInk = isDark ? '#090A0D' : '#FFFFFF';
-  const step = GUIDE_STEPS[stepIdx] || GUIDE_STEPS[0];
-  const isLast = stepIdx >= GUIDE_STEPS.length - 1;
+  const guideSteps = getGuideSteps(supportsLiveVision);
+  const step = guideSteps[stepIdx] || guideSteps[0];
+  const isLast = stepIdx >= guideSteps.length - 1;
 
   const finishAndRun = (cb?: () => void) => {
     saveOnboardingCompleted(true).catch(() => {});
@@ -164,7 +173,7 @@ const WelcomeOnboardingModal: React.FC<WelcomeOnboardingModalProps> = ({
                   onPress={() => finishAndRun(onOpenHfHub)}
                   style={[styles.shortcutBtn, { borderColor, backgroundColor: subBg }]}
                 >
-                  <Text style={[styles.shortcutText, { color: primaryInk }]}>HF Hub</Text>
+                  <Text style={[styles.shortcutText, { color: primaryInk }]}>Hugging Face</Text>
                 </Pressable>
                 <Pressable
                   testID="onboarding-open-pals-btn"

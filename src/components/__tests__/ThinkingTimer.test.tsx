@@ -158,6 +158,27 @@ describe('Thinking for {time} timer', () => {
     });
     expect(collectText(tree.root)).toContain('Thinking for 3s');
 
+    // Localized thinking statusLabel still uses stage-driven elapsed timer instead of English comparison
+    act(() => {
+      tree.update(
+        <AgentToolActivity
+          mode="chat"
+          activityOverride={{
+            requestId: 'gen_1',
+            generationId: 'gen_1',
+            toolName: 'direct',
+            stage: 'thinking',
+            statusLabel: 'सोच रहा है',
+            startedAt: startMs,
+            mode: 'chat',
+            state: 'running',
+            sources: [],
+          }}
+        />
+      );
+    });
+    expect(collectText(tree.root)).toContain('Thinking for 3s');
+
     // Transitioning to web_search replaces the label cleanly
     act(() => {
       tree.update(

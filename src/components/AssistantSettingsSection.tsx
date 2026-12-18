@@ -23,9 +23,11 @@ import Reanimated, {
 import LinearGradient from 'react-native-linear-gradient';
 import Svg, { Path } from 'react-native-svg';
 import MonochromeSegmentedPills from './MonochromeSegmentedPills';
-import ColorOsWaveProgressBar from './ColorOsWaveProgressBar';
+import WaveProgressBar from './WaveProgressBar';
+import { isTabletWidth } from '../theme/breakpoints';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
 import { notifyAlert } from '../services/appNotificationService';
+import { brand } from '../branding/brandConfig';
 import { onlineDisclosure } from '../services/onlineConsent';
 import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import { useDispatch, useSelector } from 'react-redux';
@@ -266,7 +268,7 @@ const AssistantVoiceRow = memo(
         </View>
         {downloading ? (
           <View style={styles.voiceWaveWrap}>
-            <ColorOsWaveProgressBar
+            <WaveProgressBar
               progress={percent}
               active
               isDark={isDark}
@@ -288,7 +290,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     const { mode } = useTheme();
     const isDark = mode === 'dark';
     const { width } = useWindowDimensions();
-    const isTablet = width >= 768;
+    const isTablet = isTabletWidth(width);
 
   const liveTalk = useSelector((state: RootState) => state.liveTalk);
   const customModels = useSelector((state: RootState) => state.llm.customModels);
@@ -296,7 +298,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const selectedModelId = useSelector((state: RootState) => state.llm.selectedModelId);
   const inferencePrefs = useSelector((state: RootState) => state.llm.inferencePrefs);
 
-  const cfg = liveTalk.assistantConfig;
+  const assistantConfig = liveTalk.assistantConfig;
 
   const [systemStatus, setSystemStatus] = useState<AssistantSystemStatus | null>(null);
   const [globalToolsEnabled, setGlobalToolsEnabled] = useState(false);
@@ -437,7 +439,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const persistAssistantConfig = useCallback(
     async (patch: Partial<AssistantConfigState>, overrideTools?: boolean) => {
       const next: AssistantConfigState = {
-        ...cfg,
+        ...assistantConfig,
         ...patch,
         defaultContextCap: inferencePrefs.contextCap,
       };
@@ -454,7 +456,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       });
       await syncAssistantToolCatalog(Boolean(toolsAllowed)).catch(() => {});
     },
-    [cfg, dispatch, globalToolsEnabled, inferencePrefs.contextCap, inferencePrefs.responseTone],
+    [assistantConfig, dispatch, globalToolsEnabled, inferencePrefs.contextCap, inferencePrefs.responseTone],
   );
 
   const ensurePermissions = useCallback(async (): Promise<boolean> => {
@@ -477,7 +479,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     if (notifState !== 'granted') {
       notifyAlert(
         'Notifications required',
-        'Enable notifications to see when AOTG is listening and stop it at any time.',
+        `Enable notifications to see when ${brand.name} is listening and stop it at any time.`,
         notifState === 'blocked'
           ? [
               { text: 'Cancel', style: 'cancel' },
@@ -507,7 +509,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         }
 
         let modelPatch: Partial<AssistantConfigState> = {};
-        if (!cfg.defaultModelPath) {
+        if (!assistantConfig.defaultModelPath) {
           const fallbackEntry =
             downloadedModels.find(e => e.model.id === selectedModelId) ||
             downloadedModels[0];
@@ -530,7 +532,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
         const accepted = await new Promise<boolean>(resolve => {
           notifyAlert('Enable background microphone access?',
-            'AOTG listens for wake phrases on this device even when minimized or the screen is locked. Unlock to start a conversation. After activation, transcripts are saved on the device. Use Stop in the notification to end all listening.',
+            `${brand.name} listens for wake phrases on this device even when minimized or the screen is locked. Unlock to start a conversation. After activation, transcripts are saved on the device. Use Stop in the notification to end all listening.`,
             [
               { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
               { text: 'Enable', onPress: () => resolve(true) },
@@ -569,7 +571,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       }
     },
     [
-      cfg.defaultModelPath,
+      assistantConfig.defaultModelPath,
       downloadedModels,
       ensurePermissions,
       isTogglingStandby,
@@ -582,7 +584,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
   const handleToggleWakeHey = useCallback(
     async (val: boolean) => {
-      if (!val && !cfg.wakeHelloAssistant) {
+      if (!val && !assistantConfig.wakeHelloAssistant) {
         notifyAlert(
           'Wake Phrase Required',
           'Keep at least one wake phrase ("Hey Assistant" or "Hello Assistant") enabled.',
@@ -591,12 +593,12 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       }
       await persistAssistantConfig({ wakeHeyAssistant: val });
     },
-    [cfg.wakeHelloAssistant, persistAssistantConfig],
+    [assistantConfig.wakeHelloAssistant, persistAssistantConfig],
   );
 
   const handleToggleWakeHello = useCallback(
     async (val: boolean) => {
-      if (!val && !cfg.wakeHeyAssistant) {
+      if (!val && !assistantConfig.wakeHeyAssistant) {
         notifyAlert(
           'Wake Phrase Required',
           'Keep at least one wake phrase ("Hey Assistant" or "Hello Assistant") enabled.',
@@ -605,7 +607,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       }
       await persistAssistantConfig({ wakeHelloAssistant: val });
     },
-    [cfg.wakeHeyAssistant, persistAssistantConfig],
+    [assistantConfig.wakeHeyAssistant, persistAssistantConfig],
   );
 
   const handleToggleChime = useCallback(
@@ -637,11 +639,11 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                   .then(() => {
                     setGlobalToolsEnabled(true);
                     return liveAudioService.setAssistantConfig({
-                      ...cfg,
+                      ...assistantConfig,
                       toolsEnabledInBackground: true,
                       defaultContextCap: inferencePrefs.contextCap,
                       spokenInstructions: liveAudioService.buildSpokenInstructions(
-                        cfg.defaultSupportsFunctionCalling,
+                        assistantConfig.defaultSupportsFunctionCalling,
                         '',
                         { responseTone: inferencePrefs.responseTone },
                       ),
@@ -649,7 +651,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                   })
                   .then(() => {
                     dispatch(setAssistantConfigState({ toolsEnabledInBackground: true }));
-                    return syncAssistantToolCatalog(Boolean(cfg.defaultSupportsFunctionCalling));
+                    return syncAssistantToolCatalog(Boolean(assistantConfig.defaultSupportsFunctionCalling));
                   })
                   .catch(() => {
                     notifyAlert('Could Not Enable', 'Please try again.');
@@ -662,7 +664,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       }
       await persistAssistantConfig({ toolsEnabledInBackground: val }, val);
     },
-    [cfg, dispatch, inferencePrefs.contextCap, inferencePrefs.responseTone, persistAssistantConfig],
+    [assistantConfig, dispatch, inferencePrefs.contextCap, inferencePrefs.responseTone, persistAssistantConfig],
   );
 
   const handleSelectModel = useCallback(
@@ -670,9 +672,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       setIsModelPickerOpen(false);
       const supported = entry.model.supportedBackends;
       const nextBackend =
-        cfg.defaultBackend === 'AUTO' ||
-        supported.includes(cfg.defaultBackend as BackendType)
-          ? cfg.defaultBackend
+        assistantConfig.defaultBackend === 'AUTO' ||
+        supported.includes(assistantConfig.defaultBackend as BackendType)
+          ? assistantConfig.defaultBackend
           : supported[0] || 'CPU';
       await persistAssistantConfig({
         defaultModelId: entry.model.id,
@@ -684,7 +686,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         defaultSupportsFunctionCalling: entry.model.supportsFunctionCalling,
       });
     },
-    [cfg.defaultBackend, persistAssistantConfig],
+    [assistantConfig.defaultBackend, persistAssistantConfig],
   );
 
   const handleSelectBackend = useCallback(
@@ -806,18 +808,18 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   const handleRequestQuickTile = useCallback(async () => {
     const res = await liveAudioService.requestAddQuickSettingsTile();
     if (res === 'added') {
-      notifyAlert('Tile Added', 'The "AOTG Voice" tile was added to your Quick Settings panel.');
+      notifyAlert('Tile Added', `The "${brand.name} Voice" tile was added to your Quick Settings panel.`);
     } else if (res === 'already_added') {
-      notifyAlert('Already Added', '"AOTG Voice" is already in your Quick Settings tiles.');
+      notifyAlert('Already Added', `"${brand.name} Voice" is already in your Quick Settings tiles.`);
     } else if (res === 'unsupported') {
       notifyAlert(
         'Quick Settings Tile',
-        'Swipe down twice from your notification shade and tap Edit to drag "AOTG Voice" into your tiles.',
+        `Swipe down twice from your notification shade and tap Edit to drag "${brand.name} Voice" into your tiles.`,
       );
     } else {
       notifyAlert(
         'Quick Tile Not Added',
-        'You can still add "AOTG Voice" manually by tapping Edit in Android Quick Settings.',
+        `You can still add "${brand.name} Voice" manually by tapping Edit in Android Quick Settings.`,
       );
     }
   }, []);
@@ -1041,11 +1043,11 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   );
 
   const backendChoices = useMemo(() => {
-    const supported = cfg.defaultSupportedBackends.length
-      ? cfg.defaultSupportedBackends
+    const supported = assistantConfig.defaultSupportedBackends.length
+      ? assistantConfig.defaultSupportedBackends
       : ['GPU', 'CPU'];
     return ['AUTO', ...supported].map(b => ({ key: b, label: b }));
-  }, [cfg.defaultSupportedBackends]);
+  }, [assistantConfig.defaultSupportedBackends]);
 
   const voiceChoices = useMemo(() => {
     const choices: Array<{
@@ -1061,7 +1063,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       {
         key: 'auto',
         engine: 'auto',
-        voiceId: cfg.voiceId || 'easton',
+        voiceId: assistantConfig.voiceId || 'easton',
         label: 'Auto',
         subtitle: 'Chooses the best installed voice automatically',
         downloaded: true,
@@ -1109,10 +1111,10 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     }
 
     for (const model of liveTalk.ttsModels) {
-      const dlState = liveTalk.speechDownloads[model.id];
+      const voiceDownloadState = liveTalk.speechDownloads[model.id];
       const isModelDownloading =
-        model.downloading || dlState?.status === 'downloading' || dlState?.status === 'extracting';
-      const pct = dlState?.percent ?? model.percent;
+        model.downloading || voiceDownloadState?.status === 'downloading' || voiceDownloadState?.status === 'extracting';
+      const pct = voiceDownloadState?.percent ?? model.percent;
 
       if (!model.installed) {
         choices.push({
@@ -1148,7 +1150,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
     return choices;
   }, [
-    cfg.voiceId,
+    assistantConfig.voiceId,
     liveTalk.availableVoices,
     liveTalk.phononDownload.percent,
     liveTalk.phononDownloading,
@@ -1159,13 +1161,13 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   ]);
 
   const activeVoiceSummary = useMemo(() => {
-    if (cfg.ttsEngine === 'auto') return 'Auto';
-    if (cfg.ttsEngine === 'android_tts') return 'System Voice';
-    if (cfg.ttsEngine === 'phonon_31m') return `Phonon-31M · ${cfg.voiceId}`;
-    const spec = liveTalk.ttsModels.find(m => m.id === cfg.ttsEngine);
-    const v = spec?.voices.find(item => item.id === cfg.voiceId);
-    return `${spec?.label.split(' ')[0] || cfg.ttsEngine} · ${v?.label || cfg.voiceId}`;
-  }, [cfg.ttsEngine, cfg.voiceId, liveTalk.ttsModels]);
+    if (assistantConfig.ttsEngine === 'auto') return 'Auto';
+    if (assistantConfig.ttsEngine === 'android_tts') return 'System Voice';
+    if (assistantConfig.ttsEngine === 'phonon_31m') return `Phonon-31M · ${assistantConfig.voiceId}`;
+    const spec = liveTalk.ttsModels.find(m => m.id === assistantConfig.ttsEngine);
+    const v = spec?.voices.find(item => item.id === assistantConfig.voiceId);
+    return `${spec?.label.split(' ')[0] || assistantConfig.ttsEngine} · ${v?.label || assistantConfig.voiceId}`;
+  }, [assistantConfig.ttsEngine, assistantConfig.voiceId, liveTalk.ttsModels]);
 
   const statusPillLabel =
     liveTalk.assistantModeStatus === 'ACTIVE_CONVERSATION'
@@ -1202,7 +1204,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <View style={styles.toggleRow}>
         <View style={styles.toggleTextCol}>
           <View style={styles.titleWithBadgeRow}>
-            <Text style={titleStyle}>Hands-Free Assistant Mode</Text>
+            <Text style={titleStyle}>Hands-free mode</Text>
             <View style={statusBadgeContainerStyle}>
               <Text style={statusBadgeLabelStyle}>
                 {statusPillLabel}
@@ -1210,14 +1212,14 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             </View>
           </View>
           <Text style={subtitleStyle}>
-            Listen hands-free for "Hey Assistant" or "Hello Assistant" even in the background
+            Listen for a wake phrase even when the app is in the background.
           </Text>
         </View>
         <Switch
-          value={cfg.enabled}
+          value={assistantConfig.enabled}
           onValueChange={handleToggleEnabled}
-          disabled={isTogglingStandby || (!cfg.enabled && systemStatus != null && !systemStatus.canStreamPipeStt)}
-          thumbColor={cfg.enabled ? monochromeStrongInk : switchThumbOff}
+          disabled={isTogglingStandby || (!assistantConfig.enabled && systemStatus != null && !systemStatus.canStreamPipeStt)}
+          thumbColor={assistantConfig.enabled ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1240,9 +1242,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           </Text>
         </View>
         <Switch
-          value={cfg.wakeHeyAssistant}
+          value={assistantConfig.wakeHeyAssistant}
           onValueChange={handleToggleWakeHey}
-          thumbColor={cfg.wakeHeyAssistant ? monochromeStrongInk : switchThumbOff}
+          thumbColor={assistantConfig.wakeHeyAssistant ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1256,9 +1258,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           </Text>
         </View>
         <Switch
-          value={cfg.wakeHelloAssistant}
+          value={assistantConfig.wakeHelloAssistant}
           onValueChange={handleToggleWakeHello}
-          thumbColor={cfg.wakeHelloAssistant ? monochromeStrongInk : switchThumbOff}
+          thumbColor={assistantConfig.wakeHelloAssistant ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1266,33 +1268,33 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <View style={dividerStyle} />
       <View style={styles.toggleRow}>
         <View style={styles.toggleTextCol}>
-          <Text style={titleStyle}>Wake Chime &amp; Haptic</Text>
+          <Text style={titleStyle}>Wake sound and vibration</Text>
           <Text style={subtitleStyle}>
-            Play a gentle confirmation beep and vibration when the assistant wakes
+            Play a sound and vibrate when the assistant wakes up.
           </Text>
         </View>
         <Switch
-          value={cfg.wakeChimeEnabled}
+          value={assistantConfig.wakeChimeEnabled}
           onValueChange={handleToggleChime}
-          thumbColor={cfg.wakeChimeEnabled ? monochromeStrongInk : switchThumbOff}
+          thumbColor={assistantConfig.wakeChimeEnabled ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
 
       {/* Default Assistant Model Picker */}
       <View style={dividerStyle} />
-      <Text style={titleStyle}>Default Assistant Model</Text>
+      <Text style={titleStyle}>Hands-free chat model</Text>
       <Text style={subtitleStyle}>
-        Model loaded automatically for hands-free voice and Quick Settings triggers
+        Choose the model that answers hands-free requests.
       </Text>
       <Pressable onPress={handleOpenModelPicker} style={pickerBtnStyle}>
         <View style={styles.pickerRowMain}>
           <Text numberOfLines={1} style={selectorTitleStyle}>
-            {cfg.defaultModelName || 'Select a downloaded chat model'}
+            {assistantConfig.defaultModelName || 'Select a downloaded chat model'}
           </Text>
           <Text numberOfLines={1} style={selectorSubStyle}>
-            {cfg.defaultModelPath
-              ? `${cfg.defaultBackend}${cfg.defaultSupportsFunctionCalling ? ' · Online Tools' : ''}`
+            {assistantConfig.defaultModelPath
+              ? `${assistantConfig.defaultBackend}${assistantConfig.defaultSupportsFunctionCalling ? ' · Online Tools' : ''}`
               : 'Tap to choose an offline model'}
           </Text>
         </View>
@@ -1309,7 +1311,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       </View>
       <MonochromeSegmentedPills
         options={backendChoices}
-        selectedKey={cfg.defaultBackend}
+        selectedKey={assistantConfig.defaultBackend}
         onSelect={handleSelectBackend}
         isDark={isDark}
         accessibilityLabel="Assistant Compute Backend"
@@ -1317,9 +1319,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
       {/* Default Voice Engine & Speaker */}
       <View style={dividerStyle} />
-      <Text style={titleStyle}>Default Voice</Text>
+      <Text style={titleStyle}>Speaking voice</Text>
       <Text style={subtitleStyle}>
-        Voice and persona used when replying aloud
+        Choose the voice you hear when the assistant reads a reply.
       </Text>
       <Pressable onPress={handleOpenVoicePicker} style={pickerBtnStyle}>
         <View style={styles.pickerRowMain}>
@@ -1340,35 +1342,35 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <Text style={titleStyle}>Spoken Language</Text>
       <MonochromeSegmentedPills
         options={LANGUAGE_OPTIONS}
-        selectedKey={cfg.language}
+        selectedKey={assistantConfig.language}
         onSelect={handleSelectLanguage}
         isDark={isDark}
         accessibilityLabel="Spoken Language"
       />
 
       <View style={dividerStyle} />
-      <Text style={titleStyle}>Preferred Output Route</Text>
+      <Text style={titleStyle}>Audio output</Text>
       <MonochromeSegmentedPills
         options={ROUTE_OPTIONS}
-        selectedKey={cfg.speakerRoute}
+        selectedKey={assistantConfig.speakerRoute}
         onSelect={handleSelectRoute}
         isDark={isDark}
-        accessibilityLabel="Preferred Output Route"
+        accessibilityLabel="Audio output"
       />
 
       {/* Keep Model Warm + Auto-Sleep */}
       <View style={dividerStyle} />
       <View style={styles.toggleRow}>
         <View style={styles.toggleTextCol}>
-          <Text style={titleStyle}>Keep Model Warm in RAM</Text>
+          <Text style={titleStyle}>Keep model loaded</Text>
           <Text style={subtitleStyle}>
-            When off, the model loads on wake and frees memory automatically after inactivity
+            Start voice conversations faster by keeping the model in memory.
           </Text>
         </View>
         <Switch
-          value={cfg.keepModelWarm}
+          value={assistantConfig.keepModelWarm}
           onValueChange={handleToggleKeepWarm}
-          thumbColor={cfg.keepModelWarm ? monochromeStrongInk : switchThumbOff}
+          thumbColor={assistantConfig.keepModelWarm ? monochromeStrongInk : switchThumbOff}
           trackColor={switchTrackColor}
         />
       </View>
@@ -1380,7 +1382,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       </View>
       <MonochromeSegmentedPills
         options={TIMEOUT_PILL_OPTIONS}
-        selectedKey={cfg.standbyTimeoutSec}
+        selectedKey={assistantConfig.standbyTimeoutSec}
         onSelect={handleSelectTimeout}
         isDark={isDark}
         accessibilityLabel="Standby Auto-Sleep Timeout"
@@ -1390,9 +1392,9 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <View style={dividerStyle} />
       <View style={styles.toggleRow}>
         <View style={styles.toggleTextCol}>
-          <Text style={titleStyle}>Auto-Speak Chat Replies</Text>
+          <Text style={titleStyle}>Read replies aloud</Text>
           <Text style={subtitleStyle}>
-            Automatically read completed assistant responses aloud in regular chat using your active TTS voice
+            Automatically read completed chat replies.
           </Text>
         </View>
         <Switch
@@ -1408,19 +1410,19 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       <View style={dividerStyle} />
       <View style={styles.toggleRow}>
         <View style={styles.toggleTextCol}>
-          <Text style={titleStyle}>Web Search &amp; Tools in Background</Text>
+          <Text style={titleStyle}>Background web search</Text>
           <Text style={subtitleStyle}>
-            {cfg.defaultSupportsFunctionCalling
-              ? 'Run web search automatically when responding hands-free'
+            {assistantConfig.defaultSupportsFunctionCalling
+              ? 'Allow web searches during hands-free conversations.'
               : 'Choose a tool-capable model above to use web search hands-free'}
           </Text>
         </View>
         <Switch
-          value={cfg.toolsEnabledInBackground && globalToolsEnabled}
+          value={assistantConfig.toolsEnabledInBackground && globalToolsEnabled}
           onValueChange={handleToggleToolsBg}
-          disabled={!cfg.defaultSupportsFunctionCalling}
+          disabled={!assistantConfig.defaultSupportsFunctionCalling}
           thumbColor={
-            cfg.toolsEnabledInBackground && globalToolsEnabled
+            assistantConfig.toolsEnabledInBackground && globalToolsEnabled
               ? monochromeStrongInk
               : switchThumbOff
           }
@@ -1430,20 +1432,20 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
 
       {/* OS Integration Shortcuts */}
       <View style={dividerStyle} />
-      <Text style={titleStyle}>System Integration &amp; Reliability</Text>
+      <Text style={titleStyle}>Android shortcuts and settings</Text>
       <Text style={subtitleStyle}>
-        Bind AOTG to your power/home assistant gesture, Quick Settings shade, and background exemptions
+        Configure your default assistant shortcut, Quick Settings tile and battery settings.
       </Text>
 
       <Pressable onPress={handleOpenDefaultAssistant} style={shortcutBtnStyle}>
         <View style={styles.pickerRowMain}>
           <Text style={selectorTitleStyle}>
-            Default Digital Assistant App
+            Default digital assistant app
           </Text>
           <Text style={selectorSubStyle}>
             {systemStatus?.isDefaultAssistant
-              ? 'Active — AOTG launches on long-press Power/Home'
-              : 'Tap to set AOTG as Android default assistant'}
+              ? `Active — opens when you long-press Power or Home`
+              : `Set ${brand.name} as your default assistant`}
           </Text>
         </View>
         <View style={actionPillStyle}>
@@ -1502,7 +1504,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
             />
             <View style={styles.modalHeader}>
               <Text style={modalTitleStyle}>
-                Default Assistant Model
+                Hands-free chat model
               </Text>
               <Pressable onPress={handleCloseModelPicker} style={modalCloseBtnStyle}>
                 <CloseIcon size={14} color={monochromePrimaryText} />
@@ -1518,7 +1520,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                   <AssistantModelRow
                     key={entry.model.id}
                     entry={entry}
-                    selected={cfg.defaultModelId === entry.model.id}
+                    selected={assistantConfig.defaultModelId === entry.model.id}
                     onSelect={handleSelectModel}
                     rowStyle={pickerRowStyle}
                     selectedStyle={pickerRowSelectedStyle}
@@ -1573,10 +1575,10 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
                   percent={choice.percent}
                   selected={
                     choice.downloaded &&
-                    cfg.ttsEngine === choice.engine &&
+                    assistantConfig.ttsEngine === choice.engine &&
                     (choice.engine === 'auto' ||
                       choice.engine === 'android_tts' ||
-                      cfg.voiceId === choice.voiceId)
+                      assistantConfig.voiceId === choice.voiceId)
                   }
                   onSelect={handleSelectVoiceChoice}
                   onDownload={handleDownloadVoiceChoice}

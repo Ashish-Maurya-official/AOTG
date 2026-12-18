@@ -6,6 +6,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.ashish.technologies.aotg.AssistantLaunchActivity
+import com.ashish.technologies.aotg.R
 import com.ashish.technologies.aotg.turbo_modules.liveaudio.LiveTalkCoordinator
 
 class LiveTalkTileService : TileService() {
@@ -56,27 +57,32 @@ class LiveTalkTileService : TileService() {
     private fun updateTileState() {
         val tile = qsTile ?: return
         val mode = LiveTalkCoordinator.getAssistantMode()
+        val tileLabel = getString(R.string.assistant_tile_label)
         when (mode) {
             LiveTalkCoordinator.MODE_ACTIVE_CONVERSATION,
             LiveTalkCoordinator.MODE_LOADING_MODEL -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.label = "AOTG Live"
+                tile.label = tileLabel
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = if (mode == LiveTalkCoordinator.MODE_LOADING_MODEL) "Loading..." else "Active"
+                    tile.subtitle = if (mode == LiveTalkCoordinator.MODE_LOADING_MODEL) {
+                        getString(R.string.tile_subtitle_preparing)
+                    } else {
+                        getString(R.string.tile_subtitle_active)
+                    }
                 }
             }
             LiveTalkCoordinator.MODE_WAKE_LISTENING -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.label = "AOTG Voice"
+                tile.label = tileLabel
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Standby"
+                    tile.subtitle = getString(R.string.tile_subtitle_standby)
                 }
             }
             else -> {
                 tile.state = Tile.STATE_INACTIVE
-                tile.label = "AOTG Voice"
+                tile.label = tileLabel
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Off"
+                    tile.subtitle = getString(R.string.tile_subtitle_off)
                 }
             }
         }

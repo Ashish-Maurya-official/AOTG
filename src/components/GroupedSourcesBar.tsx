@@ -3,11 +3,12 @@ import { Dimensions, Pressable, StyleSheet, Text, View } from 'react-native';
 import { groupSourcesByDomain } from '../agentCore/sourceFooter';
 import type { EvidenceSource } from '../agentCore/types';
 import { useTheme } from '../theme/ThemeProvider';
+import { isTabletWidth } from '../theme/breakpoints';
 import { ExternalLinkIcon } from './TaskIcons';
 import SourcesSheetModal from './SourcesSheetModal';
 import WebsiteFavicon from './WebsiteFavicon';
 
-const isTablet = Dimensions.get('window').width >= 768;
+const isTablet = isTabletWidth(Dimensions.get('window').width);
 
 export interface GroupedSourcesBarProps {
   sources: EvidenceSource[];
@@ -171,7 +172,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    height: 32,
+    paddingVertical: 6,
     paddingHorizontal: 11,
     borderRadius: 16,
     borderWidth: 1,
