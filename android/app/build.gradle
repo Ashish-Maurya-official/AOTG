@@ -231,7 +231,7 @@ dependencies {
     implementation("com.google.oboe:oboe:1.10.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
     implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar"))
-    implementation("org.apache.commons:commons-compress:1.26.1")
+    implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
