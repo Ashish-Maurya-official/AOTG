@@ -16,8 +16,8 @@ import cameraPickerService from '../services/cameraPickerService';
 import LLMService from '../services/llmService';
 import liveAudioService from '../services/liveAudioService';
 import { stripThinkingTags } from '../prompts/contextBuilders';
-import { useTheme } from '../theme/ThemeProvider';
-import { CloseIcon } from './SharedIcons';
+import { useAppTheme } from '../theme/useAppTheme';
+import { CloseIcon } from './icons/AppIcons';
 import CameraIcon from '../static/images/SVG/CameraIcon';
 import SpeakerIcon from '../static/images/SVG/SpeakerIcon';
 
@@ -66,8 +66,8 @@ const LiveVisionModal: React.FC<LiveVisionModalProps> = ({
   onOpenModelSelector,
   onSaveObservation,
 }) => {
-  const { mode: themeMode } = useTheme();
-  const isDark = themeMode === 'dark';
+  const theme = useAppTheme();
+  const isDark = theme.mode === 'dark';
   const insets = useSafeAreaInsets();
 
   const [permissionState, setPermissionState] = useState<'checking' | 'granted' | 'denied'>('checking');

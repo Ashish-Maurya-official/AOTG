@@ -10,7 +10,6 @@ import {
     ActivityIndicator,
     Animated,
     AppState,
-    Dimensions,
     FlatList,
     Image,
     Keyboard,
@@ -23,14 +22,14 @@ import {
     StyleSheet,
     Text,
     TextInput,
-    useWindowDimensions,
     View,
     NativeSyntheticEvent,
     NativeScrollEvent,
 } from 'react-native';
 import { useSelector, useDispatch } from 'react-redux';
-import { useTheme } from '../../theme/ThemeProvider';
-import { isTabletWidth } from '../../theme/breakpoints';
+import { useAppTheme, type ResolvedAppTheme } from '../../theme/useAppTheme';
+import { useResponsiveLayout } from '../../hooks/useResponsiveLayout';
+import { useAppActive } from '../../hooks/useAppActive';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { RootState } from '../../store/store';
 import AudioWaveformIcon from '../../static/images/SVG/AudioWaveformIcon';
@@ -48,11 +47,7 @@ import {
     deleteModel,
     setDownloadError,
     setDownloadCancelled,
-    hydrateDownloadState,
-    syncModelStatus,
-    setExternalPath,
     clearExternalPath,
-    addCustomModel,
     removeCustomModel,
     hydrateInferencePrefs,
     hydratePreferredBackend,
@@ -104,7 +99,6 @@ import {
 } from '../../agentCore/toolRuntime';
 import {
     BUILT_IN_ASSISTANT_PROFILES,
-    buildAssistantEffectiveSystemPrompt,
     resolveActiveAssistantProfile,
     setActiveAssistantProfile,
     type AssistantProfile,
@@ -139,10 +133,10 @@ import LLMService, {
 } from '../../services/llmService';
 import { planChatTurn, prepareChatHistory, withContextRetry, type ChatTurn } from '../../prompts/chatContext';
 import {
+    composeEffectivePersonalizationSummary,
     estimateChatTokens,
     extractLastTwoChats,
     formatCurrentTimestamp,
-    formatPersonalizationContext,
     getLocalCalendarDateKey,
     stripThinkingTags,
     type PromptPrefs,
@@ -155,12 +149,14 @@ import {
 import { executeWebSearchWithRetries, needsLiveWebSearch, routeUserTurn } from '../../routing/queryRouter';
 import documentService from '../../services/documentService';
 import {
-    loadExternalModelPaths,
-    saveExternalModelPath,
     removeExternalModelPath,
-    loadCustomModels,
     removeCustomModelStorage,
 } from '../../services/modelStorageService';
+import {
+    reconcileNativeDownloadStates,
+    reconcileOnDiskModels,
+} from '../../services/modelSyncService';
+import { parseModelSizeBytes } from '../../utils/formatters';
 import {
     Attachment,
     ChatMessage,
@@ -177,7 +173,6 @@ import {
     updateSessionSummary,
     type MessageMetrics,
 } from '../../services/chatStorageService';
-import { findMatchingCatalogModel } from '../../utils/modelMatching';
 import MessageRenderer from '../../components/MessageBlocks/MessageRenderer';
 import { sanitizeResponseOutput } from '../../utils/mathText';
 import { inspectThinkingBlocks } from '../../utils/codeFenceAndBreak';
@@ -187,7 +182,7 @@ import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, keepLo
 import { notifyAlert, showAppToast } from '../../services/appNotificationService';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import Zoom from 'react-native-zoom-reanimated';
-import Reanimated, { ZoomIn, ZoomOut, FadeIn, FadeOut } from 'react-native-reanimated';
+import Reanimated, { ZoomIn, ZoomOut } from 'react-native-reanimated';
 import SendIcon from '../../static/images/SVG/SendIcon';
 import CameraIcon from '../../static/images/SVG/CameraIcon';
 import ImageIcon from '../../static/images/SVG/ImageIcon';
@@ -197,14 +192,12 @@ import ReloadIcon from '../../static/images/SVG/ReloadIcon';
 import ShareIcon from '../../static/images/SVG/ShareIcon';
 import EditIcon from '../../static/images/SVG/EditIcon';
 import SpeakerIcon from '../../static/images/SVG/SpeakerIcon';
-import Clipboard from '@react-native-clipboard/clipboard';
+import { useCopiedState } from '../../hooks/useCopiedState';
 import KeyEvent from 'react-native-keyevent';
 import { MenuIcon, ChevronDownIcon, PlusIcon, StopIcon, CloseIcon, FileIcon, ThinkingIcon } from '../../components/SharedIcons';
-
-const { width, height: windowHeight } = Dimensions.get('window');
-const isTablet = isTabletWidth(width);
-const BANNER_SHEEN_START = { x: 0.5, y: 0 };
-const BANNER_SHEEN_END = { x: 0.5, y: 1 };
+import PopoverMenu, { type PopoverMenuItem } from '../../components/PopoverMenu';
+import TopGlassSheen from '../../components/common/TopGlassSheen';
+import FrostedDialogCard from '../../components/common/FrostedDialogCard';
 
 function resolvePersistedToolActivity(
     activity: ToolActivity | null
@@ -291,8 +284,6 @@ function formatVerifiedSourcesForPrompt(rawContent: string, maxChars: number): s
 }
 
 // --- Static Constants ---
-const EXPANDED_WIDTH = width * 0.9;
-const COLLAPSED_WIDTH = width * 0.84;
 const ANIMATION_DURATION = 500;
 
 // --- Attachment Types & Constants ---
@@ -371,7 +362,7 @@ interface ChatMessageItemProps {
     msg: ChatMessage;
     modelName: string;
     backendName?: string;
-    colors: any;
+    colors: ResolvedAppTheme['colors'];
     isDark: boolean;
     copiedMessageId: string | null;
     isGenerating: boolean;
@@ -468,13 +459,13 @@ const ChatMessageItem = memo(({
 
     const surfaceTokens = useMemo(
         () => ({
-            userBubbleBg: isDark ? 'rgba(255, 255, 255, 0.065)' : '#FFFFFF',
-            userBubbleBorder: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(17, 24, 39, 0.10)',
-            actionBtnBg: isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(17, 24, 39, 0.04)',
-            actionBtnBorder: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.09)',
-            successColor: isDark ? '#30D158' : '#34C759',
+            userBubbleBg: isDark ? colors.surface : colors.surfaceSolid,
+            userBubbleBorder: colors.borderStrong,
+            actionBtnBg: colors.surfaceSubtle,
+            actionBtnBorder: colors.border,
+            successColor: colors.success,
         }),
-        [isDark],
+        [colors.border, colors.borderStrong, colors.success, colors.surface, colors.surfaceSolid, colors.surfaceSubtle, isDark],
     );
 
     const showToolStatus = isLiveStreaming
@@ -749,12 +740,13 @@ const HomePage = ({
     onOpenPersonalization?: () => void;
     onboardingReplaySeq?: number;
 }) => {
-    const theme = useTheme();
-    const { colors } = theme;
+    const theme = useAppTheme();
+    const { colors, isDark } = theme;
     const insets = useSafeAreaInsets();
     const dispatch = useDispatch();
-    const { width: windowWidth } = useWindowDimensions();
-    const isWideLayout = isTabletWidth(windowWidth);
+    const { width: windowWidth, height: windowHeight, isTablet: isWideLayout } = useResponsiveLayout();
+    const expandedWidth = Math.max(1, windowWidth) * 0.9;
+    const collapsedWidth = Math.max(1, windowWidth) * 0.84;
     const { isRtl, t } = useAppTranslation();
 
     // Redux LLM Model State
@@ -838,9 +830,7 @@ const HomePage = ({
     const [isLiveVisionVisible, setIsLiveVisionVisible] = useState(false);
     const [isOnboardingVisible, setIsOnboardingVisible] = useState(false);
     const [initialHfRepoId, setInitialHfRepoId] = useState<string | null>(null);
-    const [isAppActive, setIsAppActive] = useState(
-        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
-    );
+    const isAppActive = useAppActive();
     const isAppActiveRef = useRef(isAppActive);
     isAppActiveRef.current = isAppActive;
     const thermalStatusRef = useRef(0);
@@ -866,7 +856,18 @@ const HomePage = ({
     const [fullscreenImage, setFullscreenImage] = useState<string | null>(null);
     const [isMultiline, setIsMultiline] = useState(false);
     const [isProcessingDocument, setIsProcessingDocument] = useState(false);
-    const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+    const { copiedKey: copiedMessageId, copy: copyMessageWithFeedback } = useCopiedState({
+        onCopySuccess: () => {
+            try {
+                ReactNativeHapticFeedback.trigger('selection', {
+                    enableVibrateFallback: true,
+                    ignoreAndroidSystemSettings: false,
+                });
+            } catch {
+                // Haptics are optional
+            }
+        },
+    });
     const [toolsEnabled, setToolsEnabledState] = useState(false);
     const [chatToolActivity, setChatToolActivity] = useState<ToolActivity | undefined>(undefined);
     const [streamingAssistantId, setStreamingAssistantId] = useState<string | null>(null);
@@ -941,16 +942,11 @@ const HomePage = ({
                                 AVAILABLE_MODELS[0];
                             const canNativeTools = Boolean(activeModel?.supportsFunctionCalling);
                             const maxHistoryTokens = Math.min(Math.floor(prefs.contextCap * 0.35), 1600);
-                            const personalizationSummaryBase = formatPersonalizationContext(persState, 420);
-                            const profileInstruction = activeAssistantProfileRef.current?.systemPrompt?.trim();
-                            const personalizationContext = [
-                                personalizationSummaryBase,
-                                profileInstruction
-                                    ? `Assistant profile (${activeAssistantProfileRef.current.name}): ${profileInstruction}`
-                                    : '',
-                            ]
-                                .filter(Boolean)
-                                .join('\n');
+                            const personalizationContext = composeEffectivePersonalizationSummary(
+                                persState,
+                                activeAssistantProfileRef.current,
+                                420,
+                            );
                             const nowHydrate = new Date();
                             const sys = buildSystemPrompt('chat_direct', {
                                 timestamp: formatCurrentTimestamp(nowHydrate),
@@ -1162,129 +1158,10 @@ const HomePage = ({
     useEffect(() => {
         let cancelled = false;
         (async () => {
-            // 1. Restore custom models from persistence & reconcile any that match catalog
-            const persistedCustomModels = await loadCustomModels();
-            if (cancelled) return;
-            const externalPaths = await loadExternalModelPaths();
-            if (cancelled) return;
-
-            for (const cm of persistedCustomModels) {
-                if (cancelled) return;
-                const matchedCatalog = findMatchingCatalogModel(cm.fileName) || findMatchingCatalogModel(cm.name);
-                if (matchedCatalog) {
-                    const extPath = externalPaths[cm.id];
-                    let resolvedPath = extPath;
-                    if (!resolvedPath) {
-                        const checkInternal = await LLMService.checkModelStatus(cm.fileName);
-                        if (checkInternal.isDownloaded) {
-                            resolvedPath = checkInternal.localPath;
-                        }
-                    }
-
-                    if (resolvedPath) {
-                        const exists = await LLMService.checkFileExists(resolvedPath);
-                        if (exists) {
-                            dispatch(syncModelStatus({ modelId: matchedCatalog.id, isDownloaded: true, localPath: resolvedPath }));
-                            dispatch(setExternalPath({ modelId: matchedCatalog.id, externalPath: resolvedPath }));
-                            await saveExternalModelPath(matchedCatalog.id, resolvedPath);
-                            externalPaths[matchedCatalog.id] = resolvedPath;
-                        }
-                    }
-                    await removeCustomModelStorage(cm.id);
-                    await removeExternalModelPath(cm.id);
-                    dispatch(removeCustomModel(cm.id));
-                } else {
-                    dispatch(addCustomModel(cm));
-                }
-            }
-
-            // 2. Sync catalog models & configure first available downloaded embedding model
-            let resolvedEmbedPath = '';
-            let anyDownloadedInScan = false;
-            for (const model of AVAILABLE_MODELS) {
-                if (cancelled) return;
-                const externalPath = externalPaths[model.id];
-                if (externalPath) {
-                    const exists = await LLMService.checkFileExists(externalPath);
-                    if (exists) {
-                        anyDownloadedInScan = true;
-                        if (model.isEmbedding && !resolvedEmbedPath) resolvedEmbedPath = externalPath;
-                        dispatch(syncModelStatus({ modelId: model.id, isDownloaded: true, localPath: externalPath }));
-                        dispatch(setExternalPath({ modelId: model.id, externalPath }));
-                    } else {
-                        await removeExternalModelPath(model.id);
-                        dispatch(clearExternalPath(model.id));
-                        let check = await LLMService.checkModelStatus(model.fileName);
-                        if (!check.isDownloaded) {
-                            const urlBasename = model.url.split('/').pop()?.split('?')[0];
-                            if (urlBasename && urlBasename !== model.fileName) {
-                                const urlCheck = await LLMService.checkModelStatus(urlBasename);
-                                if (urlCheck.isDownloaded) {
-                                    check = urlCheck;
-                                }
-                            }
-                        }
-                        if (check.isDownloaded) anyDownloadedInScan = true;
-                        if (model.isEmbedding && check.isDownloaded && check.localPath && !resolvedEmbedPath) {
-                            resolvedEmbedPath = check.localPath;
-                        }
-                        dispatch(syncModelStatus({ modelId: model.id, isDownloaded: check.isDownloaded, localPath: check.localPath }));
-                    }
-                } else {
-                    let check = await LLMService.checkModelStatus(model.fileName);
-                    if (!check.isDownloaded) {
-                        const urlBasename = model.url.split('/').pop()?.split('?')[0];
-                        if (urlBasename && urlBasename !== model.fileName) {
-                            const urlCheck = await LLMService.checkModelStatus(urlBasename);
-                            if (urlCheck.isDownloaded) {
-                                check = urlCheck;
-                            }
-                        }
-                    }
-                    if (check.isDownloaded) anyDownloadedInScan = true;
-                    if (model.isEmbedding && check.isDownloaded && check.localPath && !resolvedEmbedPath) {
-                        resolvedEmbedPath = check.localPath;
-                    }
-                    dispatch(syncModelStatus({ modelId: model.id, isDownloaded: check.isDownloaded, localPath: check.localPath }));
-                }
-            }
-
-            // 3. Sync remaining non-catalog custom models
-            const remainingCustomModels = await loadCustomModels();
-            for (const cm of remainingCustomModels) {
-                if (cancelled) return;
-                const externalPath = externalPaths[cm.id];
-                if (externalPath) {
-                    const exists = await LLMService.checkFileExists(externalPath);
-                    if (exists) {
-                        anyDownloadedInScan = true;
-                        if (cm.isEmbedding && !resolvedEmbedPath) resolvedEmbedPath = externalPath;
-                        dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: externalPath }));
-                        dispatch(setExternalPath({ modelId: cm.id, externalPath }));
-                    } else {
-                        await removeExternalModelPath(cm.id);
-                        const check = await LLMService.checkModelStatus(cm.fileName);
-                        if (check.isDownloaded) {
-                            anyDownloadedInScan = true;
-                            if (cm.isEmbedding && check.localPath && !resolvedEmbedPath) resolvedEmbedPath = check.localPath;
-                            dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: check.localPath }));
-                        } else {
-                            await removeCustomModelStorage(cm.id);
-                            dispatch(removeCustomModel(cm.id));
-                        }
-                    }
-                } else {
-                    const check = await LLMService.checkModelStatus(cm.fileName);
-                    if (check.isDownloaded) {
-                        anyDownloadedInScan = true;
-                        if (cm.isEmbedding && check.localPath && !resolvedEmbedPath) resolvedEmbedPath = check.localPath;
-                        dispatch(syncModelStatus({ modelId: cm.id, isDownloaded: true, localPath: check.localPath }));
-                    } else {
-                        await removeCustomModelStorage(cm.id);
-                        dispatch(removeCustomModel(cm.id));
-                    }
-                }
-            }
+            const { anyDownloadedInScan, resolvedEmbedPath } = await reconcileOnDiskModels({
+                dispatch,
+                isCancelled: () => cancelled,
+            });
             if (!cancelled && resolvedEmbedPath && typeof documentService.configureEmbeddingModel === 'function') {
                 documentService.configureEmbeddingModel(resolvedEmbedPath).catch(() => {});
             }
@@ -1305,32 +1182,11 @@ const HomePage = ({
         let cancelled = false;
 
         const syncNativeDownloads = async () => {
-            if (typeof LLMService.getDownloadStates !== 'function') return;
             try {
-                const states = await LLMService.getDownloadStates();
-                if (cancelled) return;
-                for (const record of states) {
-                    if (record.status === 'completed') {
-                        const check = await LLMService.checkModelStatus(record.fileName);
-                        if (!cancelled && check.isDownloaded) {
-                            dispatch(setDownloaded({
-                                modelId: record.modelId,
-                                localPath: check.localPath,
-                            }));
-                        }
-                    } else {
-                        dispatch(hydrateDownloadState({
-                            modelId: record.modelId,
-                            status: record.status,
-                            progress: record.progress,
-                            bytesDownloaded: record.bytesDownloaded,
-                            totalBytes: record.totalBytes,
-                            speedBytesPerSec: record.speedBytesPerSec,
-                            etaSeconds: record.etaSeconds,
-                            errorMessage: record.errorMessage,
-                        }));
-                    }
-                }
+                await reconcileNativeDownloadStates({
+                    dispatch,
+                    isCancelled: () => cancelled,
+                });
             } catch (err) {
                 console.warn('[HomePage] syncNativeDownloads error:', err);
             }
@@ -1380,10 +1236,7 @@ const HomePage = ({
         });
 
         const appStateSub = AppState.addEventListener('change', (nextState) => {
-            const active = nextState === 'active';
-            setIsAppActive(active);
-            isAppActiveRef.current = active;
-            if (active) {
+            if (nextState === 'active') {
                 syncNativeDownloads();
             } else if (nextState === 'background') {
                 bgIdleAbortRef.current?.abort();
@@ -1454,7 +1307,9 @@ const HomePage = ({
     ]);
 
     // Preserved animation definition
-    const widthAnim = useRef(new Animated.Value(COLLAPSED_WIDTH)).current;
+    const isInputFocusedRef = useRef(false);
+    const widthAnim = useRef(new Animated.Value(collapsedWidth)).current;
+    const lastWindowWidthRef = useRef(windowWidth);
     const inputHeightAnim = useRef(new Animated.Value(INPUT_HEIGHT_NORMAL)).current;
     const borderRadiusAnim = useRef(new Animated.Value(70)).current;
     const plusRotationAnim = useRef(new Animated.Value(0)).current;
@@ -1496,20 +1351,29 @@ const HomePage = ({
     }, []);
 
     const expand = useCallback(() => {
+        isInputFocusedRef.current = true;
         Animated.timing(widthAnim, {
-            toValue: EXPANDED_WIDTH,
+            toValue: expandedWidth,
             duration: ANIMATION_DURATION,
             useNativeDriver: false,
         }).start();
-    }, [widthAnim]);
+    }, [expandedWidth, widthAnim]);
 
     const collapse = useCallback(() => {
+        isInputFocusedRef.current = false;
         Animated.timing(widthAnim, {
-            toValue: COLLAPSED_WIDTH,
+            toValue: collapsedWidth,
             duration: ANIMATION_DURATION,
             useNativeDriver: false,
         }).start();
-    }, [widthAnim]);
+    }, [collapsedWidth, widthAnim]);
+
+    useEffect(() => {
+        if (lastWindowWidthRef.current !== windowWidth) {
+            lastWindowWidthRef.current = windowWidth;
+            widthAnim.setValue(isInputFocusedRef.current ? expandedWidth : collapsedWidth);
+        }
+    }, [collapsedWidth, expandedWidth, widthAnim, windowWidth]);
 
     const dismissKeyboard = useCallback(() => {
         Keyboard.dismiss();
@@ -1652,16 +1516,11 @@ const HomePage = ({
                 const now = new Date();
                 const maxHistoryTokens = Math.min(Math.floor((inferencePrefs.contextCap || 4096) * 0.35), 1600);
                 const persState = personalizationRef.current;
-                const personalizationSummaryBase = formatPersonalizationContext(persState, 420);
-                const profileInstruction = activeAssistantProfileRef.current?.systemPrompt?.trim();
-                const personalizationContext = [
-                    personalizationSummaryBase,
-                    profileInstruction
-                        ? `Assistant profile (${activeAssistantProfileRef.current.name}): ${profileInstruction}`
-                        : '',
-                ]
-                    .filter(Boolean)
-                    .join('\n');
+                const personalizationContext = composeEffectivePersonalizationSummary(
+                    persState,
+                    activeAssistantProfileRef.current,
+                    420,
+                );
                 const sys = buildSystemPrompt('chat_direct', {
                     timestamp: formatCurrentTimestamp(now),
                     toolsEnabled: canUseTools,
@@ -2357,16 +2216,11 @@ const HomePage = ({
             try {
                 const activeProfile = activeAssistantProfileRef.current;
                 const activePersonalization = personalizationOverride ?? personalizationRef.current;
-                const personalizationSummaryBase = formatPersonalizationContext(activePersonalization, 420);
-                const effectiveProfilePrompt = activeProfile
-                    ? buildAssistantEffectiveSystemPrompt(activeProfile)
-                    : '';
-                const profileInstruction = effectiveProfilePrompt
-                    ? `Assistant profile (${activeProfile.name}): ${effectiveProfilePrompt}`
-                    : '';
-                const personalizationSummary = [personalizationSummaryBase, profileInstruction]
-                    .filter(Boolean)
-                    .join('\n');
+                const personalizationSummary = composeEffectivePersonalizationSummary(
+                    activePersonalization,
+                    activeProfile,
+                    420,
+                );
                 const recent = prepareChatHistory(priorMessages);
                 const plan = planChatTurn(
                     {
@@ -2644,16 +2498,11 @@ const HomePage = ({
         const effectiveThinking = activeProfile?.thinkingEnabled ?? useThinking;
         const activePersonalization = personalizationOverride ?? personalizationRef.current;
         const personalizationKey = getPersonalizationDigest(activePersonalization);
-        const personalizationSummaryBase = formatPersonalizationContext(activePersonalization, 420);
-        const effectiveProfilePrompt = activeProfile
-            ? buildAssistantEffectiveSystemPrompt(activeProfile)
-            : '';
-        const profileInstruction = effectiveProfilePrompt
-            ? `Assistant profile (${activeProfile.name}): ${effectiveProfilePrompt}`
-            : '';
-        const personalizationSummary = [personalizationSummaryBase, profileInstruction]
-            .filter(Boolean)
-            .join('\n');
+        const personalizationSummary = composeEffectivePersonalizationSummary(
+            activePersonalization,
+            activeProfile,
+            420,
+        );
         const promptPrefs: PromptPrefs = {
             responseTone: inferencePrefs.responseTone,
             ...(personalizationSummary ? { personalizationSummary } : {}),
@@ -3351,12 +3200,9 @@ const HomePage = ({
                 const suggestedCap: ContextCap | null =
                     rawSuggested && rawSuggested <= modelCeiling ? rawSuggested : null;
                 const statusBytes = modelStatuses[turnModel.id]?.totalBytes || 0;
-                const sizeMatch = turnModel.size.match(/([\d.]+)\s*(gb|mb)/i);
                 const parsedBytes = statusBytes > 0
                     ? statusBytes
-                    : sizeMatch
-                        ? Math.round(Number(sizeMatch[1]) * (sizeMatch[2].toLowerCase() === 'gb' ? 1024 * 1024 * 1024 : 1024 * 1024))
-                        : 2 * 1024 * 1024 * 1024;
+                    : parseModelSizeBytes(turnModel.size);
                 const fit = suggestedCap
                     ? await assessModelMemoryFit({
                         fileSizeBytes: parsedBytes,
@@ -3429,6 +3275,47 @@ const HomePage = ({
         generateWithAudio,
         activeServerConnection,
     ]);
+
+    const createAssistantMessageAppender = useCallback(
+        (
+            defaultAssistantId: string,
+            targetSessionId: string | null | undefined,
+            targetSession: ChatSession | undefined,
+        ) =>
+            async (
+                msgText: string,
+                customId?: string,
+                toolActivity?: ToolActivity,
+                metrics?: MessageMetrics,
+                isError?: boolean,
+            ) => {
+                if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
+                    return;
+                }
+                const msg: ChatMessage = {
+                    id: customId || defaultAssistantId,
+                    role: 'assistant',
+                    text: msgText,
+                    modelName: activeTurnModelMetaRef.current?.modelName || selectedModel.name,
+                    backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
+                    ...(toolActivity ? { toolActivity } : {}),
+                    ...(metrics ? { metrics } : {}),
+                    ...(isError ? { isError: true } : {}),
+                };
+                if (activeSessionIdRef.current === targetSessionId) {
+                    setMessages((prev) => [...prev, msg]);
+                    if (!customId || customId.endsWith('-failed-warn')) {
+                        setStreamingAssistantId((prev) => (prev === defaultAssistantId ? null : prev));
+                    }
+                }
+                if (targetSession) {
+                    targetSession.messages = [...targetSession.messages, msg];
+                    targetSession.updatedAt = Date.now();
+                    await saveSession(targetSession);
+                }
+            },
+        [currentBackendName, selectedModel.name],
+    );
 
     // Send Message / Generate Output
     const sendPrompt = useCallback(async (overrideText?: string) => {
@@ -3614,38 +3501,11 @@ const HomePage = ({
             }
 
             const priorMessages = currentSession.messages.slice(0, -1);
-            const appendAssistantMessage = async (
-                msgText: string,
-                customId?: string,
-                toolActivity?: ToolActivity,
-                metrics?: MessageMetrics,
-                isError?: boolean
-            ) => {
-                if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
-                    return;
-                }
-                const msg: ChatMessage = {
-                    id: customId || assistantMsgId,
-                    role: 'assistant',
-                    text: msgText,
-                    modelName: activeTurnModelMetaRef.current?.modelName || selectedModel.name,
-                    backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
-                    ...(toolActivity ? { toolActivity } : {}),
-                    ...(metrics ? { metrics } : {}),
-                    ...(isError ? { isError: true } : {}),
-                };
-                if (activeSessionIdRef.current === currentSession?.id) {
-                    setMessages((prev) => [...prev, msg]);
-                    if (!customId || customId.endsWith('-failed-warn')) {
-                        setStreamingAssistantId((prev) => (prev === assistantMsgId ? null : prev));
-                    }
-                }
-                if (currentSession) {
-                    currentSession.messages = [...currentSession.messages, msg];
-                    currentSession.updatedAt = Date.now();
-                    await saveSession(currentSession);
-                }
-            };
+            const appendAssistantMessage = createAssistantMessageAppender(
+                assistantMsgId,
+                currentSession.id,
+                currentSession,
+            );
 
             await executeRoutedTurn({
                 userMessage,
@@ -3671,41 +3531,19 @@ const HomePage = ({
         selectedModel.name,
         currentBackendName,
         executeRoutedTurn,
+        createAssistantMessageAppender,
     ]);
 
     const handleSend = useCallback(() => sendPrompt(), [sendPrompt]);
 
     // --- Message Action Handlers ---
 
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-    useEffect(() => {
-        return () => {
-            if (copyTimerRef.current) {
-                clearTimeout(copyTimerRef.current);
-            }
-        };
-    }, []);
-
-    const handleCopyMessage = useCallback((msgId: string, text: string) => {
-        Clipboard.setString(text);
-        try {
-            ReactNativeHapticFeedback.trigger('selection', {
-                enableVibrateFallback: true,
-                ignoreAndroidSystemSettings: false,
-            });
-        } catch {
-            // Haptics are optional
-        }
-        setCopiedMessageId(msgId);
-        if (copyTimerRef.current) {
-            clearTimeout(copyTimerRef.current);
-        }
-        copyTimerRef.current = setTimeout(() => {
-            setCopiedMessageId(null);
-            copyTimerRef.current = null;
-        }, 2000);
-    }, []);
+    const handleCopyMessage = useCallback(
+        (msgId: string, text: string) => {
+            copyMessageWithFeedback(text, msgId);
+        },
+        [copyMessageWithFeedback],
+    );
 
     const handleShareMessage = useCallback(async (text: string) => {
         try {
@@ -3763,38 +3601,11 @@ const HomePage = ({
                 }
             }
 
-            const appendAssistantMessage = async (
-                msgText: string,
-                customId?: string,
-                toolActivity?: ToolActivity,
-                metrics?: MessageMetrics,
-                isError?: boolean
-            ) => {
-                if (!msgText.trim() && (!toolActivity || toolActivity.state === 'idle')) {
-                    return;
-                }
-                const msg: ChatMessage = {
-                    id: customId || newAssistantId,
-                    role: 'assistant',
-                    text: msgText,
-                    modelName: activeTurnModelMetaRef.current?.modelName || selectedModel.name,
-                    backend: activeTurnModelMetaRef.current?.backend || currentBackendName,
-                    ...(toolActivity ? { toolActivity } : {}),
-                    ...(metrics ? { metrics } : {}),
-                    ...(isError ? { isError: true } : {}),
-                };
-                if (activeSessionIdRef.current === regenerateSessionId) {
-                    setMessages((prev) => [...prev, msg]);
-                    if (!customId || customId.endsWith('-failed-warn')) {
-                        setStreamingAssistantId((prev) => (prev === newAssistantId ? null : prev));
-                    }
-                }
-                if (persistedSession) {
-                    persistedSession.messages = [...persistedSession.messages, msg];
-                    persistedSession.updatedAt = Date.now();
-                    await saveSession(persistedSession);
-                }
-            };
+            const appendAssistantMessage = createAssistantMessageAppender(
+                newAssistantId,
+                regenerateSessionId,
+                persistedSession,
+            );
 
             await executeRoutedTurn({
                 userMessage: userMsg,
@@ -3808,7 +3619,7 @@ const HomePage = ({
             isTurnInFlightRef.current = false;
             throw err;
         }
-    }, [isGenerating, selectedModel, resetStreamedText, currentBackendName, executeRoutedTurn]);
+    }, [isGenerating, selectedModel, resetStreamedText, executeRoutedTurn, createAssistantMessageAppender]);
 
     const handleEditMessage = useCallback((msgId: string, text: string, attachment?: Attachment) => {
         // Store the message ID — truncation happens on Send
@@ -3844,25 +3655,19 @@ const HomePage = ({
         [insets.top]
     );
 
-    const secondaryTextColor = colors.secondaryText || '#9E9EA8';
+    const secondaryTextColor = colors.secondaryText;
 
-    const isDark = theme.mode === 'dark';
-    const glassBgColor = isDark ? 'rgba(0,0,0,0.2)' : 'rgba(255,255,255,0.6)';
-    const popupBgColor = isDark ? 'rgba(34,36,43,0.85)' : 'rgba(255,255,255,0.85)';
+    const glassBgColor = colors.surfacePill;
     const inactiveIconColor = isDark ? secondaryTextColor : colors.text;
 
     const dotColor =
         currentStatus === 'loaded'
-            ? '#10A37F'
+            ? colors.primary
             : colors.text;
 
     const toolMenuDotStyle = useMemo(
-        () => [styles.toolMenuDot, { backgroundColor: toolsEnabled ? '#10A37F' : secondaryTextColor }],
-        [secondaryTextColor, toolsEnabled]
-    );
-    const plusMenuDividerStyle = useMemo(
-        () => [styles.plusMenuDivider, { backgroundColor: colors.border }],
-        [colors.border]
+        () => [styles.toolMenuDot, { backgroundColor: toolsEnabled ? colors.primary : secondaryTextColor }],
+        [colors.primary, secondaryTextColor, toolsEnabled]
     );
     const liveBannerVisible =
         !liveTalk.isVisible &&
@@ -3903,21 +3708,16 @@ const HomePage = ({
         liveBannerDotAnim.setValue(0.5);
     }, [isAppActive, liveBannerDotAnim, liveBannerSlideAnim, liveBannerVisible, liveTalk.isMuted]);
 
-    const liveBannerSheenColors = useMemo(
-        () =>
-            isDark
-                ? ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.0)']
-                : ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0.0)'],
-        [isDark]
-    );
+    const topFadeColors = useMemo(() => [...colors.fadeCanvasStops], [colors.fadeCanvasStops]);
+    const bottomFadeColors = useMemo(() => [...colors.fadeCanvasStops].reverse(), [colors.fadeCanvasStops]);
     const liveBannerStyle = useMemo(
         () => [
             styles.liveActiveBanner,
             {
                 top: Math.max(insets.top + 56, 66),
-                backgroundColor: isDark ? 'rgba(18, 19, 23, 0.94)' : 'rgba(250, 250, 252, 0.96)',
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(9, 10, 13, 0.16)',
-                maxWidth: isTablet ? 440 : Math.max(240, width - 32),
+                backgroundColor: colors.dialog,
+                borderColor: colors.borderStrong,
+                maxWidth: isWideLayout ? 440 : Math.max(240, windowWidth - 32),
                 opacity: liveBannerSlideAnim,
                 transform: [
                     {
@@ -3929,64 +3729,156 @@ const HomePage = ({
                 ],
             },
         ],
-        [insets.top, isDark, liveBannerSlideAnim]
+        [colors.borderStrong, colors.dialog, insets.top, isWideLayout, liveBannerSlideAnim, windowWidth]
     );
     const liveBannerDotStyle = useMemo(
         () => [
             styles.liveActiveBannerDot,
             {
                 backgroundColor: liveTalk.isMuted
-                    ? isDark
-                        ? '#71717A'
-                        : '#A1A1AA'
-                    : isDark
-                        ? '#FFFFFF'
-                        : '#09090B',
+                    ? colors.textMuted
+                    : colors.text,
                 opacity: liveBannerDotAnim,
             },
         ],
-        [isDark, liveBannerDotAnim, liveTalk.isMuted]
+        [colors.text, colors.textMuted, liveBannerDotAnim, liveTalk.isMuted]
     );
     const liveBannerTextStyle = useMemo(
-        () => [styles.liveActiveBannerText, { color: isDark ? '#FFFFFF' : '#09090B' }],
-        [isDark]
+        () => [styles.liveActiveBannerText, { color: colors.text }],
+        [colors.text]
     );
     const liveBannerEndBtnStyle = useMemo(
         () => [
             styles.liveActiveBannerEndBtn,
             {
-                backgroundColor: isDark ? '#FFFFFF' : '#111111',
+                backgroundColor: colors.solidBg,
             },
         ],
-        [isDark]
+        [colors.solidBg]
     );
     const liveBannerEndTextStyle = useMemo(
-        () => [styles.liveActiveBannerEndText, { color: isDark ? '#090A0D' : '#FFFFFF' }],
-        [isDark]
+        () => [styles.liveActiveBannerEndText, { color: colors.solidInk }],
+        [colors.solidInk]
     );
     const micPermissionIcon = useMemo(
-        () => <MicrophoneIcon color={isDark ? '#FFFFFF' : '#09090B'} size={34} />,
-        [isDark]
+        () => <MicrophoneIcon color={colors.text} size={34} />,
+        [colors.text]
     );
-    const liveBannerIconColor = isDark ? '#FFFFFF' : '#09090B';
+    const liveBannerIconColor = colors.text;
     const liveBannerLabel =
         liveTalk.assistantModeStatus === 'LOADING_MODEL'
             ? t('preparingVoiceLabel')
             : liveTalk.isMuted
                 ? t('mutedLabel')
                 : t('liveTalkLabel');
-    const plusMenuItemIdleStyle = useMemo(
-        () => [styles.plusMenuItem, { backgroundColor: isDark ? colors.background : '#FFF', transform: [{ scale: 1 }] }],
-        [colors.background, isDark]
+    const plusMenuAnchorStyle = useMemo(
+        () => ({
+            bottom: Animated.add(inputHeightAnim, insets.bottom + 10),
+            marginLeft: 0,
+            left: widthAnim.interpolate({
+                inputRange: [collapsedWidth, expandedWidth],
+                outputRange: [
+                    (windowWidth - collapsedWidth) / 2 + 8,
+                    (windowWidth - expandedWidth) / 2 + 8,
+                ],
+            }),
+        }),
+        [collapsedWidth, expandedWidth, inputHeightAnim, insets.bottom, widthAnim, windowWidth]
     );
-    const plusMenuItemPressedStyle = useMemo(
-        () => [styles.plusMenuItem, { backgroundColor: colors.border, transform: [{ scale: 0.96 }] }],
-        [colors.border]
-    );
-    const getPlusMenuItemStyle = useCallback(
-        ({ pressed }: { pressed: boolean }) => (pressed ? plusMenuItemPressedStyle : plusMenuItemIdleStyle),
-        [plusMenuItemIdleStyle, plusMenuItemPressedStyle]
-    );
+    const plusMenuItems = useMemo<PopoverMenuItem[]>(() => {
+        const items: PopoverMenuItem[] = [];
+        if (selectedModel?.supportsThinking) {
+            items.push({
+                key: 'thinking',
+                icon: <ThinkingIcon size={24} color={useThinking ? colors.primary : colors.text} />,
+                label: `Thinking: ${useThinking ? 'On' : 'Off'}`,
+                color: useThinking ? colors.primary : colors.text,
+                onPress: () => {
+                    setUseThinking(!useThinking);
+                    handleClosePlusMenu();
+                },
+            });
+        }
+        if (areToolsAvailable && (selectedModel?.isInstruct || selectedModel?.supportsFunctionCalling)) {
+            items.push(
+                {
+                    key: 'online-tools',
+                    icon: <View style={toolMenuDotStyle} />,
+                    label: `Online Tools: ${toolsEnabled ? 'On' : 'Off'}`,
+                    color: toolsEnabled ? colors.primary : colors.text,
+                    onPress: handleToggleOnlineTools,
+                },
+                {
+                    key: 'deep-research',
+                    icon: (
+                        <View
+                            style={[
+                                styles.toolMenuDot,
+                                { backgroundColor: deepResearchEnabled ? colors.primary : secondaryTextColor },
+                            ]}
+                        />
+                    ),
+                    label: `Deep Research: ${deepResearchEnabled ? 'On' : 'Off'}`,
+                    color: deepResearchEnabled ? colors.primary : colors.text,
+                    onPress: handleToggleDeepResearch,
+                },
+            );
+        }
+        items.push(
+            {
+                key: 'camera',
+                icon: <CameraIcon size={24} color={colors.text} />,
+                label: 'Camera',
+                onPress: handleOpenCamera,
+            },
+            {
+                key: 'live-vision',
+                testID: 'plus-menu-live-vision',
+                icon: (
+                    <LiveIcon
+                        size={22}
+                        color={selectedModel?.supportsVision ? colors.primary : colors.text}
+                        isAnimated={false}
+                    />
+                ),
+                label: t('liveVisionLabel'),
+                onPress: handleOpenLiveVision,
+            },
+            {
+                key: 'upload-image',
+                icon: <ImageIcon size={24} color={colors.text} />,
+                label: 'Upload Image',
+                onPress: () => handlePickFile(true),
+            },
+            {
+                key: 'upload-files',
+                icon: <DocumentIcon size={24} color={colors.text} />,
+                label: 'Upload Files',
+                onPress: () => handlePickFile(false),
+            },
+        );
+        return items;
+    }, [
+        colors.primary,
+        colors.text,
+        deepResearchEnabled,
+        handleClosePlusMenu,
+        handleOpenCamera,
+        handleOpenLiveVision,
+        handlePickFile,
+        handleToggleDeepResearch,
+        handleToggleOnlineTools,
+        secondaryTextColor,
+        selectedModel?.isInstruct,
+        selectedModel?.supportsFunctionCalling,
+        selectedModel?.supportsThinking,
+        selectedModel?.supportsVision,
+        setUseThinking,
+        t,
+        toolMenuDotStyle,
+        toolsEnabled,
+        useThinking,
+    ]);
 
     const handleDismissAutoUnloadNotice = useCallback(() => {
         setAutoUnloadNotice(null);
@@ -4024,21 +3916,21 @@ const HomePage = ({
             isWideLayout ? styles.autoUnloadCardTablet : null,
             {
                 bottom: insets.bottom + INPUT_HEIGHT_NORMAL + 22,
-                backgroundColor: isDark ? 'rgba(20, 21, 26, 0.95)' : 'rgba(255, 255, 255, 0.96)',
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(9, 10, 13, 0.12)',
+                backgroundColor: colors.dialog,
+                borderColor: colors.borderStrong,
             },
         ],
-        [insets.bottom, isDark, isWideLayout],
+        [colors.borderStrong, colors.dialog, insets.bottom, isWideLayout],
     );
     const autoUnloadActionPillStyle = useMemo(
         () => [
             styles.autoUnloadActionBtn,
             {
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(9, 10, 13, 0.06)',
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(9, 10, 13, 0.12)',
+                backgroundColor: colors.surfacePill,
+                borderColor: colors.borderStrong,
             },
         ],
-        [isDark],
+        [colors.borderStrong, colors.surfacePill],
     );
 
     const activeStreamedText = remoteStreamedText || streamedText;
@@ -4260,7 +4152,7 @@ const HomePage = ({
                                 {isIncognitoMode ? t('temporaryChatLabel') : t('chatHeaderTitle')}
                             </Text>
                             {isIncognitoMode ? (
-                                <View style={[styles.headerPillBadge, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                                <View style={[styles.headerPillBadge, { backgroundColor: colors.headerGlass, borderColor: colors.borderStrong }]}>
                                     <Text style={[styles.headerPillBadgeText, { color: secondaryTextColor }]}>{t('notInHistoryLabel')}</Text>
                                 </View>
                             ) : null}
@@ -4272,10 +4164,11 @@ const HomePage = ({
                             style={[
                                 styles.modelSelectorButton,
                                 {
-                                    backgroundColor: colors.card,
-                                    borderColor: colors.border,
+                                    backgroundColor: colors.headerGlass,
+                                    borderColor: colors.borderStrong,
                                 },
                             ]}>
+                            <TopGlassSheen />
                             <View style={{ marginRight: 4 }}>
                                 <LiveIcon color={dotColor} size={14} isAnimated={isGenerating && isAppActive} />
                             </View>
@@ -4295,13 +4188,7 @@ const HomePage = ({
 
                     {liveBannerVisible ? (
                         <Animated.View style={liveBannerStyle}>
-                            <LinearGradient
-                                pointerEvents="none"
-                                colors={liveBannerSheenColors}
-                                start={BANNER_SHEEN_START}
-                                end={BANNER_SHEEN_END}
-                                style={StyleSheet.absoluteFill}
-                            />
+                            <TopGlassSheen />
                             <Pressable
                                 style={styles.liveActiveBannerTap}
                                 onPress={restoreLiveSession}
@@ -4405,14 +4292,7 @@ const HomePage = ({
                     ) : (
                         <View style={{ flex: 1 }}>
                             <LinearGradient
-                                colors={[
-                                    colors.background,
-                                    colors.background + 'F2', // 95%
-                                    colors.background + 'CC', // 80%
-                                    colors.background + '80', // 50%
-                                    colors.background + '26', // 15%
-                                    colors.background + '00', // 0%
-                                ]}
+                                colors={topFadeColors}
                                 style={[styles.topGradient, { height: insets.top + 100 }]}
                                 pointerEvents="none"
                             />
@@ -4435,14 +4315,7 @@ const HomePage = ({
                                 windowSize={9}
                             />
                             <LinearGradient
-                                colors={[
-                                    colors.background + '00', // 0%
-                                    colors.background + '26', // 15%
-                                    colors.background + '80', // 50%
-                                    colors.background + 'CC', // 80%
-                                    colors.background + 'F2', // 95%
-                                    colors.background,
-                                ]}
+                                colors={bottomFadeColors}
                                 style={[styles.bottomGradient, { height: insets.bottom + 70 }]}
                                 pointerEvents="none"
                             />
@@ -4454,13 +4327,7 @@ const HomePage = ({
                             testID="chat-auto-unload-notice"
                             style={autoUnloadCardStyle}
                             accessibilityLiveRegion="polite">
-                            <LinearGradient
-                                pointerEvents="none"
-                                colors={liveBannerSheenColors}
-                                start={BANNER_SHEEN_START}
-                                end={BANNER_SHEEN_END}
-                                style={StyleSheet.absoluteFill}
-                            />
+                            <TopGlassSheen />
                             <View style={styles.autoUnloadHeaderRow}>
                                 <AlertCircleIcon color={colors.text} size={16} />
                                 <Text
@@ -4527,12 +4394,13 @@ const HomePage = ({
                                 width: widthAnim,
                                 minHeight: inputHeightAnim,
                                 borderRadius: borderRadiusAnim,
-                                backgroundColor: colors.card,
-                                borderColor: colors.border,
+                                backgroundColor: colors.headerGlass,
+                                borderColor: colors.borderStrong,
                                 bottom: insets.bottom + 10,
                                 alignSelf: 'center',
                             },
                         ]}>
+                        <TopGlassSheen />
                         {editingMessageId && (
                             <View style={[styles.editingBanner, { borderBottomColor: colors.border }]}>
                                 <Text style={[styles.editingBannerText, { color: secondaryTextColor }]}>
@@ -4549,7 +4417,7 @@ const HomePage = ({
                             <View
                                 testID="dictation-active-banner"
                                 style={[styles.editingBanner, { borderBottomColor: colors.border }]}>
-                                <Text style={[styles.editingBannerText, { color: '#FF453A' }]}>
+                                <Text style={[styles.editingBannerText, { color: colors.error }]}>
                                     {dictationState === 'processing' ? 'Transcribing voice…' : 'Listening… Speak now'}
                                 </Text>
                                 <Pressable onPress={handleToggleDictation} hitSlop={8}>
@@ -4663,7 +4531,7 @@ const HomePage = ({
                                             style={{
                                                 width: 34,
                                                 height: 34,
-                                                backgroundColor: dictationState !== 'idle' ? 'rgba(255,69,58,0.16)' : glassBgColor,
+                                                backgroundColor: dictationState !== 'idle' ? colors.errorSoft : glassBgColor,
                                                 borderRadius: 17,
                                                 justifyContent: 'center',
                                                 alignItems: 'center',
@@ -4674,7 +4542,7 @@ const HomePage = ({
                                                 onPress={handleToggleDictation}
                                                 style={styles.iconButton}>
                                                 <MicrophoneIcon
-                                                    color={dictationState !== 'idle' ? '#FF453A' : inactiveIconColor}
+                                                    color={dictationState !== 'idle' ? colors.error : inactiveIconColor}
                                                     size={17}
                                                 />
                                             </Pressable>
@@ -4689,22 +4557,20 @@ const HomePage = ({
                                                 !isGenerating &&
                                                 inputText.trim().length === 0 &&
                                                 !pendingAttachment
-                                                    ? isDark
-                                                        ? '#FFFFFF'
-                                                        : '#090A0D'
+                                                    ? colors.headphoneBg
                                                     : glassBgColor,
                                             borderRadius: 17,
                                         }}>
                                         {isProcessingDocument ? (
                                             <Reanimated.View key="process" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
-                                                <ActivityIndicator size="small" color="#2DD4BF" />
+                                                <ActivityIndicator size="small" color={colors.robotIcon} />
                                             </Reanimated.View>
                                         ) : isGenerating ? (
                                             <Reanimated.View key="stop" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
                                                 <Pressable
                                                     onPress={handleStopGeneration}
                                                     style={styles.iconButton}>
-                                                    <StopIcon color="#FF453A" />
+                                                    <StopIcon color={colors.error} />
                                                 </Pressable>
                                             </Reanimated.View>
                                         ) : (inputText.trim().length > 0 || pendingAttachment) ? (
@@ -4718,7 +4584,7 @@ const HomePage = ({
                                         ) : (
                                             <Reanimated.View key="live" entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(200)} style={{ position: 'absolute', width: '100%', height: '100%', justifyContent: 'center', alignItems: 'center' }}>
                                                 <Pressable accessibilityLabel="Open Live Talk" onPress={handleMicPress} style={styles.iconButton}>
-                                                    <AudioWaveformIcon color={isDark ? '#090A0D' : '#FFFFFF'} size={17} />
+                                                    <AudioWaveformIcon color={colors.headphoneIcon} size={17} />
                                                 </Pressable>
                                             </Reanimated.View>
                                         )}
@@ -4729,180 +4595,12 @@ const HomePage = ({
                     </Animated.View>
 
                     {/* Plus Menu Popup */}
-                    {isPlusMenuVisible && (
-                        <Reanimated.View
-                            entering={FadeIn.duration(250)}
-                            exiting={FadeOut.duration(150)}
-                            style={[StyleSheet.absoluteFill, { zIndex: 1000 }]}>
-                            <Pressable style={[styles.plusMenuBackdrop, { backgroundColor: isDark ? 'rgba(0,0,0,0.2)' : 'rgba(0,0,0,0.05)' }]} onPress={handleClosePlusMenu} />
-                            <Animated.View
-                                style={[
-                                    styles.plusMenuContainer,
-                                    {
-                                        position: 'absolute',
-                                        backgroundColor: popupBgColor,
-                                        borderColor: colors.border,
-                                        bottom: Animated.add(inputHeightAnim, insets.bottom + 10),
-                                        marginLeft: 0,
-                                        left: widthAnim.interpolate({
-                                            inputRange: [COLLAPSED_WIDTH, EXPANDED_WIDTH],
-                                            outputRange: [(width - COLLAPSED_WIDTH) / 2 + 8, (width - EXPANDED_WIDTH) / 2 + 8],
-                                        }),
-                                    },
-                                ]}>
-                                {selectedModel?.supportsThinking && (
-                                    <>
-                                        <Reanimated.View entering={ZoomIn.delay(75).duration(200)} exiting={ZoomOut.duration(150)}>
-                                            <Pressable
-                                                style={({ pressed }) => [
-                                                    styles.plusMenuItem,
-                                                    {
-                                                        backgroundColor: pressed ? colors.border : (isDark ? colors.background : '#FFF'),
-                                                        transform: [{ scale: pressed ? 0.96 : 1 }]
-                                                    }
-                                                ]}
-                                                onPress={() => {
-                                                    setUseThinking(!useThinking);
-                                                    handleClosePlusMenu();
-                                                }}>
-                                                <ThinkingIcon size={24} color={useThinking ? colors.primary : colors.text} />
-                                                <Text style={[styles.plusMenuItemText, { color: useThinking ? colors.primary : colors.text }]}>
-                                                    Thinking: {useThinking ? 'On' : 'Off'}
-                                                </Text>
-                                            </Pressable>
-                                        </Reanimated.View>
-
-                                        <Reanimated.View entering={FadeIn.delay(100).duration(200)} exiting={FadeOut.duration(150)}>
-                                            <View style={[styles.plusMenuDivider, { backgroundColor: colors.border }]} />
-                                        </Reanimated.View>
-                                    </>
-                                )}
-                                {areToolsAvailable && (selectedModel?.isInstruct || selectedModel?.supportsFunctionCalling) && (
-                                    <>
-                                        <Reanimated.View entering={ZoomIn.delay(50).duration(200)} exiting={ZoomOut.duration(150)}>
-                                            <Pressable
-                                                style={({ pressed }) => [
-                                                    styles.plusMenuItem,
-                                                    {
-                                                        backgroundColor: pressed ? colors.border : (isDark ? colors.background : '#FFF'),
-                                                        transform: [{ scale: pressed ? 0.96 : 1 }],
-                                                    },
-                                                ]}
-                                                onPress={handleToggleOnlineTools}>
-                                                <View style={toolMenuDotStyle} />
-                                                <Text style={[styles.plusMenuItemText, { color: toolsEnabled ? colors.primary : colors.text }]}>
-                                                    Online Tools: {toolsEnabled ? 'On' : 'Off'}
-                                                </Text>
-                                            </Pressable>
-                                        </Reanimated.View>
-
-                                        <Reanimated.View entering={FadeIn.delay(65).duration(200)} exiting={FadeOut.duration(150)}>
-                                            <View style={plusMenuDividerStyle} />
-                                        </Reanimated.View>
-
-                                        <Reanimated.View entering={ZoomIn.delay(65).duration(200)} exiting={ZoomOut.duration(150)}>
-                                            <Pressable
-                                                style={({ pressed }) => [
-                                                    styles.plusMenuItem,
-                                                    {
-                                                        backgroundColor: pressed ? colors.border : (isDark ? colors.background : '#FFF'),
-                                                        transform: [{ scale: pressed ? 0.96 : 1 }],
-                                                    },
-                                                ]}
-                                                onPress={handleToggleDeepResearch}>
-                                                <View
-                                                    style={[
-                                                        styles.toolMenuDot,
-                                                        { backgroundColor: deepResearchEnabled ? colors.primary : secondaryTextColor },
-                                                    ]}
-                                                />
-                                                <Text
-                                                    style={[
-                                                        styles.plusMenuItemText,
-                                                        { color: deepResearchEnabled ? colors.primary : colors.text },
-                                                    ]}
-                                                >
-                                                    Deep Research: {deepResearchEnabled ? 'On' : 'Off'}
-                                                </Text>
-                                            </Pressable>
-                                        </Reanimated.View>
-
-                                        <Reanimated.View entering={FadeIn.delay(75).duration(200)} exiting={FadeOut.duration(150)}>
-                                            <View style={plusMenuDividerStyle} />
-                                        </Reanimated.View>
-                                    </>
-                                )}
-                                <Reanimated.View entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(150)}>
-                                    <Pressable
-                                        style={getPlusMenuItemStyle}
-                                        onPress={handleOpenCamera}>
-                                        <CameraIcon size={24} color={colors.text} />
-                                        <Text style={[styles.plusMenuItemText, { color: colors.text }]}>
-                                            Camera
-                                        </Text>
-                                    </Pressable>
-                                </Reanimated.View>
-
-                                <Reanimated.View entering={FadeIn.delay(40).duration(200)} exiting={FadeOut.duration(150)}>
-                                    <View style={plusMenuDividerStyle} />
-                                </Reanimated.View>
-
-                                <Reanimated.View entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(150)}>
-                                    <Pressable
-                                        testID="plus-menu-live-vision"
-                                        style={getPlusMenuItemStyle}
-                                        onPress={handleOpenLiveVision}>
-                                        <LiveIcon size={22} color={selectedModel?.supportsVision ? colors.primary : colors.text} isAnimated={false} />
-                                        <Text style={[styles.plusMenuItemText, { color: colors.text }]}>
-                                            {t('liveVisionLabel')}
-                                        </Text>
-                                    </Pressable>
-                                </Reanimated.View>
-
-                                <Reanimated.View entering={FadeIn.delay(50).duration(200)} exiting={FadeOut.duration(150)}>
-                                    <View style={plusMenuDividerStyle} />
-                                </Reanimated.View>
-
-                                <Reanimated.View entering={ZoomIn.duration(200)} exiting={ZoomOut.duration(150)}>
-                                    <Pressable
-                                        style={({ pressed }) => [
-                                            styles.plusMenuItem,
-                                            {
-                                                backgroundColor: pressed ? colors.border : (isDark ? colors.background : '#FFF'),
-                                                transform: [{ scale: pressed ? 0.96 : 1 }]
-                                            }
-                                        ]}
-                                        onPress={() => handlePickFile(true)}>
-                                        <ImageIcon size={24} color={colors.text} />
-                                        <Text style={[styles.plusMenuItemText, { color: colors.text }]}>
-                                            Upload Image
-                                        </Text>
-                                    </Pressable>
-                                </Reanimated.View>
-
-                                <Reanimated.View entering={FadeIn.delay(50).duration(200)} exiting={FadeOut.duration(150)}>
-                                    <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
-                                </Reanimated.View>
-
-                                <Reanimated.View entering={ZoomIn.delay(100).duration(200)} exiting={ZoomOut.duration(150)}>
-                                    <Pressable
-                                        style={({ pressed }) => [
-                                            styles.plusMenuItem,
-                                            {
-                                                backgroundColor: pressed ? colors.border : (isDark ? colors.background : '#FFF'),
-                                                transform: [{ scale: pressed ? 0.96 : 1 }]
-                                            }
-                                        ]}
-                                        onPress={() => handlePickFile(false)}>
-                                        <DocumentIcon size={24} color={colors.text} />
-                                        <Text style={[styles.plusMenuItemText, { color: colors.text }]}>
-                                            Upload Files
-                                        </Text>
-                                    </Pressable>
-                                </Reanimated.View>
-                            </Animated.View>
-                        </Reanimated.View>
-                    )}
+                    <PopoverMenu
+                        visible={isPlusMenuVisible}
+                        onClose={handleClosePlusMenu}
+                        items={plusMenuItems}
+                        anchorStyle={plusMenuAnchorStyle}
+                    />
                 </View>
 
                 {/* LLM Model Selector Modal */}
@@ -5006,60 +4704,63 @@ const HomePage = ({
             />
 
             {/* Context Recovery Modal */}
-            {contextRecoveryModal?.visible ? (
-                <Modal visible transparent animationType="fade" onRequestClose={() => setContextRecoveryModal(null)}>
-                    <View style={styles.recoveryBackdrop}>
-                        <View style={[styles.recoveryCard, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                            <Text style={[styles.recoveryTitle, { color: colors.text }]}>
-                                Context Window Reached ({Math.round(contextRecoveryModal.currentCap / 1024)}K)
-                            </Text>
-                            <Text style={[styles.recoveryBody, { color: secondaryTextColor }]}>
-                                This prompt exceeded the active model&apos;s KV context limit.
-                                {contextRecoveryModal.suggestedCap ? ` ${contextRecoveryModal.fitMessage}` : ''}
-                            </Text>
-                            <View style={styles.recoveryActions}>
-                                {contextRecoveryModal.suggestedCap && contextRecoveryModal.fitLevel !== 'wont_fit' ? (
-                                    <Pressable
-                                        style={[styles.recoveryPrimaryBtn, { backgroundColor: isDark ? '#FFFFFF' : '#090A0D' }]}
-                                        onPress={handleExpandContextRecovery}
-                                    >
-                                        <Text style={[styles.recoveryPrimaryText, { color: isDark ? '#090A0D' : '#FFFFFF' }]}>
-                                            Expand to {contextRecoveryModal.suggestedCap / 1024}K & Reset
-                                        </Text>
-                                    </Pressable>
-                                ) : null}
+            <FrostedDialogCard
+                visible={Boolean(contextRecoveryModal?.visible)}
+                onDismiss={() => setContextRecoveryModal(null)}
+                showCloseButton={false}
+            >
+                {contextRecoveryModal ? (
+                    <>
+                        <Text style={[styles.recoveryTitle, { color: colors.text }]}>
+                            Context Window Reached ({Math.round(contextRecoveryModal.currentCap / 1024)}K)
+                        </Text>
+                        <Text style={[styles.recoveryBody, { color: secondaryTextColor }]}>
+                            This prompt exceeded the active model&apos;s KV context limit.
+                            {contextRecoveryModal.suggestedCap ? ` ${contextRecoveryModal.fitMessage}` : ''}
+                        </Text>
+                        <View style={styles.recoveryActions}>
+                            {contextRecoveryModal.suggestedCap && contextRecoveryModal.fitLevel !== 'wont_fit' ? (
                                 <Pressable
-                                    style={[styles.recoverySecondaryBtn, { borderColor: colors.border }]}
-                                    onPress={handleFreshContextRecovery}
+                                    style={[styles.recoveryPrimaryBtn, { backgroundColor: colors.solidBg }]}
+                                    onPress={handleExpandContextRecovery}
                                 >
-                                    <Text style={[styles.recoverySecondaryText, { color: colors.text }]}>
-                                        Start Fresh Chat
+                                    <Text style={[styles.recoveryPrimaryText, { color: colors.solidInk }]}>
+                                        Expand to {contextRecoveryModal.suggestedCap / 1024}K & Reset
                                     </Text>
                                 </Pressable>
-                                <Pressable
-                                    style={[styles.recoverySecondaryBtn, { borderColor: colors.border }]}
-                                    onPress={() => setContextRecoveryModal(null)}
-                                >
-                                    <Text style={[styles.recoverySecondaryText, { color: secondaryTextColor }]}>
-                                        Dismiss
-                                    </Text>
-                                </Pressable>
-                            </View>
+                            ) : null}
+                            <Pressable
+                                style={[styles.recoverySecondaryBtn, { borderColor: colors.border }]}
+                                onPress={handleFreshContextRecovery}
+                            >
+                                <Text style={[styles.recoverySecondaryText, { color: colors.text }]}>
+                                    Start Fresh Chat
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                style={[styles.recoverySecondaryBtn, { borderColor: colors.border }]}
+                                onPress={() => setContextRecoveryModal(null)}
+                            >
+                                <Text style={[styles.recoverySecondaryText, { color: secondaryTextColor }]}>
+                                    Dismiss
+                                </Text>
+                            </Pressable>
                         </View>
-                    </View>
-                </Modal>
-            ) : null}
+                    </>
+                ) : null}
+            </FrostedDialogCard>
 
             {/* Fullscreen Image Preview Modal */}
             <Modal visible={!!fullscreenImage} transparent={true} animationType="fade">
                 <View style={styles.fullscreenModalContainer}>
                     <Pressable
-                        style={[styles.fullscreenCloseButton, { top: insets.top + 10 }]}
+                        style={[
+                            styles.fullscreenCloseButton,
+                            { top: insets.top + 10, right: windowWidth * 0.035 },
+                        ]}
                         onPress={() => setFullscreenImage(null)}
                     >
-                        <View style={{ transform: [{ rotate: '45deg' }] }}>
-                            <PlusIcon color="#FFF" />
-                        </View>
+                        <CloseIcon color="#FFF" size={16} />
                     </Pressable>
 
                     {fullscreenImage && (
@@ -5067,11 +4768,11 @@ const HomePage = ({
                             minScale={1}
                             maxScale={5}
                             doubleTapConfig={{ defaultScale: 2, minZoomScale: 1, maxZoomScale: 5 }}
-                            style={{ flex: 1, width: width, position: 'relative' }}
+                            style={{ flex: 1, width: windowWidth, position: 'relative' }}
                         >
                             <Image
                                 source={{ uri: fullscreenImage }}
-                                style={styles.fullscreenImage}
+                                style={{ width: windowWidth, height: windowHeight }}
                                 resizeMode="contain"
                             />
                         </Zoom>
@@ -5129,6 +4830,7 @@ const styles = StyleSheet.create({
         paddingVertical: 7,
         borderRadius: 20,
         borderWidth: 1,
+        overflow: 'hidden',
         gap: 6,
         maxWidth: '46%',
     },
@@ -5379,194 +5081,6 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
     },
-    // Menu Icon
-    menuIconContainer: {
-        width: 22,
-        height: 16,
-        justifyContent: 'space-between',
-    },
-    menuLine: {
-        width: 22,
-        height: 2.2,
-        borderRadius: 1.5,
-    },
-    // Robot Icon
-    robotContainer: {
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    robotAntennaContainer: {
-        alignItems: 'center',
-        marginBottom: 1,
-    },
-    robotAntennaKnob: {
-        width: 6,
-        height: 6,
-        borderRadius: 3,
-    },
-    robotAntennaStem: {
-        width: 3,
-        height: 5,
-        borderRadius: 1,
-    },
-    robotHeadRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-    },
-    robotEar: {
-        width: 4,
-        height: 10,
-        borderRadius: 2,
-    },
-    robotFace: {
-        width: 36,
-        height: 28,
-        borderRadius: 8,
-        marginHorizontal: 3,
-        alignItems: 'center',
-        justifyContent: 'center',
-        paddingVertical: 4,
-    },
-    robotEyesRow: {
-        flexDirection: 'row',
-        gap: 8,
-        marginBottom: 4,
-    },
-    robotEye: {
-        width: 6,
-        height: 6,
-        borderRadius: 1.5,
-    },
-    robotMouth: {
-        width: 14,
-        height: 3,
-        borderRadius: 1.5,
-    },
-    // Plus Icon
-    plusIconContainer: {
-        width: 18,
-        height: 18,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    plusLineH: {
-        width: 14,
-        height: 2.2,
-        borderRadius: 1.1,
-    },
-    plusLineV: {
-        width: 2.2,
-        height: 14,
-        borderRadius: 1.1,
-        position: 'absolute',
-    },
-    // Mic Icon
-    micIconContainer: {
-        width: 18,
-        height: 22,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    micCapsule: {
-        width: 6.5,
-        height: 11,
-        borderRadius: 3.25,
-    },
-    micCradle: {
-        position: 'absolute',
-        top: 3.5,
-        width: 13,
-        height: 9,
-        borderBottomLeftRadius: 6.5,
-        borderBottomRightRadius: 6.5,
-        borderWidth: 1.8,
-        borderTopWidth: 0,
-    },
-    micStem: {
-        width: 1.8,
-        height: 3.5,
-        marginTop: 1,
-    },
-    micBase: {
-        width: 7,
-        height: 1.8,
-        borderRadius: 1,
-    },
-    // Stop Icon
-    stopIconContainer: {
-        width: 18,
-        height: 18,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    stopSquare: {
-        width: 10,
-        height: 10,
-        borderRadius: 2,
-    },
-    // Send Icon
-    sendIconContainer: {
-        width: 18,
-        height: 18,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    sendStem: {
-        width: 2,
-        height: 12,
-        borderRadius: 1,
-        position: 'absolute',
-        bottom: 2,
-    },
-    sendArrowLeft: {
-        position: 'absolute',
-        width: 2,
-        height: 7,
-        borderRadius: 1,
-        top: 3,
-        left: 5,
-        transform: [{ rotate: '45deg' }],
-    },
-    sendArrowRight: {
-        position: 'absolute',
-        width: 2,
-        height: 7,
-        borderRadius: 1,
-        top: 3,
-        right: 5,
-        transform: [{ rotate: '-45deg' }],
-    },
-    // Headphone Icon
-    headphoneIconContainer: {
-        width: 18,
-        height: 18,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    headphoneArch: {
-        width: 14,
-        height: 11,
-        borderTopLeftRadius: 7,
-        borderTopRightRadius: 7,
-        borderWidth: 2,
-        borderBottomWidth: 0,
-    },
-    headphoneEarLeft: {
-        position: 'absolute',
-        left: 0.5,
-        bottom: 1.5,
-        width: 3.8,
-        height: 7,
-        borderRadius: 1.9,
-    },
-    headphoneEarRight: {
-        position: 'absolute',
-        right: 0.5,
-        bottom: 1.5,
-        width: 3.8,
-        height: 7,
-        borderRadius: 1.9,
-    },
     // --- Attachment Preview (inside input pill) ---
     attachmentPreviewRow: {
         flexDirection: 'row',
@@ -5610,113 +5124,6 @@ const styles = StyleSheet.create({
         shadowOpacity: 0.15,
         shadowRadius: 2,
     },
-    // --- Plus Menu Popup ---
-    plusMenuBackdrop: {
-        ...StyleSheet.absoluteFill,
-        justifyContent: 'flex-end',
-        alignItems: 'flex-start',
-        bottom: 5,
-    },
-    plusMenuContainer: {
-        marginLeft: 24,
-        borderRadius: 10,
-        borderWidth: 1,
-        minWidth: 180,
-        padding: 10,
-    },
-    plusMenuItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        padding: 8,
-        borderRadius: 8,
-    },
-    plusMenuItemText: {
-        fontSize: 15,
-        fontWeight: '500',
-    },
-    // --- Upload Icon ---
-    uploadIconContainer: {
-        width: 20,
-        height: 20,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    uploadArrowStem: {
-        width: 2,
-        height: 9,
-        borderRadius: 1,
-        position: 'absolute',
-        top: 1,
-    },
-    uploadArrowLeft: {
-        position: 'absolute',
-        width: 2,
-        height: 5.5,
-        borderRadius: 1,
-        top: 1,
-        left: 5.5,
-        transform: [{ rotate: '45deg' }],
-    },
-    uploadArrowRight: {
-        position: 'absolute',
-        width: 2,
-        height: 5.5,
-        borderRadius: 1,
-        top: 1,
-        right: 5.5,
-        transform: [{ rotate: '-45deg' }],
-    },
-    uploadTray: {
-        position: 'absolute',
-        bottom: 1,
-        width: 16,
-        height: 6,
-        borderBottomLeftRadius: 3,
-        borderBottomRightRadius: 3,
-        borderWidth: 1.5,
-        borderTopWidth: 0,
-    },
-    // --- Close Icon ---
-    closeIconContainer: {
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    closeLine1: {
-        position: 'absolute',
-        height: 1.8,
-        borderRadius: 1,
-        transform: [{ rotate: '45deg' }],
-    },
-    closeLine2: {
-        position: 'absolute',
-        height: 1.8,
-        borderRadius: 1,
-        transform: [{ rotate: '-45deg' }],
-    },
-    // --- File Icon ---
-    fileIconContainer: {
-        width: 20,
-        height: 24,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    fileBody: {
-        width: 16,
-        height: 20,
-        borderRadius: 2,
-        borderWidth: 1.5,
-    },
-    fileFold: {
-        position: 'absolute',
-        top: 0,
-        right: 0,
-        width: 7,
-        height: 7,
-        borderBottomLeftRadius: 2,
-        borderLeftWidth: 1.5,
-        borderBottomWidth: 1.5,
-    },
     // --- Fullscreen Modal ---
     fullscreenModalContainer: {
         flex: 1,
@@ -5727,13 +5134,8 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
     },
-    fullscreenImage: {
-        width: width,
-        height: windowHeight,
-    },
     fullscreenCloseButton: {
         position: 'absolute',
-        right: width * 0.035,
         zIndex: 100,
         elevation: 10,
         width: 36,
@@ -5763,10 +5165,6 @@ const styles = StyleSheet.create({
         height: 10,
         borderRadius: 5,
         marginHorizontal: 7,
-    },
-    plusMenuDivider: {
-        height: 1,
-        marginVertical: 4,
     },
     liveActiveBanner: {
         position: 'absolute',
@@ -5899,21 +5297,6 @@ const styles = StyleSheet.create({
     editingBannerCancel: {
         fontSize: 12,
         fontWeight: '700',
-    },
-    recoveryBackdrop: {
-        flex: 1,
-        backgroundColor: 'rgba(0,0,0,0.55)',
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 24,
-    },
-    recoveryCard: {
-        width: '100%',
-        maxWidth: 400,
-        borderRadius: 20,
-        borderWidth: 1,
-        padding: 20,
-        gap: 12,
     },
     recoveryTitle: {
         fontSize: 17,

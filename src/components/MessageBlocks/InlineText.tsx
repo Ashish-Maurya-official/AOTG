@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import { Text, StyleSheet, Linking, Platform } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import { formatMathText, isValidInlineDollarMath } from '../../utils/mathText';
 import { normalizeBreakTagsOutsideCode, splitInlineCodeSpans } from '../../utils/codeFenceAndBreak';
 
@@ -31,15 +31,14 @@ export interface InlineTextProps {
 }
 
 export const InlineText = memo(({ text, sources, onPressCitation, onPressImage }: InlineTextProps) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const { colors } = useAppTheme();
 
-    const formulaColor = isDark ? '#FBBF24' : '#B45309';
-    const linkColor = isDark ? '#58A6FF' : '#0969DA';
-    const citationBg = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(17, 24, 39, 0.09)';
-    const inlineCodeBg = isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.07)';
-    const highlightBg = isDark ? 'rgba(250, 204, 21, 0.22)' : 'rgba(250, 204, 21, 0.34)';
-    const kbdBg = isDark ? '#272932' : '#E5E7EB';
+    const formulaColor = colors.formula;
+    const linkColor = colors.link;
+    const citationBg = colors.surfacePill;
+    const inlineCodeBg = colors.surfaceSubtle;
+    const highlightBg = colors.highlightBg;
+    const kbdBg = colors.kbdBg;
 
     const citationBadgeStyle = useMemo(
         () => [styles.citationBadge, { backgroundColor: citationBg, color: colors.text }],

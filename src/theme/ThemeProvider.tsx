@@ -8,17 +8,28 @@ import React, {
 import { useColorScheme } from 'react-native';
 import { useDispatch, useSelector } from 'react-redux';
 
-import lightTheme from './lightTheme';
-import darkTheme from './darkTheme';
+import lightTheme, { type AppTheme } from './lightTheme';
+import {
+  DEFAULT_GLASS_INTENSITY,
+  DEFAULT_GLASS_TRANSPARENCY,
+  DEFAULT_THEME_PRESET,
+  resolveThemePreset,
+} from './presets';
 import { RootState } from '../store/store';
 import {
+  loadPersistedGlassIntensity,
+  loadPersistedGlassTransparency,
   loadPersistedLocale,
   loadPersistedTheme,
+  loadPersistedThemePreset,
   setAppLocale,
+  setGlassIntensity,
+  setGlassTransparency,
   setTheme,
+  setThemePreset,
 } from '../store/slices/themeSlice';
 
-export type ThemeType = typeof lightTheme;
+export type ThemeType = AppTheme;
 
 export const ThemeContext = createContext<ThemeType>(lightTheme);
 
@@ -31,6 +42,15 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
   const systemTheme = useColorScheme();
   const themeMode = useSelector(
     (state: RootState) => state.theme.themeMode
+  );
+  const themePreset = useSelector(
+    (state: RootState) => state.theme.themePreset ?? DEFAULT_THEME_PRESET
+  );
+  const glassIntensity = useSelector(
+    (state: RootState) => state.theme.glassIntensity ?? DEFAULT_GLASS_INTENSITY
+  );
+  const glassTransparency = useSelector(
+    (state: RootState) => state.theme.glassTransparency ?? DEFAULT_GLASS_TRANSPARENCY
   );
 
   useEffect(() => {
@@ -45,24 +65,37 @@ export const ThemeProvider = ({ children }: ThemeProviderProps) => {
         dispatch(setAppLocale(persistedLoc));
       }
     });
+    loadPersistedThemePreset().then((persistedPreset) => {
+      if (!cancelled && persistedPreset) {
+        dispatch(setThemePreset(persistedPreset));
+      }
+    });
+    loadPersistedGlassIntensity().then((persistedGlass) => {
+      if (!cancelled && persistedGlass !== null) {
+        dispatch(setGlassIntensity(persistedGlass));
+      }
+    });
+    loadPersistedGlassTransparency().then((persistedTransparency) => {
+      if (!cancelled && persistedTransparency !== null) {
+        dispatch(setGlassTransparency(persistedTransparency));
+      }
+    });
     return () => {
       cancelled = true;
     };
   }, [dispatch]);
 
   const theme = useMemo(() => {
-    switch (themeMode) {
-      case 'light':
-        return lightTheme;
-
-      case 'dark':
-        return darkTheme;
-
-      case 'system':
-      default:
-        return systemTheme === 'dark' ? darkTheme : lightTheme;
-    }
-  }, [themeMode, systemTheme]);
+    const resolvedMode: 'light' | 'dark' =
+      themeMode === 'dark'
+        ? 'dark'
+        : themeMode === 'light'
+          ? 'light'
+          : systemTheme === 'dark'
+            ? 'dark'
+            : 'light';
+    return resolveThemePreset(themePreset, resolvedMode, glassIntensity, glassTransparency);
+  }, [themeMode, systemTheme, themePreset, glassIntensity, glassTransparency]);
 
   return (
     <ThemeContext.Provider value={theme}>

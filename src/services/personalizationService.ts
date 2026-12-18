@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NativeChatMemoryStorage from '../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage';
+import { extractJsonObjectFromModelOutput } from '../utils/codeFenceAndBreak';
 
 export type MemoryCategory = 'fact' | 'preference' | 'project' | 'style';
 export type MemorySource = 'explicit' | 'auto' | 'manual' | 'imported';
@@ -381,56 +382,34 @@ export function hasDurablePersonalSignal(userMessage: string): boolean {
 }
 
 export function parseExtractedMemoriesJson(raw: string): ExtractedMemoryPayload {
-  const stripped = raw
-    .replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?(?:<\/\1>|$)/gi, '')
-    .replace(/<\|channel>thought[\s\S]*?(?:<channel\|>|$)/gi, '')
-    .trim();
-
-  let cleaned = stripped;
-  if (cleaned.startsWith('```json')) {
-    cleaned = cleaned.slice(7);
-  } else if (cleaned.startsWith('```')) {
-    cleaned = cleaned.slice(3);
-  }
-  if (cleaned.endsWith('```')) {
-    cleaned = cleaned.slice(0, -3);
-  }
-  cleaned = cleaned.trim();
-
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start === -1 || end <= start) {
+  const parsed = extractJsonObjectFromModelOutput(raw);
+  if (!parsed) {
     return { add: [], remove: [] };
   }
 
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
-    const rawAdd = Array.isArray(parsed?.add) ? parsed.add : [];
-    const rawRemove = Array.isArray(parsed?.remove) ? parsed.remove : [];
+  const rawAdd = Array.isArray(parsed.add) ? parsed.add : [];
+  const rawRemove = Array.isArray(parsed.remove) ? parsed.remove : [];
 
-    const add: Array<{ text: string; category: MemoryCategory }> = [];
-    for (const item of rawAdd) {
-      if (add.length >= 2) break;
-      if (typeof item === 'string') {
-        const text = cleanSingleLine(item, MAX_MEMORY_CHARS);
-        if (text.length >= 4) add.push({ text, category: 'fact' });
-      } else if (item && typeof item === 'object') {
-        const obj = item as Record<string, unknown>;
-        const text = cleanSingleLine(obj.text, MAX_MEMORY_CHARS);
-        if (text.length >= 4) {
-          add.push({ text, category: normalizeCategory(obj.category) });
-        }
+  const add: Array<{ text: string; category: MemoryCategory }> = [];
+  for (const item of rawAdd) {
+    if (add.length >= 2) break;
+    if (typeof item === 'string') {
+      const text = cleanSingleLine(item, MAX_MEMORY_CHARS);
+      if (text.length >= 4) add.push({ text, category: 'fact' });
+    } else if (item && typeof item === 'object') {
+      const obj = item as Record<string, unknown>;
+      const text = cleanSingleLine(obj.text, MAX_MEMORY_CHARS);
+      if (text.length >= 4) {
+        add.push({ text, category: normalizeCategory(obj.category) });
       }
     }
-
-    const remove = rawRemove
-      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-      .map((id) => id.trim());
-
-    return { add, remove };
-  } catch {
-    return { add: [], remove: [] };
   }
+
+  const remove = rawRemove
+    .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    .map((id) => id.trim());
+
+  return { add, remove };
 }
 
 export function serializePersonalizationExport(

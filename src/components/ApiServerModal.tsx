@@ -1,7 +1,6 @@
-import React, { memo, useCallback, useEffect, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -11,9 +10,12 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
+import { useCopiedState } from '../hooks/useCopiedState';
 import { notifyAlert } from '../services/appNotificationService';
+import FrostedModalSheet from './common/FrostedModalSheet';
+import SelectableChip from './common/SelectableChip';
+import MonochromeSegmentedPills, { type PillOption } from './MonochromeSegmentedPills';
 import {
   DEFAULT_REMOTE_SERVERS_STATE,
   fetchRemoteServerModels,
@@ -38,7 +40,6 @@ import {
   stopLocalApiServer,
 } from '../services/localApiServerService';
 import type { LocalServerStatusResult } from '../native/turbo_modules/LLM/NativeLLM';
-import { CloseIcon } from './SharedIcons';
 
 function sanitizeDisplayUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/:\/\/[^/@]+@/, '://').replace(/\/+$/, '');
@@ -50,17 +51,10 @@ function extractSanitizedHost(baseUrl: string): string {
   return withoutScheme.split('/')[0] || stripped;
 }
 
-function copyTextToClipboard(value: string): void {
-  try {
-    const mod = require('@react-native-clipboard/clipboard');
-    const api = mod?.default ?? mod;
-    if (typeof api?.setString === 'function') {
-      api.setString(value);
-    }
-  } catch {
-    // Headless test env without RNCClipboard TurboModule
-  }
-}
+const API_TAB_OPTIONS: Array<PillOption<'remote' | 'local'>> = [
+  { key: 'remote', label: 'Connect to a server', testID: 'api-tab-remote' },
+  { key: 'local', label: 'Host a model', testID: 'api-tab-local' },
+];
 
 export interface ApiServerModalProps {
   visible: boolean;
@@ -73,9 +67,8 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
   onClose,
   initialTab = 'remote',
 }) => {
-  const { mode } = useTheme();
-  const isDark = mode === 'dark';
-  const insets = useSafeAreaInsets();
+  const theme = useAppTheme();
+  const { copiedKey, copy: copyText } = useCopiedState(1800);
 
   const [activeTab, setActiveTab] = useState<'remote' | 'local'>(initialTab);
   const [remoteState, setRemoteState] = useState<RemoteServerConfigState>(
@@ -343,86 +336,47 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
     }
   }, [allowLan, localPort, localStatus?.running]);
 
-  if (!visible) return null;
-
   const isRunning = Boolean(localStatus?.running);
   const exampleUrl = localStatus?.url || `http://127.0.0.1:${localPort || '11435'}/v1`;
-  const sheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
-  const cardBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.86)';
-  const subBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.045)';
-  const borderColor = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.10)';
-  const destructiveBorder = isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.28)';
-  const primaryInk = isDark ? '#FFFFFF' : '#09090B';
-  const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
-  const solidBg = isDark ? '#FFFFFF' : '#090A0D';
-  const solidInk = isDark ? '#090A0D' : '#FFFFFF';
-  const handleBg = isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.18)';
-  const switchThumbOff = isDark ? '#D4D4D8' : '#FFFFFF';
-  const switchTrackColor = {
-    false: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)',
-    true: isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.28)',
-  };
+  const cardBg = theme.colors.card;
+  const subBg = theme.colors.surfaceSubtle;
+  const borderColor = theme.colors.border;
+  const destructiveBorder = theme.colors.destructiveBorder;
+  const primaryInk = theme.colors.text;
+  const secondaryInk = theme.colors.secondaryText;
+  const solidBg = theme.colors.solidBg;
+  const solidInk = theme.colors.solidInk;
+  const switchThumbOff = theme.colors.switchThumbOff;
+  const switchTrackColor = useMemo(
+    () => ({
+      false: theme.colors.switchTrackOff,
+      true: theme.colors.switchTrackOn,
+    }),
+    [theme.colors.switchTrackOff, theme.colors.switchTrackOn],
+  );
 
   return (
-    <Modal
+    <FrostedModalSheet
       visible={visible}
-      transparent
-      animationType="slide"
-      onRequestClose={onClose}
-    >
-      <View style={[styles.backdrop, { backgroundColor: isDark ? 'rgba(0,0,0,0.68)' : 'rgba(9,10,13,0.40)' }]}>
-        <View
-          style={[
-            styles.sheet,
-            {
-              backgroundColor: sheetBg,
-              borderColor,
-              paddingBottom: Math.max(insets.bottom + 12, 18),
-            },
-          ]}
-        >
-          <View style={styles.handleWrap}>
-            <View style={[styles.handleBar, { backgroundColor: handleBg }]} />
-          </View>
-          <View style={styles.headerRow}>
-            <View style={styles.headerCol}>
-              <Text style={[styles.title, { color: primaryInk }]}>Model servers</Text>
-              <Text style={[styles.subTitle, { color: secondaryInk }]}>
-                Connect to a server or let other apps use a model running on this device.
-              </Text>
-            </View>
-            <Pressable
-              onPress={onClose}
-              accessibilityRole="button"
-              accessibilityLabel="Close model servers"
-              style={[styles.closeBtn, { borderColor, backgroundColor: subBg }]}
-            >
-              <CloseIcon color={primaryInk} size={15} />
-            </Pressable>
-          </View>
-
-          <View style={[styles.tabBar, { borderColor, backgroundColor: subBg }]}>
-            <Pressable
-              testID="api-tab-remote"
-              onPress={() => setActiveTab('remote')}
-              style={[styles.tabItem, activeTab === 'remote' ? { backgroundColor: solidBg } : null]}
-            >
-              <Text style={[styles.tabLabel, { color: activeTab === 'remote' ? solidInk : secondaryInk }]}>
-                Connect to a server
-              </Text>
-            </Pressable>
-            <Pressable
-              testID="api-tab-local"
-              onPress={() => setActiveTab('local')}
-              style={[styles.tabItem, activeTab === 'local' ? { backgroundColor: solidBg } : null]}
-            >
-              <Text style={[styles.tabLabel, { color: activeTab === 'local' ? solidInk : secondaryInk }]}>
-                Host a model
-              </Text>
-            </Pressable>
-          </View>
-
-          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      onDismiss={onClose}
+      title="Model servers"
+      subtitle="Connect to a server or let other apps use a model running on this device."
+      closeAccessibilityLabel="Close model servers"
+      unmountWhenHidden
+      fillHeight
+      maxHeightRatio={0.86}
+      contentStyle={styles.sheetContent}
+      subHeaderSlot={
+        <View style={styles.tabWrap}>
+          <MonochromeSegmentedPills
+            options={API_TAB_OPTIONS}
+            selectedKey={activeTab}
+            onSelect={setActiveTab}
+            accessibilityLabel="Model server mode"
+          />
+        </View>
+      }>
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
             {activeTab === 'remote' ? (
               <>
                 <View style={[styles.card, { borderColor, backgroundColor: cardBg }]}>
@@ -454,26 +408,15 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     style={styles.presetsScroll}
                     contentContainerStyle={styles.presetsScrollContent}
                   >
-                    {REMOTE_SERVER_PRESETS.map((p) => {
-                      const active = presetKind === p.kind;
-                      return (
-                        <Pressable
-                          key={p.kind}
-                          onPress={() => handleSelectPreset(p)}
-                          style={[
-                            styles.pillBtn,
-                            {
-                              borderColor: active ? solidBg : borderColor,
-                              backgroundColor: active ? solidBg : subBg,
-                            },
-                          ]}
-                        >
-                          <Text style={[styles.pillText, { color: active ? solidInk : primaryInk }]}>
-                            {p.label}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
+                    {REMOTE_SERVER_PRESETS.map((p) => (
+                      <SelectableChip
+                        key={p.kind}
+                        label={p.label}
+                        selected={presetKind === p.kind}
+                        compact
+                        onPress={() => handleSelectPreset(p)}
+                      />
+                    ))}
                   </ScrollView>
 
                   <TextInput
@@ -525,26 +468,15 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     <View style={styles.modelsWrap}>
                       <Text style={[styles.cardSub, { color: secondaryInk }]}>Selected server model:</Text>
                       <View style={styles.modelsWrapRow}>
-                        {fetchedModels.slice(0, 12).map((mId) => {
-                          const sel = remoteState.activeModelId === mId;
-                          return (
-                            <Pressable
-                              key={mId}
-                              onPress={() => handlePickRemoteModel(mId)}
-                              style={[
-                                styles.pillBtn,
-                                {
-                                  borderColor: sel ? solidBg : borderColor,
-                                  backgroundColor: sel ? solidBg : subBg,
-                                },
-                              ]}
-                            >
-                              <Text numberOfLines={1} style={[styles.pillText, { color: sel ? solidInk : primaryInk }]}>
-                                {mId}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
+                        {fetchedModels.slice(0, 12).map((mId) => (
+                          <SelectableChip
+                            key={mId}
+                            label={mId}
+                            selected={remoteState.activeModelId === mId}
+                            compact
+                            onPress={() => handlePickRemoteModel(mId)}
+                          />
+                        ))}
                       </View>
                     </View>
                   ) : null}
@@ -646,8 +578,10 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                     {localToken || 'Token unavailable'}
                   </Text>
                   <View style={styles.tokenActions}>
-                    <Pressable disabled={!localToken} onPress={() => copyTextToClipboard(localToken)}>
-                      <Text style={[styles.tokenActionText, { color: primaryInk }]}>Copy token</Text>
+                    <Pressable disabled={!localToken} onPress={() => copyText(localToken, 'token')}>
+                      <Text style={[styles.tokenActionText, { color: primaryInk }]}>
+                        {copiedKey === 'token' ? 'Copied ✓' : 'Copy token'}
+                      </Text>
                     </Pressable>
                     <Pressable onPress={handleRotateLocalToken}>
                       <Text style={[styles.tokenActionText, { color: secondaryInk }]}>Replace token</Text>
@@ -689,66 +623,39 @@ const ApiServerModal: React.FC<ApiServerModalProps> = ({
                   </Text>
                 )}
 
-                <Pressable
+                <SelectableChip
+                  label={copiedKey === 'curl' ? 'Copied cURL ✓' : 'Copy cURL example'}
+                  variant="outline"
+                  compact
                   onPress={() =>
-                    copyTextToClipboard(
+                    copyText(
                       `curl ${exampleUrl}/chat/completions -H "Authorization: Bearer ${localToken}" -H "Content-Type: application/json" -d '{"model":"litert","stream":true,"messages":[{"role":"user","content":"Hello"}]}'`,
+                      'curl',
                     )
                   }
-                  style={[styles.pillBtn, styles.curlBtn, { borderColor, backgroundColor: subBg }]}
-                >
-                  <Text style={[styles.pillText, { color: primaryInk }]}>Copy cURL example</Text>
-                </Pressable>
+                  style={styles.curlBtn}
+                />
               </View>
             )}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+      </ScrollView>
+    </FrostedModalSheet>
   );
 };
 
 const styles = StyleSheet.create({
-  backdrop: { flex: 1, justifyContent: 'flex-end' },
-  sheet: {
-    height: '86%',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    borderWidth: 1,
-    paddingHorizontal: 16,
-    paddingTop: 10,
-  },
-  handleWrap: { alignItems: 'center', paddingBottom: 6 },
-  handleBar: { width: 40, height: 4, borderRadius: 2 },
-  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  headerCol: { flex: 1, minWidth: 0, paddingRight: 10 },
-  title: { fontSize: 19, fontWeight: '800' },
-  subTitle: { fontSize: 12, marginTop: 2 },
-  closeBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-  },
-  tabBar: { flexDirection: 'row', borderRadius: 14, borderWidth: 1, padding: 4, gap: 4, marginBottom: 12 },
-  tabItem: { flex: 1, paddingVertical: 8, borderRadius: 10, alignItems: 'center' },
-  tabLabel: { fontSize: 13, fontWeight: '700' },
+  sheetContent: { paddingHorizontal: 16 },
+  tabWrap: { paddingHorizontal: 16, marginBottom: 10 },
   scroll: { flex: 1 },
   scrollContent: { gap: 12, paddingBottom: 24 },
   card: { borderRadius: 16, borderWidth: 1, padding: 14, gap: 10 },
   switchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   switchCol: { flex: 1, minWidth: 0, gap: 3 },
-  cardTitle: { fontSize: 14.5, fontWeight: '700' },
+  cardTitle: { fontSize: 15, fontWeight: '700' },
   cardSub: { fontSize: 12, lineHeight: 17 },
   cardHint: { fontSize: 11, lineHeight: 15 },
   presetsScroll: { flexGrow: 0 },
   presetsScrollContent: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 2 },
   modelsWrapRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  pillBtn: { borderRadius: 999, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 6 },
-  pillText: { fontSize: 12, fontWeight: '600' },
   input: { borderRadius: 11, borderWidth: 1, paddingHorizontal: 11, paddingVertical: 8, fontSize: 13 },
   errorText: { fontSize: 12, fontWeight: '600' },
   primaryBtn: {
@@ -768,7 +675,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  primaryBtnText: { fontSize: 13.5, fontWeight: '700' },
+  primaryBtnText: { fontSize: 14, fontWeight: '700' },
   modelsWrap: { gap: 6 },
   profileRow: {
     flexDirection: 'row',
@@ -779,9 +686,9 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   profileInfoCol: { flex: 1, minWidth: 0 },
-  profileName: { fontSize: 13.5, fontWeight: '700' },
+  profileName: { fontSize: 14, fontWeight: '700' },
   outlineSmallBtn: { borderRadius: 999, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4, flexShrink: 0 },
-  outlineSmallBtnText: { fontSize: 11.5, fontWeight: '700' },
+  outlineSmallBtnText: { fontSize: 12, fontWeight: '700' },
   portRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12, alignItems: 'center' },
   portCol: { flex: 1, minWidth: 130, gap: 4 },
   lanCol: { flex: 1, minWidth: 130, alignItems: 'flex-start', justifyContent: 'space-between', gap: 6 },

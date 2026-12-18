@@ -13,6 +13,7 @@ import Reanimated, {
   useSharedValue,
   withSpring,
 } from 'react-native-reanimated';
+import { useAppTheme } from '../theme/useAppTheme';
 
 const TRACK_PADDING = 3;
 const SPRING_CONFIG = {
@@ -43,6 +44,7 @@ function getThumbGeometry(
 export interface PillOption<T extends string | number> {
   key: T;
   label: string;
+  testID?: string;
 }
 
 interface PillItemProps<T extends string | number> {
@@ -79,6 +81,7 @@ function PillItemInner<T extends string | number>({
 
   return (
     <Pressable
+      testID={option.testID}
       onPress={handlePress}
       accessibilityRole="radio"
       accessibilityState={{ selected }}
@@ -104,7 +107,7 @@ export interface MonochromeSegmentedPillsProps<T extends string | number> {
   options: Array<PillOption<T>>;
   selectedKey: T;
   onSelect: (key: T) => void;
-  isDark: boolean;
+  isDark?: boolean;
   accessibilityLabel?: string;
 }
 
@@ -112,9 +115,9 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
   options,
   selectedKey,
   onSelect,
-  isDark,
   accessibilityLabel,
 }: MonochromeSegmentedPillsProps<T>) {
+  const theme = useAppTheme();
   const [hasMeasured, setHasMeasured] = useState(false);
   const innerWidthRef = useRef(0);
   const thumbXSV = useSharedValue(0);
@@ -154,7 +157,11 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
       selectedIndex,
     );
     thumbWidthSV.value = width;
-    thumbXSV.value = withSpring(x, SPRING_CONFIG);
+    if (typeof withSpring === 'function') {
+      thumbXSV.value = withSpring(x, SPRING_CONFIG);
+    } else {
+      thumbXSV.value = x;
+    }
   }, [hasMeasured, options.length, selectedIndex, thumbWidthSV, thumbXSV]);
 
   const thumbAnimatedStyle = useAnimatedStyle(() => {
@@ -165,44 +172,47 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
     };
   }, [thumbWidthSV, thumbXSV]);
 
-  const themeStyles = useMemo(
-    () =>
-      StyleSheet.create({
-        track: {
-          backgroundColor: isDark
-            ? 'rgba(255, 255, 255, 0.045)'
-            : 'rgba(0, 0, 0, 0.045)',
-          borderColor: isDark
-            ? 'rgba(255, 255, 255, 0.11)'
-            : 'rgba(0, 0, 0, 0.09)',
-        },
-        activeThumb: {
-          backgroundColor: isDark ? '#FFFFFF' : '#111111',
-          borderColor: isDark ? '#FFFFFF' : '#111111',
-        },
-        activeText: {
-          color: isDark ? '#090A0D' : '#FFFFFF',
-          fontWeight: '700',
-        },
-        inactiveText: {
-          color: isDark ? '#A1A1AA' : '#52525B',
-          fontWeight: '500',
-        },
-      }),
-    [isDark],
+  const colorTokens = useMemo(
+    () => ({
+      track: {
+        backgroundColor: theme.colors.surfaceSubtle,
+        borderColor: theme.colors.border,
+      },
+      activeThumb: {
+        backgroundColor: theme.colors.solidBg,
+        borderColor: theme.colors.solidBg,
+      },
+      activeText: {
+        color: theme.colors.solidInk,
+        fontWeight: theme.typography.weights.bold,
+      },
+      inactiveText: {
+        color: theme.colors.secondaryText,
+        fontWeight: theme.typography.weights.medium,
+      },
+    }),
+    [
+      theme.colors.border,
+      theme.colors.secondaryText,
+      theme.colors.solidBg,
+      theme.colors.solidInk,
+      theme.colors.surfaceSubtle,
+      theme.typography.weights.bold,
+      theme.typography.weights.medium,
+    ],
   );
 
   return (
     <View
       accessibilityRole="radiogroup"
       accessibilityLabel={accessibilityLabel}
-      style={[styles.track, themeStyles.track]}>
+      style={[styles.track, colorTokens.track]}>
       <View onLayout={handleInnerLayout} style={styles.trackInner}>
         <Reanimated.View
           pointerEvents="none"
           style={[
             styles.slidingThumb,
-            themeStyles.activeThumb,
+            colorTokens.activeThumb,
             thumbAnimatedStyle,
           ]}
         />
@@ -213,9 +223,9 @@ function MonochromeSegmentedPillsInner<T extends string | number>({
             selected={option.key === selectedKey}
             showStaticPill={!hasMeasured}
             onSelect={onSelect}
-            fallbackPillStyle={themeStyles.activeThumb}
-            activeTextStyle={themeStyles.activeText}
-            inactiveTextStyle={themeStyles.inactiveText}
+            fallbackPillStyle={colorTokens.activeThumb}
+            activeTextStyle={colorTokens.activeText}
+            inactiveTextStyle={colorTokens.inactiveText}
           />
         ))}
       </View>

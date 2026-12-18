@@ -9,10 +9,8 @@ import {
     StyleSheet,
     Text,
     View,
-    useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, {
     Easing,
     cancelAnimation,
@@ -21,9 +19,11 @@ import Reanimated, {
     withSpring,
     withTiming,
 } from 'react-native-reanimated';
-import Svg, { Circle, Path } from 'react-native-svg';
-import { useTheme } from '../theme/ThemeProvider';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useAppTheme } from '../theme/useAppTheme';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
+import TopGlassSheen from './common/TopGlassSheen';
+import { AlertTriangleIcon, CloseIcon, InfoCircleIcon } from './icons/AppIcons';
+import { CheckCircleIcon } from './TaskIcons';
 import {
     ActiveToastState,
     DialogNotificationPayload,
@@ -37,64 +37,20 @@ import {
     subscribeToastOverlay,
 } from '../services/appNotificationService';
 
-const GLASS_SHEEN_START = { x: 0.5, y: 0 };
-const GLASS_SHEEN_END = { x: 0.5, y: 1 };
 const TOAST_ENTER_SPRING = { damping: 20, stiffness: 260, mass: 0.85 };
 const DIALOG_ENTER_SPRING = { damping: 21, stiffness: 280, mass: 0.88 };
 
 const ToneGlyph = memo(({ tone, color, size = 16 }: { tone: NotificationTone; color: string; size?: number }) => {
     if (tone === 'success') {
-        return (
-            <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-                <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={2} />
-                <Path
-                    d="M8.5 12.2l2.4 2.4 4.8-5"
-                    stroke={color}
-                    strokeWidth={2.2}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                />
-            </Svg>
-        );
+        return <CheckCircleIcon color={color} size={size} />;
     }
 
     if (tone === 'error' || tone === 'warning') {
-        return (
-            <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-                <Path
-                    d="M12 3.5L21 19.5H3L12 3.5z"
-                    stroke={color}
-                    strokeWidth={2}
-                    strokeLinejoin="round"
-                />
-                <Path d="M12 10v4.2" stroke={color} strokeWidth={2.2} strokeLinecap="round" />
-                <Circle cx={12} cy={17.2} r={1} fill={color} />
-            </Svg>
-        );
+        return <AlertTriangleIcon color={color} size={size} strokeWidth={2} />;
     }
 
-    return (
-        <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-            <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={2} />
-            <Path d="M12 11v5" stroke={color} strokeWidth={2.2} strokeLinecap="round" />
-            <Circle cx={12} cy={7.8} r={1.1} fill={color} />
-        </Svg>
-    );
+    return <InfoCircleIcon color={color} size={size} strokeWidth={2} />;
 });
-
-const CloseGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Path
-            d="M6.5 6.5l11 11M17.5 6.5l-11 11"
-            stroke={color}
-            strokeWidth={2.2}
-            strokeLinecap="round"
-        />
-    </Svg>
-));
-
-const DARK_GLASS_SHEEN = ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0.0)'];
-const LIGHT_GLASS_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0.0)'];
 
 const isAlertTone = (tone: NotificationTone): boolean =>
     tone === 'warning' || tone === 'error';
@@ -217,11 +173,10 @@ export const FrostedToastOverlay = memo(({
     active = true,
     isRoot = false,
 }: FrostedToastOverlayProps) => {
-    const { mode, colors } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
+    const isDark = theme.mode === 'dark';
     const insets = useSafeAreaInsets();
-    const { width: windowWidth } = useWindowDimensions();
-    const isTablet = isTabletWidth(windowWidth);
+    const { width: windowWidth, isTablet } = useResponsiveLayout();
 
     const [overlayId] = useState(allocateToastOverlayId);
     const [toastState, setToastState] = useState<ActiveToastState | null>(null);
@@ -235,11 +190,10 @@ export const FrostedToastOverlay = memo(({
     const toastScale = useSharedValue(0.95);
     const countdownProgress = useSharedValue(1);
 
-    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
-    const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
-    const alertInk = colors.error;
-    const successInk = isDark ? colors.success : '#16A34A';
-    const glassSheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
+    const primaryInk = theme.colors.text;
+    const secondaryInk = theme.colors.secondaryText;
+    const alertInk = theme.colors.error;
+    const successInk = isDark ? theme.colors.success : '#16A34A';
 
     const cancelToastAnimations = useCallback(() => {
         cancelAnimation(toastTranslateY);
@@ -400,62 +354,61 @@ export const FrostedToastOverlay = memo(({
     );
 
     const themeStyles = useMemo<ToastThemeStyleMap>(
-        () =>
-            StyleSheet.create({
-                toastCard: {
-                    backgroundColor: isDark ? 'rgba(18, 19, 23, 0.94)' : 'rgba(250, 250, 252, 0.96)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.22)' : 'rgba(9, 10, 13, 0.15)',
-                },
-                toastCardWarning: {
-                    borderColor: isDark ? 'rgba(255, 69, 58, 0.44)' : 'rgba(255, 59, 48, 0.36)',
-                },
-                toastCardSuccess: {
-                    borderColor: isDark ? 'rgba(48, 209, 88, 0.42)' : 'rgba(22, 163, 74, 0.34)',
-                },
-                toastIconWell: {
-                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(9, 10, 13, 0.06)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(9, 10, 13, 0.12)',
-                },
-                toastIconWellWarning: {
-                    backgroundColor: isDark ? 'rgba(255, 69, 58, 0.16)' : 'rgba(255, 59, 48, 0.11)',
-                    borderColor: isDark ? 'rgba(255, 69, 58, 0.38)' : 'rgba(255, 59, 48, 0.30)',
-                },
-                toastIconWellSuccess: {
-                    backgroundColor: isDark ? 'rgba(48, 209, 88, 0.16)' : 'rgba(52, 199, 89, 0.13)',
-                    borderColor: isDark ? 'rgba(48, 209, 88, 0.38)' : 'rgba(22, 163, 74, 0.32)',
-                },
-                toastTitle: {
-                    color: primaryInk,
-                },
-                toastTitleWarning: {
-                    color: isDark ? alertInk : '#DC2626',
-                },
-                toastTitleSuccess: {
-                    color: isDark ? successInk : '#15803D',
-                },
-                toastMessage: {
-                    color: secondaryInk,
-                },
-                countdownTrack: {
-                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(9, 10, 13, 0.10)',
-                },
-                countdownTrackWarning: {
-                    backgroundColor: isDark ? 'rgba(255, 69, 58, 0.18)' : 'rgba(255, 59, 48, 0.14)',
-                },
-                countdownTrackSuccess: {
-                    backgroundColor: isDark ? 'rgba(48, 209, 88, 0.18)' : 'rgba(52, 199, 89, 0.16)',
-                },
-                countdownFill: {
-                    backgroundColor: primaryInk,
-                },
-                countdownFillWarning: {
-                    backgroundColor: alertInk,
-                },
-                countdownFillSuccess: {
-                    backgroundColor: successInk,
-                },
-            }),
-        [alertInk, isDark, primaryInk, secondaryInk, successInk],
+        () => ({
+            toastCard: {
+                backgroundColor: theme.colors.dialog,
+                borderColor: theme.colors.borderStrong,
+            },
+            toastCardWarning: {
+                borderColor: theme.colors.errorBorder,
+            },
+            toastCardSuccess: {
+                borderColor: isDark ? 'rgba(48, 209, 88, 0.42)' : 'rgba(22, 163, 74, 0.34)',
+            },
+            toastIconWell: {
+                backgroundColor: theme.colors.surfacePill,
+                borderColor: theme.colors.border,
+            },
+            toastIconWellWarning: {
+                backgroundColor: theme.colors.errorSoft,
+                borderColor: theme.colors.errorBorder,
+            },
+            toastIconWellSuccess: {
+                backgroundColor: theme.colors.successSoft,
+                borderColor: isDark ? 'rgba(48, 209, 88, 0.38)' : 'rgba(22, 163, 74, 0.32)',
+            },
+            toastTitle: {
+                color: primaryInk,
+            },
+            toastTitleWarning: {
+                color: isDark ? alertInk : '#DC2626',
+            },
+            toastTitleSuccess: {
+                color: isDark ? successInk : '#15803D',
+            },
+            toastMessage: {
+                color: secondaryInk,
+            },
+            countdownTrack: {
+                backgroundColor: theme.colors.divider,
+            },
+            countdownTrackWarning: {
+                backgroundColor: theme.colors.errorSoft,
+            },
+            countdownTrackSuccess: {
+                backgroundColor: theme.colors.successSoft,
+            },
+            countdownFill: {
+                backgroundColor: primaryInk,
+            },
+            countdownFillWarning: {
+                backgroundColor: alertInk,
+            },
+            countdownFillSuccess: {
+                backgroundColor: successInk,
+            },
+        }),
+        [alertInk, isDark, primaryInk, secondaryInk, successInk, theme.colors],
     );
 
     if (!visibleToast) {
@@ -486,13 +439,7 @@ export const FrostedToastOverlay = memo(({
                     toastWidthStyle,
                     toastAnimatedStyle,
                 ]}>
-                <LinearGradient
-                    pointerEvents="none"
-                    colors={glassSheenColors}
-                    start={GLASS_SHEEN_START}
-                    end={GLASS_SHEEN_END}
-                    style={StyleSheet.absoluteFill}
-                />
+                <TopGlassSheen />
                 <View style={styles.toastRow}>
                     <View
                         style={[
@@ -541,7 +488,7 @@ export const FrostedToastOverlay = memo(({
                         accessibilityRole="button"
                         accessibilityLabel="Dismiss notification"
                         onPress={dismissAppToast}>
-                        <CloseGlyph color={secondaryInk} size={14} />
+                        <CloseIcon color={secondaryInk} size={14} strokeWidth={2.2} />
                     </Pressable>
                 </View>
                 <View
@@ -573,22 +520,20 @@ export const FrostedToastOverlay = memo(({
 });
 
 const FrostedNotificationHost: React.FC = () => {
-    const { mode, colors } = useTheme();
-    const isDark = mode === 'dark';
-    const { width: windowWidth } = useWindowDimensions();
-    const isTablet = isTabletWidth(windowWidth);
+    const theme = useAppTheme();
+    const isDark = theme.mode === 'dark';
+    const { width: windowWidth, isTablet } = useResponsiveLayout();
 
     const [activeDialog, setActiveDialog] = useState<DialogNotificationPayload | null>(null);
 
     const dialogScale = useSharedValue(0.92);
     const dialogOpacity = useSharedValue(0);
 
-    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
-    const secondaryInk = isDark ? '#A1A1AA' : '#52525B';
-    const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
-    const alertInk = colors.error;
-    const successInk = isDark ? colors.success : '#16A34A';
-    const glassSheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
+    const primaryInk = theme.colors.text;
+    const secondaryInk = theme.colors.secondaryText;
+    const invertedInk = theme.colors.solidInk;
+    const alertInk = theme.colors.error;
+    const successInk = isDark ? theme.colors.success : '#16A34A';
 
     useEffect(() => {
         const unsubscribe = subscribeNotifications((event: NotificationEvent) => {
@@ -651,81 +596,80 @@ const FrostedNotificationHost: React.FC = () => {
     );
 
     const themeStyles = useMemo<DialogThemeStyleMap>(
-        () =>
-            StyleSheet.create({
-                dialogScrim: {
-                    backgroundColor: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.42)',
-                },
-                dialogCard: {
-                    backgroundColor: isDark ? 'rgba(16, 17, 21, 0.96)' : 'rgba(250, 250, 252, 0.98)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.20)' : 'rgba(9, 10, 13, 0.14)',
-                },
-                dialogCardWarning: {
-                    borderColor: isDark ? 'rgba(255, 69, 58, 0.40)' : 'rgba(255, 59, 48, 0.30)',
-                },
-                dialogCardSuccess: {
-                    borderColor: isDark ? 'rgba(48, 209, 88, 0.38)' : 'rgba(22, 163, 74, 0.30)',
-                },
-                dialogIconHalo: {
-                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(9, 10, 13, 0.05)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(9, 10, 13, 0.10)',
-                },
-                dialogIconHaloWarning: {
-                    backgroundColor: isDark ? 'rgba(255, 69, 58, 0.14)' : 'rgba(255, 59, 48, 0.10)',
-                    borderColor: isDark ? 'rgba(255, 69, 58, 0.30)' : 'rgba(255, 59, 48, 0.24)',
-                },
-                dialogIconHaloSuccess: {
-                    backgroundColor: isDark ? 'rgba(48, 209, 88, 0.14)' : 'rgba(52, 199, 89, 0.11)',
-                    borderColor: isDark ? 'rgba(48, 209, 88, 0.30)' : 'rgba(22, 163, 74, 0.24)',
-                },
-                dialogIconCore: {
-                    backgroundColor: isDark ? '#0B0C10' : '#FFFFFF',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(9, 10, 13, 0.22)',
-                },
-                dialogIconCoreWarning: {
-                    backgroundColor: isDark ? '#1A0D0E' : '#FFF5F5',
-                    borderColor: isDark ? 'rgba(255, 69, 58, 0.54)' : 'rgba(255, 59, 48, 0.42)',
-                },
-                dialogIconCoreSuccess: {
-                    backgroundColor: isDark ? '#0C1A12' : '#F2FDF5',
-                    borderColor: isDark ? 'rgba(48, 209, 88, 0.54)' : 'rgba(22, 163, 74, 0.42)',
-                },
-                dialogTitle: {
-                    color: primaryInk,
-                },
-                dialogMessage: {
-                    color: secondaryInk,
-                },
-                pillSubtle: {
-                    backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(9, 10, 13, 0.05)',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(9, 10, 13, 0.14)',
-                },
-                pillSubtleText: {
-                    color: primaryInk,
-                },
-                pillDestructive: {
-                    backgroundColor: isDark ? 'rgba(255, 69, 58, 0.16)' : 'rgba(255, 59, 48, 0.10)',
-                    borderColor: isDark ? 'rgba(255, 69, 58, 0.42)' : 'rgba(255, 59, 48, 0.34)',
-                },
-                pillDestructiveText: {
-                    color: isDark ? alertInk : '#DC2626',
-                },
-                pillDestructiveSolid: {
-                    backgroundColor: '#DC2626',
-                    borderColor: isDark ? '#EF4444' : '#B91C1C',
-                },
-                pillDestructiveSolidText: {
-                    color: '#FFFFFF',
-                },
-                pillSolid: {
-                    backgroundColor: primaryInk,
-                    borderColor: primaryInk,
-                },
-                pillSolidText: {
-                    color: invertedInk,
-                },
-            }),
-        [alertInk, invertedInk, isDark, primaryInk, secondaryInk],
+        () => ({
+            dialogScrim: {
+                backgroundColor: theme.colors.scrim,
+            },
+            dialogCard: {
+                backgroundColor: theme.colors.dialog,
+                borderColor: theme.colors.borderStrong,
+            },
+            dialogCardWarning: {
+                borderColor: theme.colors.errorBorder,
+            },
+            dialogCardSuccess: {
+                borderColor: isDark ? 'rgba(48, 209, 88, 0.38)' : 'rgba(22, 163, 74, 0.30)',
+            },
+            dialogIconHalo: {
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.border,
+            },
+            dialogIconHaloWarning: {
+                backgroundColor: theme.colors.errorSoft,
+                borderColor: theme.colors.errorBorder,
+            },
+            dialogIconHaloSuccess: {
+                backgroundColor: theme.colors.successSoft,
+                borderColor: isDark ? 'rgba(48, 209, 88, 0.30)' : 'rgba(22, 163, 74, 0.24)',
+            },
+            dialogIconCore: {
+                backgroundColor: theme.colors.surfaceSolid,
+                borderColor: theme.colors.borderStrong,
+            },
+            dialogIconCoreWarning: {
+                backgroundColor: isDark ? '#1A0D0E' : '#FFF5F5',
+                borderColor: theme.colors.errorBorder,
+            },
+            dialogIconCoreSuccess: {
+                backgroundColor: isDark ? '#0C1A12' : '#F2FDF5',
+                borderColor: isDark ? 'rgba(48, 209, 88, 0.54)' : 'rgba(22, 163, 74, 0.42)',
+            },
+            dialogTitle: {
+                color: primaryInk,
+            },
+            dialogMessage: {
+                color: secondaryInk,
+            },
+            pillSubtle: {
+                backgroundColor: theme.colors.surfacePill,
+                borderColor: theme.colors.border,
+            },
+            pillSubtleText: {
+                color: primaryInk,
+            },
+            pillDestructive: {
+                backgroundColor: theme.colors.errorSoft,
+                borderColor: theme.colors.errorBorder,
+            },
+            pillDestructiveText: {
+                color: isDark ? alertInk : '#DC2626',
+            },
+            pillDestructiveSolid: {
+                backgroundColor: '#DC2626',
+                borderColor: isDark ? '#EF4444' : '#B91C1C',
+            },
+            pillDestructiveSolidText: {
+                color: '#FFFFFF',
+            },
+            pillSolid: {
+                backgroundColor: primaryInk,
+                borderColor: primaryInk,
+            },
+            pillSolidText: {
+                color: invertedInk,
+            },
+        }),
+        [alertInk, invertedInk, isDark, primaryInk, secondaryInk, theme.colors],
     );
 
     const handleDialogButtonPress = useCallback(
@@ -812,13 +756,7 @@ const FrostedNotificationHost: React.FC = () => {
                                 dialogWidthStyle,
                                 dialogAnimatedStyle,
                             ]}>
-                            <LinearGradient
-                                pointerEvents="none"
-                                colors={glassSheenColors}
-                                start={GLASS_SHEEN_START}
-                                end={GLASS_SHEEN_END}
-                                style={StyleSheet.absoluteFill}
-                            />
+                            <TopGlassSheen />
                             <View style={styles.dialogHeaderWrap}>
                                 <View
                                     style={[

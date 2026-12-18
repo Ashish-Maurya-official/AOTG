@@ -1,4 +1,9 @@
-import NativeChatMemoryStorage from '../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage';
+import {
+  hasSecureToken,
+  readSecureToken,
+  removeSecureToken,
+  writeSecureToken,
+} from './secureStorage';
 
 export const HF_TOKEN_KEYSTORE_KEY = 'hf_pat';
 
@@ -37,31 +42,19 @@ export class HfHubError extends Error {
 }
 
 export async function saveHuggingFaceToken(token: string): Promise<boolean> {
-  if (typeof NativeChatMemoryStorage?.saveSecureToken === 'function') {
-    return NativeChatMemoryStorage.saveSecureToken(HF_TOKEN_KEYSTORE_KEY, token.trim());
-  }
-  return false;
+  return writeSecureToken(HF_TOKEN_KEYSTORE_KEY, token.trim());
 }
 
 export async function getHuggingFaceToken(): Promise<string> {
-  if (typeof NativeChatMemoryStorage?.getSecureToken === 'function') {
-    return (await NativeChatMemoryStorage.getSecureToken(HF_TOKEN_KEYSTORE_KEY)) || '';
-  }
-  return '';
+  return readSecureToken(HF_TOKEN_KEYSTORE_KEY);
 }
 
 export async function hasHuggingFaceToken(): Promise<boolean> {
-  if (typeof NativeChatMemoryStorage?.hasSecureToken === 'function') {
-    return Boolean(await NativeChatMemoryStorage.hasSecureToken(HF_TOKEN_KEYSTORE_KEY));
-  }
-  return false;
+  return hasSecureToken(HF_TOKEN_KEYSTORE_KEY);
 }
 
 export async function clearHuggingFaceToken(): Promise<boolean> {
-  if (typeof NativeChatMemoryStorage?.deleteSecureToken === 'function') {
-    return NativeChatMemoryStorage.deleteSecureToken(HF_TOKEN_KEYSTORE_KEY);
-  }
-  return false;
+  return removeSecureToken(HF_TOKEN_KEYSTORE_KEY);
 }
 
 function encodeRepoId(repoId: string): string {

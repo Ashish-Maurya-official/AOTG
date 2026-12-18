@@ -39,6 +39,12 @@ export interface TranslationDictionary {
   catOnlineTools: string;
   catStorage: string;
   colorThemeTitle: string;
+  themePresetTitle: string;
+  themePresetHint: string;
+  glassEffectTitle: string;
+  glassEffectHint: string;
+  glassTransparencyTitle: string;
+  glassTransparencyHint: string;
   appLanguageTitle: string;
   appLanguageHint: string;
   messagePlaceholder: string;
@@ -126,6 +132,12 @@ const EN_DICT: TranslationDictionary = {
   catOnlineTools: 'Online tools',
   catStorage: 'Data and privacy',
   colorThemeTitle: 'Theme',
+  themePresetTitle: 'Theme style',
+  themePresetHint: 'Choose a visual style. More themes can be selected here as added.',
+  glassEffectTitle: 'Frosted effect',
+  glassEffectHint: 'Adjust surface frost sheen, mist depth and glass edge highlights.',
+  glassTransparencyTitle: 'Transparency',
+  glassTransparencyHint: 'Adjust how transparent cards, headers, sheets and dialogs appear.',
   appLanguageTitle: 'App language',
   appLanguageHint: 'Choose the language for menus and controls.',
   messagePlaceholder: 'Ask a question or describe a task',
@@ -213,6 +225,12 @@ const HI_DICT: TranslationDictionary = {
   catOnlineTools: 'ऑनलाइन टूल्स',
   catStorage: 'डेटा और गोपनीयता',
   colorThemeTitle: 'थीम',
+  themePresetTitle: 'थीम शैली',
+  themePresetHint: 'इंटरफ़ेस शैली चुनें। भविष्य की अतिरिक्त थीम यहाँ दिखाई देंगी।',
+  glassEffectTitle: 'फ़्रॉस्टेड प्रभाव',
+  glassEffectHint: 'सतह की फ़्रॉस्ट चमक, धुंधली गहराई और किनारों की रोशनी समायोजित करें।',
+  glassTransparencyTitle: 'पारदर्शिता',
+  glassTransparencyHint: 'कार्ड, हेडर, शीट और संवादों की पारदर्शिता समायोजित करें।',
   appLanguageTitle: 'ऐप भाषा',
   appLanguageHint: 'मेनू और नियंत्रणों के लिए भाषा चुनें।',
   messagePlaceholder: 'कोई प्रश्न पूछें या कार्य बताएं',
@@ -300,6 +318,12 @@ const ES_DICT: TranslationDictionary = {
   catOnlineTools: 'Herramientas en línea',
   catStorage: 'Datos y privacidad',
   colorThemeTitle: 'Tema',
+  themePresetTitle: 'Estilo de tema',
+  themePresetHint: 'Elige un estilo visual. Los nuevos temas aparecerán aquí.',
+  glassEffectTitle: 'Efecto esmerilado',
+  glassEffectHint: 'Ajusta el brillo esmerilado, profundidad y bordes luminosos.',
+  glassTransparencyTitle: 'Transparencia',
+  glassTransparencyHint: 'Ajusta qué tan transparentes se ven tarjetas, barras, hojas y diálogos.',
   appLanguageTitle: 'Idioma de la app',
   appLanguageHint: 'Elige el idioma de los menús y controles.',
   messagePlaceholder: 'Haz una pregunta o describe una tarea',
@@ -387,6 +411,12 @@ const AR_DICT: TranslationDictionary = {
   catOnlineTools: 'الأدوات المتصلة',
   catStorage: 'البيانات والخصوصية',
   colorThemeTitle: 'المظهر',
+  themePresetTitle: 'نمط السمة',
+  themePresetHint: 'اختر النمط البصري للواجهة. ستظهر السمات الجديدة هنا عند إضافتها.',
+  glassEffectTitle: 'تأثير التجميد الزجاجي',
+  glassEffectHint: 'اضبط لمعان الزجاج المصنفر والعمق وإضاءة الحواف.',
+  glassTransparencyTitle: 'الشفافية',
+  glassTransparencyHint: 'اضبط مدى شفافية البطاقات والشريط العلوي والنوافذ.',
   appLanguageTitle: 'لغة التطبيق',
   appLanguageHint: 'اختر لغة القوائم وعناصر التحكم.',
   messagePlaceholder: 'اطرح سؤالاً أو صف مهمة',

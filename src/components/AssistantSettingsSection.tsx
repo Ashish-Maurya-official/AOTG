@@ -1,37 +1,27 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AppState,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Switch,
   Text,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import {
   openAppPermissionSettings,
   requestPermission,
 } from '../services/permissionService';
-import Reanimated, {
-  interpolate,
-  useAnimatedStyle,
-  useSharedValue,
-  withSpring,
-} from 'react-native-reanimated';
-import LinearGradient from 'react-native-linear-gradient';
-import Svg, { Path } from 'react-native-svg';
+import { CheckIcon, ChevronIcon } from './icons/AppIcons';
 import MonochromeSegmentedPills from './MonochromeSegmentedPills';
 import WaveProgressBar from './WaveProgressBar';
-import { isTabletWidth } from '../theme/breakpoints';
-import { FrostedToastOverlay } from './FrostedNotificationHost';
+import FrostedDialogCard from './common/FrostedDialogCard';
+import { useOnAppResume } from '../hooks/useAppActive';
 import { notifyAlert } from '../services/appNotificationService';
 import { brand } from '../branding/brandConfig';
 import { onlineDisclosure } from '../services/onlineConsent';
 import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import { useDispatch, useSelector } from 'react-redux';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
 import { RootState } from '../store/store';
 import { AVAILABLE_MODELS, BackendType, ModelInfo } from '../store/slices/llmSlice';
 import {
@@ -57,7 +47,6 @@ import {
   subscribeToolsEnabled,
   syncAssistantToolCatalog,
 } from '../agentCore/toolRuntime';
-import { CloseIcon } from './SharedIcons';
 
 interface SelectableModelEntry {
   model: ModelInfo;
@@ -93,35 +82,6 @@ const TIMEOUT_PILL_OPTIONS = TIMEOUT_OPTIONS.map(o => ({
   key: o.sec,
   label: o.label,
 }));
-
-const MODAL_SHEEN_START = { x: 0.5, y: 0 };
-const MODAL_SHEEN_END = { x: 0.5, y: 1 };
-const DARK_MODAL_SHEEN = ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0)'];
-const LIGHT_MODAL_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0)'];
-
-const ChevronRightGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="m9 6 6 6-6 6"
-      stroke={color}
-      strokeWidth={2.2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </Svg>
-));
-
-const CheckGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="m5 12.5 4.5 4.5 9.5-9.5"
-      stroke={color}
-      strokeWidth={2.3}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </Svg>
-));
 
 interface ModelRowProps {
   entry: SelectableModelEntry;
@@ -168,7 +128,7 @@ const AssistantModelRow = memo(
         </View>
         {selected ? (
           <View style={badgeStyle}>
-            <CheckGlyph color={strongInk} size={12} />
+            <CheckIcon color={strongInk} size={12} strokeWidth={2.3} />
             <Text style={badgeTextStyle}>Active</Text>
           </View>
         ) : null}
@@ -262,7 +222,7 @@ const AssistantVoiceRow = memo(
             </View>
           ) : selected ? (
             <View style={badgeStyle}>
-              <CheckGlyph color={strongInk} size={12} />
+              <CheckIcon color={strongInk} size={12} strokeWidth={2.3} />
             </View>
           ) : null}
         </View>
@@ -287,10 +247,8 @@ export interface AssistantSettingsSectionProps {
 export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> = memo(
   ({ embedded = false }) => {
     const dispatch = useDispatch();
-    const { mode } = useTheme();
-    const isDark = mode === 'dark';
-    const { width } = useWindowDimensions();
-    const isTablet = isTabletWidth(width);
+    const theme = useAppTheme();
+    const isDark = theme.mode === 'dark';
 
   const liveTalk = useSelector((state: RootState) => state.liveTalk);
   const customModels = useSelector((state: RootState) => state.llm.customModels);
@@ -383,16 +341,12 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     const unsubTools = subscribeToolsEnabled(value => {
       setGlobalToolsEnabled(value);
     });
-    const sub = AppState.addEventListener('change', state => {
-      if (state === 'active') {
-        refreshNativeStatus();
-      }
-    });
     return () => {
       unsubTools();
-      sub.remove();
     };
   }, [refreshNativeStatus]);
+
+  useOnAppResume(refreshNativeStatus);
 
   const hasActiveVoiceDownload =
     liveTalk.phononDownloading || liveTalk.ttsModels.some(m => m.downloading);
@@ -840,27 +794,19 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
         : [
             styles.card,
             {
-              backgroundColor: isDark
-                ? 'rgba(255, 255, 255, 0.045)'
-                : 'rgba(255, 255, 255, 0.85)',
-              borderColor: isDark
-                ? 'rgba(255, 255, 255, 0.12)'
-                : 'rgba(0, 0, 0, 0.09)',
+              backgroundColor: theme.colors.card,
+              borderColor: theme.colors.border,
             },
           ],
-    [embedded, isDark],
+    [embedded, theme.colors.border, theme.colors.card],
   );
-  const monochromeSubSurface = isDark
-    ? 'rgba(255, 255, 255, 0.04)'
-    : 'rgba(0, 0, 0, 0.035)';
-  const monochromeBorder = isDark
-    ? 'rgba(255, 255, 255, 0.11)'
-    : 'rgba(0, 0, 0, 0.09)';
-  const monochromePrimaryText = isDark ? '#FFFFFF' : '#09090B';
-  const monochromeMutedText = isDark ? '#A1A1AA' : '#52525B';
-  const monochromeStrongInk = isDark ? '#FFFFFF' : '#111111';
-  const monochromeInverseInk = isDark ? '#090A0D' : '#FFFFFF';
-  const switchThumbOff = isDark ? '#71717A' : '#9CA3AF';
+  const monochromeSubSurface = theme.colors.surfaceSubtle;
+  const monochromeBorder = theme.colors.border;
+  const monochromePrimaryText = theme.colors.text;
+  const monochromeMutedText = theme.colors.secondaryText;
+  const monochromeStrongInk = theme.colors.solidBg;
+  const monochromeInverseInk = theme.colors.solidInk;
+  const switchThumbOff = theme.colors.switchThumbOff;
 
   const titleStyle = useMemo(
     () => [styles.cardTitle, { color: monochromePrimaryText }],
@@ -877,30 +823,6 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     ],
     [monochromeBorder, monochromeSubSurface],
   );
-  const modalSheenColors = isDark ? DARK_MODAL_SHEEN : LIGHT_MODAL_SHEEN;
-
-  const pickerPanelStyle = useMemo(
-    () => [
-      styles.modalPanel,
-      {
-        backgroundColor: isDark
-          ? 'rgba(18, 19, 23, 0.96)'
-          : 'rgba(246, 246, 248, 0.97)',
-        borderColor: isDark
-          ? 'rgba(255, 255, 255, 0.16)'
-          : 'rgba(9, 10, 13, 0.12)',
-        maxWidth: isTablet ? 560 : 460,
-      },
-    ],
-    [isDark, isTablet],
-  );
-  const modalCloseBtnStyle = useMemo(
-    () => [
-      styles.modalCloseBtn,
-      { backgroundColor: monochromeSubSurface, borderColor: monochromeBorder },
-    ],
-    [monochromeBorder, monochromeSubSurface],
-  );
   const pickerRowStyle = useMemo(
     () => [
       styles.pickerRow,
@@ -912,13 +834,11 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     () => [
       styles.pickerRowSelected,
       {
-        backgroundColor: isDark
-          ? 'rgba(255, 255, 255, 0.085)'
-          : 'rgba(255, 255, 255, 0.96)',
+        backgroundColor: theme.colors.surfaceActive,
         borderColor: monochromeStrongInk,
       },
     ],
-    [isDark, monochromeStrongInk],
+    [monochromeStrongInk, theme.colors.surfaceActive],
   );
   const pickerActiveBadgeStyle = useMemo(
     () => [styles.pickerActiveBadge, { color: monochromeStrongInk }],
@@ -1001,10 +921,6 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
     () => [styles.selectorChangeText, { color: monochromeStrongInk }],
     [monochromeStrongInk],
   );
-  const modalTitleStyle = useMemo(
-    () => [styles.modalTitle, { color: monochromePrimaryText }],
-    [monochromePrimaryText],
-  );
   const emptyModalTextStyle = useMemo(
     () => [styles.emptyModalText, { color: monochromeMutedText }],
     [monochromeMutedText],
@@ -1015,31 +931,10 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
   );
   const switchTrackColor = useMemo(
     () => ({
-      false: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
-      true: isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.24)',
+      false: theme.colors.switchTrackOff,
+      true: theme.colors.switchTrackOn,
     }),
-    [isDark],
-  );
-
-  const modalDropSV = useSharedValue(0);
-  useEffect(() => {
-    if (isModelPickerOpen || isVoicePickerOpen) {
-      modalDropSV.value = 0;
-      modalDropSV.value = withSpring(1, { damping: 22, stiffness: 250, mass: 0.85 });
-    } else {
-      modalDropSV.value = 0;
-    }
-  }, [isModelPickerOpen, isVoicePickerOpen, modalDropSV]);
-
-  const modalDropAnimStyle = useAnimatedStyle(
-    () => ({
-      opacity: interpolate(modalDropSV.value, [0, 1], [0.2, 1]),
-      transform: [
-        { translateY: interpolate(modalDropSV.value, [0, 1], [-14, 0]) },
-        { scale: interpolate(modalDropSV.value, [0, 1], [0.97, 1]) },
-      ],
-    }),
-    [],
+    [theme.colors.switchTrackOff, theme.colors.switchTrackOn],
   );
 
   const backendChoices = useMemo(() => {
@@ -1299,7 +1194,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           </Text>
         </View>
         <View style={actionPillStyle}>
-          <ChevronRightGlyph color={monochromeStrongInk} size={14} />
+          <ChevronIcon color={monochromeStrongInk} size={14} direction="right" strokeWidth={2.2} />
         </View>
       </Pressable>
 
@@ -1333,7 +1228,7 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
           </Text>
         </View>
         <View style={actionPillStyle}>
-          <ChevronRightGlyph color={monochromeStrongInk} size={14} />
+          <ChevronIcon color={monochromeStrongInk} size={14} direction="right" strokeWidth={2.2} />
         </View>
       </Pressable>
 
@@ -1488,117 +1383,87 @@ export const AssistantSettingsSection: React.FC<AssistantSettingsSectionProps> =
       </Pressable>
 
       {/* Model Picker Modal */}
-      <Modal
+      <FrostedDialogCard
         visible={isModelPickerOpen}
-        animationType="fade"
-        transparent={true}
-        onRequestClose={handleCloseModelPicker}>
-        <View style={styles.modalBackdrop}>
-          <Reanimated.View style={[pickerPanelStyle, modalDropAnimStyle]}>
-            <LinearGradient
-              colors={modalSheenColors}
-              start={MODAL_SHEEN_START}
-              end={MODAL_SHEEN_END}
-              pointerEvents="none"
-              style={styles.modalGlassSheen}
-            />
-            <View style={styles.modalHeader}>
-              <Text style={modalTitleStyle}>
-                Hands-free chat model
-              </Text>
-              <Pressable onPress={handleCloseModelPicker} style={modalCloseBtnStyle}>
-                <CloseIcon size={14} color={monochromePrimaryText} />
-              </Pressable>
-            </View>
-            <ScrollView style={styles.modalList}>
-              {downloadedModels.length === 0 ? (
-                <Text style={emptyModalTextStyle}>
-                  No downloaded chat models found. Download a model from Models first.
-                </Text>
-              ) : (
-                downloadedModels.map(entry => (
-                  <AssistantModelRow
-                    key={entry.model.id}
-                    entry={entry}
-                    selected={assistantConfig.defaultModelId === entry.model.id}
-                    onSelect={handleSelectModel}
-                    rowStyle={pickerRowStyle}
-                    selectedStyle={pickerRowSelectedStyle}
-                    titleStyle={selectorTitleStyle}
-                    subtitleStyle={selectorSubStyle}
-                    badgeStyle={pickerBadgePillStyle}
-                    badgeTextStyle={pickerActiveBadgeStyle}
-                    strongInk={monochromeStrongInk}
-                  />
-                ))
-              )}
-            </ScrollView>
-          </Reanimated.View>
-        </View>
-        <FrostedToastOverlay active={isModelPickerOpen} />
-      </Modal>
+        onDismiss={handleCloseModelPicker}
+        title="Hands-free chat model"
+        closeAccessibilityLabel="Close hands-free model picker"
+        unmountWhenHidden={false}
+        phoneMaxWidth={460}
+        tabletMaxWidth={560}
+        maxHeightRatio={0.76}
+        cardStyle={styles.pickerDialogCard}>
+        <ScrollView style={styles.modalList}>
+          {downloadedModels.length === 0 ? (
+            <Text style={emptyModalTextStyle}>
+              No downloaded chat models found. Download a model from Models first.
+            </Text>
+          ) : (
+            downloadedModels.map(entry => (
+              <AssistantModelRow
+                key={entry.model.id}
+                entry={entry}
+                selected={assistantConfig.defaultModelId === entry.model.id}
+                onSelect={handleSelectModel}
+                rowStyle={pickerRowStyle}
+                selectedStyle={pickerRowSelectedStyle}
+                titleStyle={selectorTitleStyle}
+                subtitleStyle={selectorSubStyle}
+                badgeStyle={pickerBadgePillStyle}
+                badgeTextStyle={pickerActiveBadgeStyle}
+                strongInk={monochromeStrongInk}
+              />
+            ))
+          )}
+        </ScrollView>
+      </FrostedDialogCard>
 
       {/* Voice Picker Modal */}
-      <Modal
+      <FrostedDialogCard
         visible={isVoicePickerOpen}
-        animationType="fade"
-        transparent={true}
-        onRequestClose={handleCloseVoicePicker}>
-        <View style={styles.modalBackdrop}>
-          <Reanimated.View style={[pickerPanelStyle, modalDropAnimStyle]}>
-            <LinearGradient
-              colors={modalSheenColors}
-              start={MODAL_SHEEN_START}
-              end={MODAL_SHEEN_END}
-              pointerEvents="none"
-              style={styles.modalGlassSheen}
+        onDismiss={handleCloseVoicePicker}
+        title="Voices"
+        closeAccessibilityLabel="Close voice picker"
+        unmountWhenHidden={false}
+        phoneMaxWidth={460}
+        tabletMaxWidth={560}
+        maxHeightRatio={0.76}
+        cardStyle={styles.pickerDialogCard}>
+        <ScrollView style={styles.modalList}>
+          {voiceChoices.map(choice => (
+            <AssistantVoiceRow
+              key={choice.key}
+              engine={choice.engine}
+              voiceId={choice.voiceId}
+              label={choice.label}
+              subtitle={choice.subtitle}
+              isDark={isDark}
+              downloaded={choice.downloaded}
+              downloading={choice.downloading}
+              percent={choice.percent}
+              selected={
+                choice.downloaded &&
+                assistantConfig.ttsEngine === choice.engine &&
+                (choice.engine === 'auto' ||
+                  choice.engine === 'android_tts' ||
+                  assistantConfig.voiceId === choice.voiceId)
+              }
+              onSelect={handleSelectVoiceChoice}
+              onDownload={handleDownloadVoiceChoice}
+              onCancelDownload={handleCancelVoiceDownload}
+              rowStyle={pickerRowStyle}
+              selectedStyle={pickerRowSelectedStyle}
+              titleStyle={selectorTitleStyle}
+              subtitleStyle={selectorSubStyle}
+              badgeStyle={pickerBadgePillStyle}
+              downloadPillStyle={pickerDownloadPillStyle}
+              cancelPillStyle={pickerCancelPillStyle}
+              cancelTextStyle={pickerCancelBadgeStyle}
+              strongInk={monochromeStrongInk}
             />
-            <View style={styles.modalHeader}>
-              <Text style={modalTitleStyle}>
-                Voices
-              </Text>
-              <Pressable onPress={handleCloseVoicePicker} style={modalCloseBtnStyle}>
-                <CloseIcon size={14} color={monochromePrimaryText} />
-              </Pressable>
-            </View>
-            <ScrollView style={styles.modalList}>
-              {voiceChoices.map(choice => (
-                <AssistantVoiceRow
-                  key={choice.key}
-                  engine={choice.engine}
-                  voiceId={choice.voiceId}
-                  label={choice.label}
-                  subtitle={choice.subtitle}
-                  isDark={isDark}
-                  downloaded={choice.downloaded}
-                  downloading={choice.downloading}
-                  percent={choice.percent}
-                  selected={
-                    choice.downloaded &&
-                    assistantConfig.ttsEngine === choice.engine &&
-                    (choice.engine === 'auto' ||
-                      choice.engine === 'android_tts' ||
-                      assistantConfig.voiceId === choice.voiceId)
-                  }
-                  onSelect={handleSelectVoiceChoice}
-                  onDownload={handleDownloadVoiceChoice}
-                  onCancelDownload={handleCancelVoiceDownload}
-                  rowStyle={pickerRowStyle}
-                  selectedStyle={pickerRowSelectedStyle}
-                  titleStyle={selectorTitleStyle}
-                  subtitleStyle={selectorSubStyle}
-                  badgeStyle={pickerBadgePillStyle}
-                  downloadPillStyle={pickerDownloadPillStyle}
-                  cancelPillStyle={pickerCancelPillStyle}
-                  cancelTextStyle={pickerCancelBadgeStyle}
-                  strongInk={monochromeStrongInk}
-                />
-              ))}
-            </ScrollView>
-          </Reanimated.View>
-        </View>
-        <FrostedToastOverlay active={isVoicePickerOpen} />
-      </Modal>
+          ))}
+        </ScrollView>
+      </FrostedDialogCard>
     </View>
   );
 });
@@ -1719,45 +1584,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.72)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  modalPanel: {
-    width: '100%',
-    maxHeight: '76%',
-    borderRadius: 24,
-    borderWidth: 1,
+  pickerDialogCard: {
     padding: 16,
-    overflow: 'hidden',
-  },
-  modalGlassSheen: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 110,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  modalTitle: {
-    fontSize: 17,
-    fontWeight: '700',
-  },
-  modalCloseBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   modalList: {
     flexGrow: 0,

@@ -12,6 +12,29 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
   },
 }));
 
+jest.mock('react-native-reanimated', () => {
+  const { View } = require('react-native');
+  return {
+    __esModule: true,
+    default: { View },
+    useSharedValue: (v: number) => ({ value: v }),
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    withTiming: (v: number) => v,
+    withSpring: (v: number) => v,
+    cancelAnimation: jest.fn(),
+  };
+});
+
+jest.mock('react-native-svg', () => {
+  const ReactLib = require('react');
+  class MockSvg extends ReactLib.Component<Record<string, unknown>> {
+    render() {
+      return ReactLib.createElement('SvgMock', this.props, this.props.children);
+    }
+  }
+  return { __esModule: true, default: MockSvg, Path: MockSvg };
+});
+
 const mockSetKeepScreenOn = jest.fn().mockResolvedValue(true);
 const mockGetDeviceDiagnostics = jest.fn(async () => ({
   brand: 'OnePlus',

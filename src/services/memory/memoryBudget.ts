@@ -3,6 +3,7 @@ import NativeMemory, {
   type DeviceDiagnosticsResult,
   type PurgeAllocatorResult,
 } from '../../native/turbo_modules/Memory/NativeMemory';
+import { formatBytesGB, formatBytesMB } from '../../utils/formatters';
 
 function getAsyncStorage(): {
   getItem: (key: string) => Promise<string | null>;
@@ -53,14 +54,6 @@ interface CalibrationState {
 }
 
 let inMemoryCalibration: CalibrationState | null = null;
-
-function formatBytesGB(bytes: number): string {
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-}
-
-function formatBytesMB(bytes: number): string {
-  return `${Math.round(bytes / (1024 * 1024))} MB`;
-}
 
 export async function readDeviceMemorySnapshot(): Promise<DeviceMemorySnapshot | null> {
   try {

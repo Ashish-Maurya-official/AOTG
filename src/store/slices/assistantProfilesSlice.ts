@@ -1,4 +1,5 @@
 import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { extractJsonObjectFromModelOutput } from '../../utils/codeFenceAndBreak';
 
 export type AssistantProfileType = 'assistant' | 'roleplay';
 /** @deprecated Use AssistantProfileType */
@@ -451,11 +452,10 @@ export function parseDraftedAssistantProfileJson(rawOutput: string, fallbackName
   greeting: string;
   suggestedPrompts: string[];
 } {
-  const cleaned = rawOutput.trim().replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```\s*$/i, '').trim();
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  const jsonSlice = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned;
-  const parsed = JSON.parse(jsonSlice) as Record<string, unknown>;
+  const parsed = extractJsonObjectFromModelOutput(rawOutput);
+  if (!parsed) {
+    throw new Error('Could not parse assistant profile JSON.');
+  }
   const prompts = Array.isArray(parsed.suggestedPrompts)
     ? parsed.suggestedPrompts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).slice(0, 4)
     : [];

@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useMemo } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useTheme } from '../../theme/ThemeProvider';
-import BlockHeader from './BlockHeader';
+import { Platform, StyleSheet, Text } from 'react-native';
+import { useAppTheme } from '../../theme/useAppTheme';
+import BlockCardFrame from './BlockCardFrame';
 import { formatMathText } from '../../utils/mathText';
 import { useCopiedState } from './useCopiedState';
 
@@ -10,8 +10,7 @@ interface MathBlockProps {
 }
 
 const MathBlock: React.FC<MathBlockProps> = memo(({ content }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
     const { copied, copy } = useCopiedState();
 
     const formatted = useMemo(() => formatMathText(content.trim()), [content]);
@@ -20,46 +19,30 @@ const MathBlock: React.FC<MathBlockProps> = memo(({ content }) => {
         copy(content.trim());
     }, [content, copy]);
 
-    const cardColors = useMemo(
-        () => ({
-            backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
-        }),
-        [isDark],
-    );
-
     if (!formatted) {
         return null;
     }
 
     return (
-        <View style={[styles.container, cardColors]}>
-            <BlockHeader
-                label="MATH"
-                surface={isDark ? 'dark' : 'light'}
-                copied={copied}
-                onCopy={handleCopy}
-                copyLabel="Copy LaTeX"
-            />
-            <ScrollView
-                horizontal
-                nestedScrollEnabled
-                showsHorizontalScrollIndicator
-                contentContainerStyle={styles.scrollContent}>
-                <Text selectable style={[styles.mathText, { color: colors.text }]}>
-                    {formatted}
-                </Text>
-            </ScrollView>
-        </View>
+        <BlockCardFrame
+            label="MATH"
+            copied={copied}
+            onCopy={handleCopy}
+            copyLabel="Copy LaTeX"
+            containerStyle={styles.container}
+            contentContainerStyle={styles.scrollContent}
+            backgroundColor={theme.isDark ? theme.colors.surface : theme.colors.surfaceSolid}
+        >
+            <Text selectable style={[styles.mathText, { color: theme.colors.text }]}>
+                {formatted}
+            </Text>
+        </BlockCardFrame>
     );
 });
 
 const styles = StyleSheet.create({
     container: {
-        marginVertical: 8,
         borderRadius: 20,
-        borderWidth: 1,
-        overflow: 'hidden',
     },
     scrollContent: {
         paddingVertical: 16,

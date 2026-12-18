@@ -1,13 +1,14 @@
 import React, { memo, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
+import { View, Text, StyleSheet, Platform } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import {
     markdownToPlainText,
     normalizeBreakTagsOutsideCode,
     splitTableRow,
 } from '../../utils/codeFenceAndBreak';
-import BlockHeader, { type HeaderToggleOption } from './BlockHeader';
+import BlockCardFrame from './BlockCardFrame';
+import { type HeaderToggleOption } from './BlockHeader';
 import { InlineText } from './InlineText';
 import { useCopiedState } from './useCopiedState';
 
@@ -77,8 +78,7 @@ export const StructuredTableCard: React.FC<StructuredTableCardProps> = memo(({
     onPressCitation,
     onPressImage,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
     const { copied, copy } = useCopiedState();
 
     const handleCopy = useCallback(() => {
@@ -103,56 +103,41 @@ export const StructuredTableCard: React.FC<StructuredTableCardProps> = memo(({
 
     const palette = useMemo(
         () => ({
-            cardBg: isDark ? '#1B1D24' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
-            headerRowBg: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(17, 24, 39, 0.03)',
-            zebraRowBg: isDark ? 'rgba(255, 255, 255, 0.02)' : 'rgba(17, 24, 39, 0.018)',
-            rowDivider: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(17, 24, 39, 0.08)',
-            headerText: isDark ? '#D1D5DB' : '#4B5563',
-            rawBg: isDark ? '#14161D' : '#F3F4F6',
+            cardBg: theme.isDark ? '#1B1D24' : theme.colors.surfaceSolid,
+            headerRowBg: theme.colors.surfaceTableRow,
+            zebraRowBg: theme.colors.surfaceTableZebra,
+            rowDivider: theme.colors.divider,
+            headerText: theme.colors.codeHeaderText,
+            rawBg: theme.isDark ? theme.colors.surfaceSolid : theme.colors.background,
         }),
-        [isDark],
+        [theme.colors, theme.isDark],
     );
 
     const showRaw = selectedToggle === 'raw' && typeof rawContent === 'string';
 
     return (
-        <View
-            style={[
-                styles.wrapper,
-                {
-                    backgroundColor: palette.cardBg,
-                    borderColor: palette.borderColor,
-                },
-            ]}>
-            <BlockHeader
-                label={titleLabel}
-                surface={isDark ? 'dark' : 'light'}
-                copied={copied}
-                onCopy={handleCopy}
-                copyLabel={copyLabel}
-                toggleOptions={toggleOptions}
-                selectedToggle={selectedToggle}
-                onSelectToggle={onSelectToggle}
-            />
-
+        <BlockCardFrame
+            label={titleLabel}
+            copied={copied}
+            onCopy={handleCopy}
+            copyLabel={copyLabel}
+            toggleOptions={toggleOptions}
+            selectedToggle={selectedToggle}
+            onSelectToggle={onSelectToggle}
+            backgroundColor={palette.cardBg}
+            containerStyle={styles.wrapper}
+            contentContainerStyle={
+                showRaw
+                    ? [styles.rawContainer, { backgroundColor: palette.rawBg }]
+                    : styles.tableScrollContent
+            }
+        >
             {showRaw ? (
-                <ScrollView
-                    horizontal
-                    nestedScrollEnabled
-                    showsHorizontalScrollIndicator
-                    contentContainerStyle={[styles.rawContainer, { backgroundColor: palette.rawBg }]}>
-                    <Text selectable style={[styles.rawText, { color: colors.text }]}>
-                        {rawContent}
-                    </Text>
-                </ScrollView>
+                <Text selectable style={[styles.rawText, { color: theme.colors.text }]}>
+                    {rawContent}
+                </Text>
             ) : (
-                <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator
-                    nestedScrollEnabled
-                    contentContainerStyle={styles.tableScrollContent}>
-                    <View style={styles.tableContainer}>
+                <View style={styles.tableContainer}>
                         <View
                             style={[
                                 styles.row,
@@ -216,7 +201,7 @@ export const StructuredTableCard: React.FC<StructuredTableCardProps> = memo(({
                                                     ? { borderRightWidth: StyleSheet.hairlineWidth, borderRightColor: palette.rowDivider }
                                                     : null,
                                             ]}>
-                                            <Text selectable style={[styles.cellText, alignStyle, { color: colors.text }]}>
+                                            <Text selectable style={[styles.cellText, alignStyle, { color: theme.colors.text }]}>
                                                 {plainCells ? (
                                                     cellText
                                                 ) : (
@@ -233,10 +218,9 @@ export const StructuredTableCard: React.FC<StructuredTableCardProps> = memo(({
                                 })}
                             </View>
                         ))}
-                    </View>
-                </ScrollView>
+                </View>
             )}
-        </View>
+        </BlockCardFrame>
     );
 });
 
@@ -320,10 +304,7 @@ const TableBlock: React.FC<TableBlockProps> = memo(({
 
 const styles = StyleSheet.create({
     wrapper: {
-        marginVertical: 8,
         borderRadius: 20,
-        overflow: 'hidden',
-        borderWidth: 1,
     },
     tableScrollContent: {
         minWidth: '100%',

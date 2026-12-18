@@ -1,24 +1,18 @@
 import React, { memo, useCallback, useMemo } from 'react';
 import {
-  Dimensions,
   Linking,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { groupSourcesByDomain, type DomainSourceGroup } from '../agentCore/sourceFooter';
 import type { EvidenceSource } from '../agentCore/types';
-import { useTheme } from '../theme/ThemeProvider';
-import { isTabletWidth } from '../theme/breakpoints';
-import { CloseIcon } from './SharedIcons';
+import { useAppTheme } from '../theme/useAppTheme';
+import FrostedModalSheet from './common/FrostedModalSheet';
 import { ExternalLinkIcon } from './TaskIcons';
 import WebsiteFavicon from './WebsiteFavicon';
-
-const isTablet = isTabletWidth(Dimensions.get('window').width);
 
 function formatSourcePath(rawUrl: string): string {
   const withoutScheme = rawUrl.replace(/^https?:\/\//i, '');
@@ -197,9 +191,7 @@ const SourcesSheetModal = memo(({
   onClose,
   onBeforeOpenUrl,
 }: SourcesSheetModalProps) => {
-  const { colors, mode } = useTheme();
-  const insets = useSafeAreaInsets();
-  const isDark = mode === 'dark';
+  const theme = useAppTheme();
 
   const domainGroups = useMemo(() => groupSourcesByDomain(sources), [sources]);
 
@@ -213,35 +205,8 @@ const SourcesSheetModal = memo(({
     [onBeforeOpenUrl]
   );
 
-  const sheetStyle = useMemo(
-    () => [
-      styles.sheet,
-      isTablet ? styles.sheetTablet : null,
-      {
-        backgroundColor: colors.background,
-        borderColor: colors.border,
-        paddingBottom: Math.max(insets.bottom + 12, 20),
-      },
-    ],
-    [colors.background, colors.border, insets.bottom]
-  );
-
-  const handleStyle = useMemo(
-    () => [styles.handle, { backgroundColor: colors.border }],
-    [colors.border]
-  );
-  const titleStyle = useMemo(() => [styles.sheetTitle, { color: colors.text }], [colors.text]);
-  const subtitleStyle = useMemo(
-    () => [styles.sheetSubtitle, { color: colors.secondaryText }],
-    [colors.secondaryText]
-  );
-  const closeBtnStyle = useMemo(
-    () => [styles.closeBtn, { backgroundColor: colors.card }],
-    [colors.card]
-  );
-
-  const cardSurface = isDark ? colors.card : '#FFFFFF';
-  const highlightSurface = `${colors.primary}18`;
+  const cardSurface = theme.mode === 'dark' ? theme.colors.card : '#FFFFFF';
+  const highlightSurface = `${theme.colors.primary}18`;
 
   const subtitleText = useMemo(() => {
     const srcWord = sources.length === 1 ? 'source' : 'sources';
@@ -249,117 +214,45 @@ const SourcesSheetModal = memo(({
     return `${sources.length} ${srcWord} across ${domainGroups.length} ${siteWord}`;
   }, [domainGroups.length, sources.length]);
 
-  if (!visible || !sources.length) return null;
-
   return (
-    <Modal
-      visible={visible}
-      transparent
-      animationType="slide"
-      statusBarTranslucent
-      onRequestClose={onClose}>
-      <View style={styles.backdropRoot}>
-        <Pressable
-          accessibilityLabel="Close sources list"
-          onPress={onClose}
-          style={styles.backdropScrim}
-        />
-        <View style={sheetStyle}>
-          <View style={handleStyle} />
-          <View style={styles.header}>
-            <View style={styles.headerTitleCol}>
-              <Text style={titleStyle}>Sources</Text>
-              <Text style={subtitleStyle}>{subtitleText}</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Close sources"
-              onPress={onClose}
-              style={closeBtnStyle}>
-              <CloseIcon color={colors.text} size={15} />
-            </Pressable>
-          </View>
-          <ScrollView
-            style={styles.scroll}
-            contentContainerStyle={styles.scrollContent}
-            showsVerticalScrollIndicator={false}>
-            {domainGroups.map(group => (
-              <DomainGroupSection
-                key={group.host}
-                group={group}
-                highlightedCitationIndex={highlightedCitationIndex}
-                primaryColor={colors.primary}
-                textColor={colors.text}
-                secondaryColor={colors.secondaryText}
-                borderColor={colors.border}
-                cardColor={cardSurface}
-                highlightBgColor={highlightSurface}
-                pillBgColor={colors.card}
-                onPressUrl={handleOpenUrl}
-              />
-            ))}
-          </ScrollView>
-        </View>
-      </View>
-    </Modal>
+    <FrostedModalSheet
+      visible={visible && sources.length > 0}
+      onDismiss={onClose}
+      title="Sources"
+      subtitle={subtitleText}
+      dismissLabel="Close sources list"
+      closeAccessibilityLabel="Close sources"
+      tabletMaxWidth={640}
+      maxHeightRatio={0.78}
+      unmountWhenHidden
+      contentStyle={styles.sheetContent}>
+      <ScrollView
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}>
+        {domainGroups.map(group => (
+          <DomainGroupSection
+            key={group.host}
+            group={group}
+            highlightedCitationIndex={highlightedCitationIndex}
+            primaryColor={theme.colors.primary}
+            textColor={theme.colors.text}
+            secondaryColor={theme.colors.secondaryText}
+            borderColor={theme.colors.border}
+            cardColor={cardSurface}
+            highlightBgColor={highlightSurface}
+            pillBgColor={theme.colors.surfacePill}
+            onPressUrl={handleOpenUrl}
+          />
+        ))}
+      </ScrollView>
+    </FrostedModalSheet>
   );
 });
 
 const styles = StyleSheet.create({
-  backdropRoot: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdropScrim: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(0, 0, 0, 0.45)',
-  },
-  sheet: {
-    maxHeight: '78%',
-    borderTopLeftRadius: 22,
-    borderTopRightRadius: 22,
-    borderTopWidth: 1,
-    paddingTop: 10,
+  sheetContent: {
     paddingHorizontal: 16,
-  },
-  sheetTablet: {
-    alignSelf: 'center',
-    width: '100%',
-    maxWidth: 640,
-    borderLeftWidth: 1,
-    borderRightWidth: 1,
-  },
-  handle: {
-    width: 36,
-    height: 4,
-    borderRadius: 2,
-    alignSelf: 'center',
-    marginBottom: 12,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-    gap: 12,
-  },
-  headerTitleCol: {
-    flex: 1,
-  },
-  sheetTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  sheetSubtitle: {
-    fontSize: 12,
-    marginTop: 2,
-  },
-  closeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   scroll: {
     flexShrink: 1,

@@ -436,3 +436,44 @@ export const inspectThinkingBlocks = (text: string): ThinkingInspectionResult =>
     hasUnclosedThinking: activeXmlTag !== null || activeChannel,
   };
 };
+
+/**
+ * Removes thinking tags and surrounding Markdown code fences (`\`\`\`json` / `\`\`\``)
+ * from raw model output so downstream JSON extractors see clean text.
+ */
+export const stripThinkingAndCodeFences = (raw: string): string => {
+  let cleaned = inspectThinkingBlocks(raw).stripped.trim();
+  if (cleaned.startsWith('```json')) {
+    cleaned = cleaned.slice(7);
+  } else if (cleaned.startsWith('```')) {
+    cleaned = cleaned.slice(3);
+  }
+  if (cleaned.endsWith('```')) {
+    cleaned = cleaned.slice(0, -3);
+  }
+  return cleaned.trim();
+};
+
+/**
+ * Extracts and parses the outermost `{ ... }` JSON object from model output,
+ * stripping `<think>` blocks and Markdown code fences first. Returns `null` on failure
+ * or when the parsed value is not a plain object.
+ */
+export function extractJsonObjectFromModelOutput<T extends Record<string, unknown> = Record<string, unknown>>(
+  raw: string,
+): T | null {
+  const cleaned = stripThinkingAndCodeFences(raw);
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start === -1 || end <= start) return null;
+
+  try {
+    const parsed = JSON.parse(cleaned.slice(start, end + 1));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
+    return null;
+  }
+}

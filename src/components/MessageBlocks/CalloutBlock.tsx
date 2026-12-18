@@ -1,9 +1,9 @@
 import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
 import type { EvidenceSource } from '../../agentCore/types';
 import type { CalloutKind } from '../../utils/MessageParser';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
+import { AlertTriangleIcon, InfoCircleIcon, TipBulbIcon } from '../icons/AppIcons';
 import TextBlock from './TextBlock';
 
 interface CalloutBlockProps {
@@ -24,39 +24,14 @@ const CALLOUT_LABELS: Record<CalloutKind, string> = {
 
 const CalloutIcon = memo(({ kind, color }: { kind: CalloutKind; color: string }) => {
     if (kind === 'warning' || kind === 'caution') {
-        return (
-            <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                <Path
-                    d="M12 4 3 20h18L12 4Z"
-                    stroke={color}
-                    strokeWidth={2}
-                    strokeLinejoin="round"
-                />
-                <Path d="M12 10v4.5M12 17.5h.01" stroke={color} strokeWidth={2} strokeLinecap="round" />
-            </Svg>
-        );
+        return <AlertTriangleIcon color={color} size={16} strokeWidth={2} />;
     }
 
     if (kind === 'tip') {
-        return (
-            <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                <Path
-                    d="M9.5 18h5M10 21h4M12 3a6 6 0 0 0-3.8 10.64c.62.52 1.05 1.24 1.21 2.04l.09.32h5l.09-.32c.16-.8.59-1.52 1.21-2.04A6 6 0 0 0 12 3Z"
-                    stroke={color}
-                    strokeWidth={1.9}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                />
-            </Svg>
-        );
+        return <TipBulbIcon color={color} size={16} strokeWidth={1.9} />;
     }
 
-    return (
-        <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-            <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={1.9} />
-            <Path d="M12 11v5M12 8h.01" stroke={color} strokeWidth={2} strokeLinecap="round" />
-        </Svg>
-    );
+    return <InfoCircleIcon color={color} size={16} strokeWidth={1.9} />;
 });
 
 const CalloutBlock: React.FC<CalloutBlockProps> = memo(({
@@ -66,33 +41,32 @@ const CalloutBlock: React.FC<CalloutBlockProps> = memo(({
     onPressCitation,
     onPressImage,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
 
     const themeTokens = useMemo(() => {
         if (kind === 'warning' || kind === 'caution') {
             return {
-                cardBg: isDark ? 'rgba(255, 69, 58, 0.08)' : 'rgba(255, 59, 48, 0.06)',
-                borderColor: isDark ? 'rgba(255, 69, 58, 0.24)' : 'rgba(255, 59, 48, 0.22)',
-                wellBg: isDark ? 'rgba(255, 69, 58, 0.16)' : 'rgba(255, 59, 48, 0.14)',
-                accent: colors.error,
+                cardBg: theme.colors.errorSoft,
+                borderColor: theme.colors.errorBorder,
+                wellBg: theme.isDark ? 'rgba(255, 69, 58, 0.16)' : 'rgba(255, 59, 48, 0.14)',
+                accent: theme.colors.error,
             };
         }
         if (kind === 'tip') {
             return {
-                cardBg: isDark ? 'rgba(48, 209, 88, 0.08)' : 'rgba(52, 199, 89, 0.06)',
-                borderColor: isDark ? 'rgba(48, 209, 88, 0.24)' : 'rgba(52, 199, 89, 0.22)',
-                wellBg: isDark ? 'rgba(48, 209, 88, 0.16)' : 'rgba(52, 199, 89, 0.14)',
-                accent: colors.success,
+                cardBg: theme.colors.successSoft,
+                borderColor: theme.isDark ? 'rgba(48, 209, 88, 0.24)' : 'rgba(52, 199, 89, 0.22)',
+                wellBg: theme.isDark ? 'rgba(48, 209, 88, 0.16)' : 'rgba(52, 199, 89, 0.14)',
+                accent: theme.colors.success,
             };
         }
         return {
-            cardBg: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(17, 24, 39, 0.10)',
-            wellBg: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(17, 24, 39, 0.06)',
-            accent: isDark ? '#E5E7EB' : '#1F2937',
+            cardBg: theme.isDark ? theme.colors.surface : theme.colors.surfaceSolid,
+            borderColor: theme.colors.border,
+            wellBg: theme.colors.surfacePill,
+            accent: theme.colors.codePillText,
         };
-    }, [colors.error, colors.success, isDark, kind]);
+    }, [theme.colors, theme.isDark, kind]);
 
     const bodyText = content.trim() || CALLOUT_LABELS[kind];
 

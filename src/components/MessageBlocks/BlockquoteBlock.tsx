@@ -1,7 +1,7 @@
 import React, { memo, useMemo } from 'react';
 import { View, StyleSheet } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import TextBlock from './TextBlock';
 
 interface BlockquoteBlockProps {
@@ -17,23 +17,17 @@ const BlockquoteBlock: React.FC<BlockquoteBlockProps> = memo(({
     onPressCitation,
     onPressImage,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const { colors } = useAppTheme();
 
     const containerStyle = useMemo(
         () => [
             styles.container,
             {
-                borderLeftColor: isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(17, 24, 39, 0.28)',
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.035)' : 'rgba(17, 24, 39, 0.03)',
+                borderLeftColor: colors.blockquoteBorder,
+                backgroundColor: colors.blockquoteBg,
             },
         ],
-        [isDark],
-    );
-
-    const quoteColor = useMemo(
-        () => (isDark ? '#D1D5DB' : colors.secondaryText),
-        [colors.secondaryText, isDark],
+        [colors.blockquoteBg, colors.blockquoteBorder],
     );
 
     return (
@@ -43,7 +37,7 @@ const BlockquoteBlock: React.FC<BlockquoteBlockProps> = memo(({
                 sources={sources}
                 onPressCitation={onPressCitation}
                 onPressImage={onPressImage}
-                textColor={quoteColor}
+                textColor={colors.blockquoteText}
                 italic
             />
         </View>

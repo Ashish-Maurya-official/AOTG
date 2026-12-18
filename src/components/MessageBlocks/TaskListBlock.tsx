@@ -1,8 +1,8 @@
 import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Path } from 'react-native-svg';
 import type { EvidenceSource } from '../../agentCore/types';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
+import { CheckIcon } from '../icons/AppIcons';
 import { InlineText } from './InlineText';
 
 interface TaskListBlockProps {
@@ -40,18 +40,17 @@ const TaskListBlock: React.FC<TaskListBlockProps> = memo(({
     onPressCitation,
     onPressImage,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const { colors } = useAppTheme();
 
     const items = useMemo(() => parseTaskItems(content), [content]);
 
     const palette = useMemo(
         () => ({
-            checkedBg: isDark ? '#FFFFFF' : '#111827',
-            checkedIcon: isDark ? '#090A0D' : '#FFFFFF',
-            uncheckedBorder: isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(17, 24, 39, 0.30)',
+            checkedBg: colors.solidBg,
+            checkedIcon: colors.solidInk,
+            uncheckedBorder: colors.borderActive,
         }),
-        [isDark],
+        [colors.borderActive, colors.solidBg, colors.solidInk],
     );
 
     if (items.length === 0) {
@@ -69,15 +68,7 @@ const TaskListBlock: React.FC<TaskListBlockProps> = memo(({
                     ]}>
                     {item.checked ? (
                         <View style={[styles.checkboxChecked, { backgroundColor: palette.checkedBg }]}>
-                            <Svg width={11} height={11} viewBox="0 0 24 24" fill="none">
-                                <Path
-                                    d="M5 12.5 9.5 17 19 7.5"
-                                    stroke={palette.checkedIcon}
-                                    strokeWidth={3}
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                />
-                            </Svg>
+                            <CheckIcon color={palette.checkedIcon} size={11} strokeWidth={3} />
                         </View>
                     ) : (
                         <View

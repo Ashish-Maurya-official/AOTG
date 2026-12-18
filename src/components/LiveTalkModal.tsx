@@ -1,21 +1,16 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AppState,
-  Dimensions,
   Modal,
   PanResponder,
   Pressable,
   ScrollView,
-  StyleProp,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
-  ViewStyle,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import LinearGradient from 'react-native-linear-gradient';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import Svg, { Path, Rect } from 'react-native-svg';
 import Reanimated, {
   cancelAnimation,
   Easing,
@@ -27,10 +22,14 @@ import Reanimated, {
   useSharedValue,
   withRepeat,
   withSequence,
-  withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
+import { useAppActive } from '../hooks/useAppActive';
+import ScalePressable from './common/ScalePressable';
+import FrostedModalSheet from './common/FrostedModalSheet';
+import TopGlassSheen from './common/TopGlassSheen';
 import { notifyAlert } from '../services/appNotificationService';
 import {
   LiveCaptionTurn,
@@ -42,17 +41,19 @@ import {
   SpeechModelId,
   SpeechModelOption,
 } from '../store/slices/liveTalkSlice';
+import AudioWaveformIcon from '../static/images/SVG/AudioWaveformIcon';
 import LiveIcon from '../static/images/SVG/LiveIcon';
 import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import DeleteIcon from '../static/images/SVG/DeleteIcon';
+import MicrophoneIcon from '../static/images/SVG/MicrophoneIcon';
 import ReloadIcon from '../static/images/SVG/ReloadIcon';
 import SpeakerIcon from '../static/images/SVG/SpeakerIcon';
 import { ChevronDownIcon, CloseIcon, StopIcon } from './SharedIcons';
+import { CheckIcon, GlobeIcon, MicOffIcon } from './icons/AppIcons';
 import AgentToolActivity from './AgentToolActivity';
 import GroupedSourcesBar from './GroupedSourcesBar';
 import { mergeUniqueSources, splitSourceFooter } from '../agentCore/sourceFooter';
 import WaveProgressBar from './WaveProgressBar';
-import { isTabletWidth } from '../theme/breakpoints';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
 import { InlineText } from './MessageBlocks/InlineText';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
@@ -131,11 +132,6 @@ const ENGINE_PILL_OPTIONS: Array<PillOption<EngineModeKey>> = [
 
 const GLASS_SHEEN_START = { x: 0.5, y: 0 };
 const GLASS_SHEEN_END = { x: 0.5, y: 1 };
-const DARK_GLASS_SHEEN = ['rgba(255, 255, 255, 0.10)', 'rgba(255, 255, 255, 0)'];
-const LIGHT_GLASS_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0)'];
-
-const PRESS_SPRING = { damping: 16, stiffness: 320, mass: 0.7 };
-const SHEET_SPRING = { damping: 22, stiffness: 250, mass: 0.85 };
 
 const TURN_ENTERING =
   typeof FadeInDown?.duration === 'function' ? FadeInDown.duration(220) : undefined;
@@ -160,52 +156,6 @@ const MINI_WAVE_BAR_CONFIGS = [
   { index: 2, weight: 0.85, phaseOffset: 1.7 },
   { index: 3, weight: 0.62, phaseOffset: 2.55 },
 ] as const;
-
-const MicrophoneGlyph = memo(({ color, size = 22 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Rect
-      x={9}
-      y={3}
-      width={6}
-      height={11}
-      rx={3}
-      stroke={color}
-      strokeWidth={2}
-    />
-    <Path
-      d="M5 10.5a7 7 0 0014 0M12 17.5V21M9 21h6"
-      stroke={color}
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </Svg>
-));
-
-const MicOffGlyph = memo(({ color, size = 22 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="M9 9.5v1.5a3 3 0 005.12 2.12M15 9.3V6a3 3 0 00-5.67-1.36"
-      stroke={color}
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <Path
-      d="M17.2 15.8A7 7 0 015 10.5M19 10.5a6.97 6.97 0 01-.55 2.72M12 17.5V21M9 21h6"
-      stroke={color}
-      strokeWidth={2}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-    <Path
-      d="M3.5 3.5l17 17"
-      stroke={color}
-      strokeWidth={2.2}
-      strokeLinecap="round"
-    />
-  </Svg>
-));
 
 const PhoneEndGlyph = memo(({ color, size = 22 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -288,18 +238,6 @@ const RouteDeviceGlyph = memo(
   }
 );
 
-const GlobeGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={1.9} />
-    <Path
-      d="M3.5 12h17M12 3a13.5 13.5 0 010 18M12 3a13.5 13.5 0 000 18"
-      stroke={color}
-      strokeWidth={1.7}
-      strokeLinecap="round"
-    />
-  </Svg>
-));
-
 const CaptionsGlyph = memo(({ color, size = 17 }: { color: string; size?: number }) => (
   <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
     <Rect
@@ -321,92 +259,8 @@ const CaptionsGlyph = memo(({ color, size = 17 }: { color: string; size?: number
   </Svg>
 ));
 
-const VoiceStudioGlyph = memo(({ color, size = 16 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="M4 10v4M8 6.5v11M12 3.5v17M16 7v10M20 10v4"
-      stroke={color}
-      strokeWidth={2.1}
-      strokeLinecap="round"
-    />
-  </Svg>
-));
-
-const CheckGlyph = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-  <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <Path
-      d="M5 13l4.2 4.2L19 7"
-      stroke={color}
-      strokeWidth={2.6}
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </Svg>
-));
-
-interface ScalePressableProps {
-  onPress?: () => void;
-  disabled?: boolean;
-  style?: StyleProp<ViewStyle>;
-  pressableStyle?: StyleProp<ViewStyle>;
-  scaleTo?: number;
-  hitSlop?: number;
-  testID?: string;
-  accessibilityRole?: 'button';
-  accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
-  accessibilityLabel?: string;
-  children: React.ReactNode;
-}
-
-const ScalePressable = memo(
-  ({
-    onPress,
-    disabled,
-    style,
-    pressableStyle,
-    scaleTo = 0.94,
-    hitSlop,
-    testID,
-    accessibilityRole,
-    accessibilityState,
-    accessibilityLabel,
-    children,
-  }: ScalePressableProps) => {
-    const scaleSV = useSharedValue(1);
-
-    const handlePressIn = useCallback(() => {
-      if (disabled) return;
-      scaleSV.value = withSpring(scaleTo, PRESS_SPRING);
-    }, [disabled, scaleSV, scaleTo]);
-
-    const handlePressOut = useCallback(() => {
-      scaleSV.value = withSpring(1, PRESS_SPRING);
-    }, [scaleSV]);
-
-    const scaleAnimStyle = useAnimatedStyle(
-      () => ({
-        transform: [{ scale: scaleSV.value }],
-      }),
-      []
-    );
-
-    return (
-      <Pressable
-        testID={testID}
-        onPress={onPress}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        disabled={disabled}
-        hitSlop={hitSlop}
-        accessibilityRole={accessibilityRole}
-        accessibilityState={accessibilityState}
-        accessibilityLabel={accessibilityLabel}
-        style={pressableStyle}>
-        <Reanimated.View style={[style, scaleAnimStyle]}>{children}</Reanimated.View>
-      </Pressable>
-    );
-  }
-);
+const MINI_BAR_DUMMY = memo(() => null);
+void MINI_BAR_DUMMY;
 
 interface HeroWaveBarProps {
   index: number;
@@ -567,7 +421,6 @@ const BlinkingCursor = memo(
 interface CaptionItemProps {
   turn: LiveCaptionTurn;
   isTablet: boolean;
-  isDark: boolean;
   userBgStyle: object;
   assistantSurfaceStyle: object;
   textStyle: object;
@@ -579,14 +432,12 @@ const CaptionItem = memo(
   ({
     turn,
     isTablet,
-    isDark,
     userBgStyle,
     assistantSurfaceStyle,
     textStyle,
     metaTextStyle,
     onBeforeOpenUrl,
   }: CaptionItemProps) => {
-    const sheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
     const isAssistant = turn.role === 'assistant';
     const [sourcesSheetState, setSourcesSheetState] = useState<{
       visible: boolean;
@@ -615,13 +466,7 @@ const CaptionItem = memo(
     if (turn.role === 'user') {
       return (
         <Reanimated.View entering={TURN_ENTERING} style={[styles.userBubble, userBgStyle]}>
-          <LinearGradient
-            colors={sheenColors}
-            start={GLASS_SHEEN_START}
-            end={GLASS_SHEEN_END}
-            pointerEvents="none"
-            style={StyleSheet.absoluteFill}
-          />
+          <TopGlassSheen />
           <Text style={[styles.transcriptKicker, metaTextStyle]}>YOU</Text>
           <Text style={[styles.transcriptBody, isTablet ? styles.transcriptBodyTablet : null, textStyle]}>
             {turn.text}
@@ -708,7 +553,7 @@ const SpeakerCard = memo(
           </Text>
           {selected ? (
             <View style={[styles.checkCircleFilled, solidCircleStyle]}>
-              <CheckGlyph color={invertedInk} size={11} />
+              <CheckIcon color={invertedInk} size={11} strokeWidth={2.6} />
             </View>
           ) : (
             <View style={[styles.checkCircleIdle, radioIdleStyle]} />
@@ -830,7 +675,7 @@ const SpeechModelRow = memo(
           <View style={styles.bannerTopRow}>
             {model.installed ? (
               <View style={[styles.checkCircleFilled, solidCircleStyle]}>
-                <CheckGlyph color={invertedInk} size={11} />
+                <CheckIcon color={invertedInk} size={11} strokeWidth={2.6} />
               </View>
             ) : null}
             <Pressable
@@ -971,154 +816,12 @@ const RouteOptionRow = memo(
           </View>
         ) : selected ? (
           <View style={[styles.checkCircleFilledLarge, solidCircleStyle]}>
-            <CheckGlyph color={invertedInk} size={12} />
+            <CheckIcon color={invertedInk} size={12} strokeWidth={2.6} />
           </View>
         ) : (
           <View style={[styles.checkCircleIdleLarge, radioIdleStyle]} />
         )}
       </ScalePressable>
-    );
-  }
-);
-
-interface FrostedBottomSheetProps {
-  visible: boolean;
-  isDark: boolean;
-  isTablet: boolean;
-  sheetTestID: string;
-  dismissLabel: string;
-  scrimStyle: object;
-  sheetStyle: object;
-  sheetShellStyle: object;
-  handleStyle: object;
-  headerContent: React.ReactNode;
-  onDismiss: () => void;
-  children: React.ReactNode;
-}
-
-const FrostedBottomSheet = memo(
-  ({
-    visible,
-    isDark,
-    isTablet,
-    sheetTestID,
-    dismissLabel,
-    scrimStyle,
-    sheetStyle,
-    sheetShellStyle,
-    handleStyle,
-    headerContent,
-    onDismiss,
-    children,
-  }: FrostedBottomSheetProps) => {
-    const progressSV = useSharedValue(0);
-    const dragYSV = useSharedValue(0);
-    const onDismissRef = useRef(onDismiss);
-    onDismissRef.current = onDismiss;
-
-    useEffect(() => {
-      if (visible) {
-        dragYSV.value = 0;
-        progressSV.value = 0;
-        progressSV.value = withSpring(1, SHEET_SPRING);
-      } else {
-        cancelAnimation(progressSV);
-        cancelAnimation(dragYSV);
-        progressSV.value = 0;
-        dragYSV.value = 0;
-      }
-    }, [dragYSV, progressSV, visible]);
-
-    const panResponder = useMemo(
-      () =>
-        PanResponder.create({
-          onMoveShouldSetPanResponder: (_, gesture) =>
-            gesture.dy > 6 && Math.abs(gesture.dy) > Math.abs(gesture.dx),
-          onPanResponderMove: (_, gesture) => {
-            if (gesture.dy > 0) {
-              dragYSV.value = gesture.dy;
-            }
-          },
-          onPanResponderRelease: (_, gesture) => {
-            if (gesture.dy > 90 || gesture.vy > 0.45) {
-              onDismissRef.current();
-            } else {
-              dragYSV.value = withSpring(0, SHEET_SPRING);
-            }
-          },
-          onPanResponderTerminate: () => {
-            dragYSV.value = withSpring(0, SHEET_SPRING);
-          },
-        }),
-      [dragYSV]
-    );
-
-    const backdropAnimStyle = useAnimatedStyle(
-      () => ({
-        opacity: interpolate(progressSV.value, [0, 1], [0, 1]),
-      }),
-      []
-    );
-
-    const sheetAnimStyle = useAnimatedStyle(
-      () => ({
-        opacity: interpolate(progressSV.value, [0, 1], [0.25, 1]),
-        transform: [
-          {
-            translateY:
-              interpolate(progressSV.value, [0, 1], [48, 0]) + dragYSV.value,
-          },
-          { scale: isTablet ? interpolate(progressSV.value, [0, 1], [0.96, 1]) : 1 },
-        ],
-      }),
-      [isTablet]
-    );
-
-    const sheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
-
-    return (
-      <Modal
-        visible={visible}
-        animationType="none"
-        transparent
-        onRequestClose={onDismiss}>
-        <View style={[styles.sheetOverlay, isTablet ? styles.sheetOverlayTablet : null]}>
-          <Reanimated.View style={[styles.sheetBackdrop, scrimStyle, backdropAnimStyle]}>
-            <Pressable
-              style={styles.sheetBackdropHit}
-              onPress={onDismiss}
-              accessibilityRole="button"
-              accessibilityLabel={dismissLabel}
-            />
-          </Reanimated.View>
-
-          <Reanimated.View
-            testID={sheetTestID}
-            style={[
-              styles.sheetPanel,
-              isTablet ? styles.sheetPanelTablet : null,
-              sheetStyle,
-              sheetShellStyle,
-              sheetAnimStyle,
-            ]}>
-            <LinearGradient
-              colors={sheenColors}
-              start={GLASS_SHEEN_START}
-              end={GLASS_SHEEN_END}
-              pointerEvents="none"
-              style={styles.sheetTopSheen}
-            />
-            <View {...panResponder.panHandlers}>
-              <View style={styles.sheetHandleWrap}>
-                <View style={[styles.sheetHandle, handleStyle]} />
-              </View>
-              {headerContent}
-            </View>
-            {children}
-          </Reanimated.View>
-        </View>
-        <FrostedToastOverlay active={visible} />
-      </Modal>
     );
   }
 );
@@ -1187,11 +890,11 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     onSelectVoice,
     onSelectLanguage,
   }) => {
-    const { mode } = useTheme();
+    const theme = useAppTheme();
+    const isDark = theme.mode === 'dark';
     const insets = useSafeAreaInsets();
-    const { width } = useWindowDimensions();
-    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
-    const isDark = mode === 'dark';
+    const { isTablet } = useResponsiveLayout();
+    const isAppActive = useAppActive();
 
     const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
     const pulseSV = useSharedValue(1);
@@ -1202,18 +905,6 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
     const [isCaptionsEnabled, setIsCaptionsEnabled] = useState(true);
     const [isVoiceStudioOpen, setIsVoiceStudioOpen] = useState(false);
     const [isRouteSheetOpen, setIsRouteSheetOpen] = useState(false);
-    const [isAppActive, setIsAppActive] = useState(
-      () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
-    );
-
-    useEffect(() => {
-      const sub = AppState.addEventListener('change', (nextState) => {
-        setIsAppActive(nextState === 'active');
-      });
-      return () => {
-        sub.remove();
-      };
-    }, []);
 
     const isListening = liveTalk.sessionState === 'LISTENING';
     const isThinking = liveTalk.sessionState === 'THINKING';
@@ -1392,11 +1083,10 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       };
     }, [isListening, isMuted, isSpeaking, isThinkingWave]);
 
-    const primaryInk = isDark ? '#FFFFFF' : '#111111';
-    const mutedInk = isDark ? '#A1A1AA' : '#52525B';
-    const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
-    const semanticRed = isDark ? '#FF453A' : '#FF3B30';
-    const glassSheenColors = isDark ? DARK_GLASS_SHEEN : LIGHT_GLASS_SHEEN;
+    const primaryInk = theme.colors.text;
+    const mutedInk = theme.colors.secondaryText;
+    const invertedInk = theme.colors.solidInk;
+    const semanticRed = theme.colors.error;
 
     const dynamicStyles = useMemo(() => {
       const orbSize = isTablet ? 204 : 168;
@@ -1404,20 +1094,18 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
       const outerHaloSize = isTablet ? 316 : 262;
       const innerOrbSize = isTablet ? 174 : 144;
       const contentMaxWidth = isTablet ? 720 : 520;
-      const sheetMaxWidth = isTablet ? 580 : 500;
       const topCircleSize = isTablet ? 40 : 36;
       const dockCircleSize = isTablet ? 58 : 52;
 
-      const bgCanvas = isDark ? '#090A0D' : '#F6F6F8';
-      const glassCardBg = isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.88)';
-      const glassPillBg = isDark ? 'rgba(255, 255, 255, 0.075)' : 'rgba(255, 255, 255, 0.84)';
-      const glassStrongBg = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.96)';
-      const glassSheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
-      const glassBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(9, 10, 13, 0.10)';
-      const glassActiveBorder = isDark ? 'rgba(255, 255, 255, 0.42)' : 'rgba(9, 10, 13, 0.34)';
-      const solidFillBg = isDark ? '#FFFFFF' : '#111111';
+      const bgCanvas = theme.colors.canvas;
+      const glassCardBg = theme.colors.card;
+      const glassPillBg = theme.colors.surfacePill;
+      const glassStrongBg = theme.colors.surfaceActive;
+      const glassBorder = theme.colors.border;
+      const glassActiveBorder = theme.colors.borderActive;
+      const solidFillBg = theme.colors.solidBg;
 
-      return StyleSheet.create({
+      return {
         rootBackground: {
           backgroundColor: bgCanvas,
           paddingTop: Math.max(insets.top + 8, 16),
@@ -1482,7 +1170,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           backgroundColor: solidFillBg,
         },
         radioIdle: {
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(9, 10, 13, 0.22)',
+          borderColor: theme.colors.borderStrong,
         },
         waveBarColor: {
           backgroundColor: isMuted ? semanticRed : primaryInk,
@@ -1491,8 +1179,8 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           backgroundColor: primaryInk,
         },
         errorBox: {
-          backgroundColor: isDark ? 'rgba(255, 69, 58, 0.14)' : 'rgba(255, 59, 48, 0.09)',
-          borderColor: isDark ? 'rgba(255, 69, 58, 0.36)' : 'rgba(255, 59, 48, 0.28)',
+          backgroundColor: theme.colors.errorSoft,
+          borderColor: theme.colors.errorBorder,
         },
         errorText: {
           color: semanticRed,
@@ -1505,41 +1193,35 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           width: outerHaloSize,
           height: outerHaloSize,
           borderRadius: outerHaloSize / 2,
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(9, 10, 13, 0.07)',
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.015)' : 'rgba(255, 255, 255, 0.35)',
+          borderColor: theme.colors.divider,
+          backgroundColor: theme.colors.surfaceSubtle,
         },
         orbMidHalo: {
           width: midHaloSize,
           height: midHaloSize,
           borderRadius: midHaloSize / 2,
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(9, 10, 13, 0.10)',
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.025)' : 'rgba(255, 255, 255, 0.55)',
+          borderColor: theme.colors.border,
+          backgroundColor: theme.colors.surface,
         },
         sonarRing: {
           width: orbSize,
           height: orbSize,
           borderRadius: orbSize / 2,
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.28)' : 'rgba(9, 10, 13, 0.22)',
+          borderColor: theme.colors.borderStrong,
         },
         orbCore: {
           width: orbSize,
           height: orbSize,
           borderRadius: orbSize / 2,
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(255, 255, 255, 0.92)',
-          borderColor: isMuted
-            ? isDark
-              ? 'rgba(255, 69, 58, 0.48)'
-              : 'rgba(255, 59, 48, 0.42)'
-            : isDark
-            ? 'rgba(255, 255, 255, 0.24)'
-            : 'rgba(9, 10, 13, 0.14)',
+          backgroundColor: theme.colors.surfaceActive,
+          borderColor: isMuted ? theme.colors.errorBorder : theme.colors.borderStrong,
         },
         orbInnerCore: {
           width: innerOrbSize,
           height: innerOrbSize,
           borderRadius: innerOrbSize / 2,
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(9, 10, 13, 0.03)',
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(9, 10, 13, 0.07)',
+          backgroundColor: theme.colors.surfaceSubtle,
+          borderColor: theme.colors.divider,
         },
         dockCapsule: {
           backgroundColor: glassCardBg,
@@ -1553,8 +1235,8 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           borderColor: glassBorder,
         },
         dockMuteActive: {
-          backgroundColor: isDark ? 'rgba(255, 69, 58, 0.18)' : 'rgba(255, 59, 48, 0.12)',
-          borderColor: isDark ? 'rgba(255, 69, 58, 0.44)' : 'rgba(255, 59, 48, 0.36)',
+          backgroundColor: theme.colors.errorSoft,
+          borderColor: theme.colors.errorBorder,
         },
         dockCenterPill: {
           height: dockCircleSize,
@@ -1566,25 +1248,11 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           width: dockCircleSize,
           height: dockCircleSize,
           borderRadius: dockCircleSize / 2,
-          backgroundColor: isDark ? 'rgba(255, 69, 58, 0.14)' : 'rgba(255, 59, 48, 0.10)',
-          borderColor: isDark ? 'rgba(255, 69, 58, 0.34)' : 'rgba(255, 59, 48, 0.26)',
-        },
-        sheetScrim: {
-          backgroundColor: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.42)',
-        },
-        sheetShell: {
-          maxWidth: sheetMaxWidth,
-          paddingBottom: Math.max(insets.bottom + 18, 24),
-        },
-        sheetContainer: {
-          backgroundColor: glassSheetBg,
-          borderColor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(9, 10, 13, 0.12)',
-        },
-        sheetHandlePill: {
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(9, 10, 13, 0.18)',
+          backgroundColor: theme.colors.errorSoft,
+          borderColor: theme.colors.errorBorder,
         },
         routeIconWell: {
-          backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(9, 10, 13, 0.05)',
+          backgroundColor: theme.colors.surfaceSubtle,
           borderColor: glassBorder,
         },
         sheetPrimaryCta: {
@@ -1595,15 +1263,12 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           backgroundColor: glassPillBg,
           borderColor: glassBorder,
         },
-      });
-    }, [insets.bottom, insets.top, invertedInk, isDark, isMuted, isTablet, mutedInk, primaryInk, semanticRed]);
+      };
+    }, [insets.bottom, insets.top, invertedInk, isMuted, isTablet, mutedInk, primaryInk, semanticRed, theme.colors]);
 
     const fadeGradientColors = useMemo(
-      () =>
-        isDark
-          ? ['rgba(9, 10, 13, 0.98)', 'rgba(9, 10, 13, 0.65)', 'rgba(9, 10, 13, 0)']
-          : ['rgba(246, 246, 248, 0.98)', 'rgba(246, 246, 248, 0.65)', 'rgba(246, 246, 248, 0)'],
-      [isDark]
+      () => [...theme.colors.fadeCanvasStops],
+      [theme.colors.fadeCanvasStops]
     );
 
     const auroraColors = useMemo(() => {
@@ -1970,13 +1635,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
           <View style={[styles.shell, dynamicStyles.contentShell]}>
             {/* 1. Floating Frosted Glass Header Capsule */}
             <View style={[styles.headerGlassCard, dynamicStyles.headerCapsule]}>
-              <LinearGradient
-                colors={glassSheenColors}
-                start={GLASS_SHEEN_START}
-                end={GLASS_SHEEN_END}
-                pointerEvents="none"
-                style={StyleSheet.absoluteFill}
-              />
+              <TopGlassSheen />
               <View style={styles.headerLeft}>
                 <View style={styles.liveWordmarkRow}>
                   <LiveIcon
@@ -2015,7 +1674,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                   accessibilityRole="button"
                   accessibilityLabel="Open Voices"
                   style={[styles.topCircleBtn, dynamicStyles.topCircleBtn]}>
-                  <VoiceStudioGlyph color={primaryInk} size={isTablet ? 18 : 16} />
+                  <AudioWaveformIcon color={primaryInk} size={isTablet ? 18 : 16} />
                   {activeDownloadingModel ? (
                     <View style={[styles.downloadIndicatorDot, dynamicStyles.solidSurface]} />
                   ) : null}
@@ -2050,13 +1709,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
               <Reanimated.View
                 entering={BANNER_ENTERING}
                 style={[styles.slimProgressCard, dynamicStyles.cardSurface]}>
-                <LinearGradient
-                  colors={glassSheenColors}
-                  start={GLASS_SHEEN_START}
-                  end={GLASS_SHEEN_END}
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                />
+                <TopGlassSheen />
                 <View style={styles.bannerDownloadCol}>
                   <View style={styles.bannerTopRow}>
                     <View style={styles.bannerLeftCol}>
@@ -2136,16 +1789,10 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                       isSpeaking || isThinking ? 'Interrupt response' : 'Finish speaking turn'
                     }>
                     <Reanimated.View style={[styles.orbCore, dynamicStyles.orbCore, coreOrbAnimStyle]}>
-                      <LinearGradient
-                        colors={glassSheenColors}
-                        start={GLASS_SHEEN_START}
-                        end={GLASS_SHEEN_END}
-                        pointerEvents="none"
-                        style={StyleSheet.absoluteFill}
-                      />
+                      <TopGlassSheen />
                       <View style={[styles.orbInnerCore, dynamicStyles.orbInnerCore]}>
                         {isMuted ? (
-                          <MicOffGlyph size={isTablet ? 40 : 34} color={semanticRed} />
+                          <MicOffIcon size={isTablet ? 40 : 34} color={semanticRed} />
                         ) : (
                           <View style={styles.heroWaveRow}>
                             {HERO_WAVE_BAR_CONFIGS.map((bar) => (
@@ -2189,7 +1836,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                     accessibilityRole="button"
                     accessibilityLabel={`Active voice ${activeVoiceLabel}`}
                     style={[styles.heroQuickPill, dynamicStyles.pillSurface]}>
-                    <VoiceStudioGlyph color={mutedInk} size={14} />
+                    <AudioWaveformIcon color={mutedInk} size={14} />
                     <Text style={[styles.heroQuickPillText, dynamicStyles.primaryText]}>
                       {activeVoiceLabel}
                     </Text>
@@ -2203,7 +1850,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                       accessibilityRole="button"
                       accessibilityLabel="Switch conversation language"
                       style={[styles.heroQuickPill, dynamicStyles.pillSurface]}>
-                      <GlobeGlyph color={mutedInk} size={14} />
+                      <GlobeIcon color={mutedInk} size={14} strokeWidth={1.7} />
                       <Text style={[styles.heroQuickPillText, dynamicStyles.primaryText]}>
                         {languageLongLabel}
                       </Text>
@@ -2263,7 +1910,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                         accessibilityRole="button"
                         accessibilityLabel="Switch conversation language"
                         style={[styles.compactMetaBadge, dynamicStyles.pillSurface]}>
-                        <GlobeGlyph color={mutedInk} size={13} />
+                        <GlobeIcon color={mutedInk} size={13} strokeWidth={1.7} />
                         <Text style={[styles.compactMetaBadgeText, dynamicStyles.primaryText]}>
                           {languageShortLabel}
                         </Text>
@@ -2303,7 +1950,6 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                         key={turn.id}
                         turn={turn}
                         isTablet={isTablet}
-                        isDark={isDark}
                         userBgStyle={dynamicStyles.userSettledBubble}
                         assistantSurfaceStyle={dynamicStyles.assistantEditorial}
                         textStyle={dynamicStyles.primaryText}
@@ -2321,13 +1967,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                             ? dynamicStyles.userSettledBubble
                             : dynamicStyles.userLiveBubble,
                         ]}>
-                        <LinearGradient
-                          colors={glassSheenColors}
-                          start={GLASS_SHEEN_START}
-                          end={GLASS_SHEEN_END}
-                          pointerEvents="none"
-                          style={StyleSheet.absoluteFill}
-                        />
+                        <TopGlassSheen />
                         <View style={styles.liveKickerRow}>
                           {!liveTalk.userTranscriptIsFinal ? (
                             <View style={[styles.liveDotSolid, dynamicStyles.solidSurface]} />
@@ -2429,13 +2069,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
             {/* 4. Unified Frosted Bottom Voice Control Dock */}
             <View style={[styles.dockOuterWrap, dynamicStyles.dockPaddingBottom]}>
               <View testID="live-dock-capsule" style={[styles.dockGlassCapsule, dynamicStyles.dockCapsule]}>
-                <LinearGradient
-                  colors={glassSheenColors}
-                  start={GLASS_SHEEN_START}
-                  end={GLASS_SHEEN_END}
-                  pointerEvents="none"
-                  style={StyleSheet.absoluteFill}
-                />
+                <TopGlassSheen />
 
                 <ScalePressable
                   testID="live-mute-btn"
@@ -2449,9 +2083,9 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                     isMuted ? dynamicStyles.dockMuteActive : null,
                   ]}>
                   {isMuted ? (
-                    <MicOffGlyph size={isTablet ? 23 : 20} color={semanticRed} />
+                    <MicOffIcon size={isTablet ? 23 : 20} color={semanticRed} />
                   ) : (
-                    <MicrophoneGlyph size={isTablet ? 23 : 20} color={primaryInk} />
+                    <MicrophoneIcon size={isTablet ? 23 : 20} color={primaryInk} />
                   )}
                 </ScalePressable>
 
@@ -2472,7 +2106,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
                   {isSpeaking || isThinking ? (
                     <StopIcon size={13} radius={3} color={invertedInk} />
                   ) : (
-                    <CheckGlyph color={invertedInk} size={16} />
+                    <CheckIcon color={invertedInk} size={16} strokeWidth={2.6} />
                   )}
                   <Text style={[styles.dockCenterPillText, dynamicStyles.invertedText]}>
                     {isSpeaking || isThinking ? 'Interrupt' : 'Finish Turn'}
@@ -2493,18 +2127,15 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
         </View>
 
         {/* Sub-Modal 1: Frosted Voices Sheet */}
-        <FrostedBottomSheet
+        <FrostedModalSheet
           visible={liveTalk.isVisible && isVoiceStudioOpen}
-          isDark={isDark}
-          isTablet={isTablet}
+          onDismiss={handleCloseVoiceStudio}
           sheetTestID="live-voice-sheet"
           dismissLabel="Dismiss Voices Sheet"
-          scrimStyle={dynamicStyles.sheetScrim}
-          sheetStyle={dynamicStyles.sheetContainer}
-          sheetShellStyle={dynamicStyles.sheetShell}
-          handleStyle={dynamicStyles.sheetHandlePill}
+          tabletMaxWidth={580}
+          maxHeightRatio={0.86}
           headerContent={voiceSheetHeader}
-          onDismiss={handleCloseVoiceStudio}>
+          contentStyle={styles.sheetBodyContent}>
           <ScrollView
             style={styles.sheetScroll}
             contentContainerStyle={styles.sheetScrollContent}
@@ -2633,21 +2264,18 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
               <Text style={[styles.sheetPrimaryCtaText, dynamicStyles.invertedText]}>Done</Text>
             </ScalePressable>
           </View>
-        </FrostedBottomSheet>
+        </FrostedModalSheet>
 
         {/* Sub-Modal 2: Frosted Audio Output Picker Sheet */}
-        <FrostedBottomSheet
+        <FrostedModalSheet
           visible={liveTalk.isVisible && isRouteSheetOpen}
-          isDark={isDark}
-          isTablet={isTablet}
+          onDismiss={handleCloseRouteSheet}
           sheetTestID="live-route-sheet"
           dismissLabel="Dismiss Audio Output Sheet"
-          scrimStyle={dynamicStyles.sheetScrim}
-          sheetStyle={dynamicStyles.sheetContainer}
-          sheetShellStyle={dynamicStyles.sheetShell}
-          handleStyle={dynamicStyles.sheetHandlePill}
+          tabletMaxWidth={580}
+          maxHeightRatio={0.86}
           headerContent={routeSheetHeader}
-          onDismiss={handleCloseRouteSheet}>
+          contentStyle={styles.sheetBodyContent}>
           <View style={styles.routeList}>
             {ROUTE_OPTIONS.map((item) => {
               const isAvailable =
@@ -2688,7 +2316,7 @@ export const LiveTalkModal: React.FC<LiveTalkModalProps> = memo(
               <Text style={[styles.sheetPrimaryCtaText, dynamicStyles.primaryText]}>Done</Text>
             </ScalePressable>
           </View>
-        </FrostedBottomSheet>
+        </FrostedModalSheet>
 
         <FrostedToastOverlay active={liveTalk.isVisible} />
       </Modal>
@@ -3111,61 +2739,14 @@ const styles = StyleSheet.create({
   controlBtnDisabled: {
     opacity: 0.45,
   },
-  sheetOverlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-  },
-  sheetOverlayTablet: {
-    justifyContent: 'center',
-    padding: 24,
-  },
-  sheetBackdrop: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-  },
-  sheetBackdropHit: {
-    flex: 1,
-  },
-  sheetPanel: {
-    width: '100%',
-    maxHeight: '86%',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderWidth: 1,
-    borderBottomWidth: 0,
+  sheetBodyContent: {
     paddingHorizontal: 18,
-    paddingTop: 10,
-    overflow: 'hidden',
-  },
-  sheetPanelTablet: {
-    borderRadius: 28,
-    borderBottomWidth: 1,
-    maxHeight: '82%',
-  },
-  sheetTopSheen: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 110,
-  },
-  sheetHandleWrap: {
-    alignItems: 'center',
-    paddingBottom: 10,
-  },
-  sheetHandle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
   },
   sheetHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    paddingHorizontal: 18,
     marginBottom: 14,
   },
   sheetHeaderLeft: {

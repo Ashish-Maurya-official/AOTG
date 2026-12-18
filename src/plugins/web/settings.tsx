@@ -1,7 +1,8 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { NativeEventEmitter, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import { notifyAlert } from '../../services/appNotificationService';
+import SelectableChip from '../../components/common/SelectableChip';
 import NativeAgentTools from '../../native/turbo_modules/AgentTools/NativeAgentTools';
 import {
   loadWebSearchSettings,
@@ -62,8 +63,8 @@ const SavedSourceRow = memo(({
 });
 
 const WebSettings = memo(() => {
-  const { mode } = useTheme();
-  const isDark = mode === 'dark';
+  const theme = useAppTheme();
+  const isDark = theme.mode === 'dark';
   const [sourceUrl, setSourceUrl] = useState('');
   const [sourceStatus, setSourceStatus] = useState('');
   const [savedSources, setSavedSources] = useState<SavedSourceItem[]>([]);
@@ -105,68 +106,68 @@ const WebSettings = memo(() => {
       .catch(() => {});
   }, []);
   const textStyle = useMemo(
-    () => [styles.text, { color: isDark ? '#A1A1AA' : '#52525B' }],
-    [isDark]
+    () => [styles.text, { color: theme.colors.secondaryText }],
+    [theme.colors.secondaryText]
   );
   const titleStyle = useMemo(
-    () => [styles.sourceTitle, { color: isDark ? '#FFFFFF' : '#09090B' }],
-    [isDark]
+    () => [styles.sourceTitle, { color: theme.colors.text }],
+    [theme.colors.text]
   );
   const metaStyle = useMemo(
-    () => [styles.sourceMeta, { color: isDark ? '#A1A1AA' : '#52525B' }],
-    [isDark]
+    () => [styles.sourceMeta, { color: theme.colors.secondaryText }],
+    [theme.colors.secondaryText]
   );
   const removeStyle = useMemo(
-    () => [styles.removeText, { color: isDark ? '#E4E4E7' : '#27272A' }],
-    [isDark]
+    () => [styles.removeText, { color: theme.colors.text }],
+    [theme.colors.text]
   );
   const sourceRowStyle = useMemo(
     () => [
       styles.sourceRow,
       {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.09)',
-        backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.035)',
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surfaceSubtle,
       },
     ],
-    [isDark]
+    [theme.colors.border, theme.colors.surfaceSubtle]
   );
   const inputStyle = useMemo(
     () => [
       styles.input,
       {
-        color: isDark ? '#FFFFFF' : '#09090B',
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.12)',
-        backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.03)',
+        color: theme.colors.text,
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surfaceSubtle,
       },
     ],
-    [isDark]
+    [theme.colors.border, theme.colors.surfaceSubtle, theme.colors.text]
   );
   const buttonStyle = useMemo(
     () => [
       styles.button,
       {
-        backgroundColor: isDark ? '#FFFFFF' : '#111111',
+        backgroundColor: theme.colors.solidBg,
       },
     ],
-    [isDark]
+    [theme.colors.solidBg]
   );
   const buttonTextStyle = useMemo(
-    () => [styles.buttonText, { color: isDark ? '#090A0D' : '#FFFFFF' }],
-    [isDark]
+    () => [styles.buttonText, { color: theme.colors.solidInk }],
+    [theme.colors.solidInk]
   );
   const secondaryActionRowStyle = useMemo(
     () => [
       styles.secondaryActionBtn,
       {
-        borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.1)',
-        backgroundColor: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.03)',
+        borderColor: theme.colors.border,
+        backgroundColor: theme.colors.surfaceSubtle,
       },
     ],
-    [isDark]
+    [theme.colors.border, theme.colors.surfaceSubtle]
   );
   const secondaryActionTextStyle = useMemo(
-    () => [styles.secondaryActionText, { color: isDark ? '#D4D4D8' : '#27272A' }],
-    [isDark]
+    () => [styles.secondaryActionText, { color: theme.colors.text }],
+    [theme.colors.text]
   );
 
   const refreshSavedState = useCallback(async () => {
@@ -297,23 +298,16 @@ const WebSettings = memo(() => {
         </View>
         <Text style={metaStyle}>Search provider · Use your own API key to connect to a provider:</Text>
         <View style={styles.actionLinksRow}>
-          {(['none', 'tavily', 'brave', 'exa'] as ByokSearchProvider[]).map(provider => {
-            const active = webSettings.byokProvider === provider;
-            return (
-              <Pressable
-                key={provider}
-                accessibilityRole="button"
-                onPress={() => updateWebSettings({ byokProvider: provider })}
-                style={[
-                  secondaryActionRowStyle,
-                  active && { borderColor: isDark ? '#FFFFFF' : '#111111' },
-                ]}>
-                <Text style={[secondaryActionTextStyle, active && { fontWeight: '800' }]}>
-                  {provider === 'none' ? 'Built-in' : provider.toUpperCase()}
-                </Text>
-              </Pressable>
-            );
-          })}
+          {(['none', 'tavily', 'brave', 'exa'] as ByokSearchProvider[]).map(provider => (
+            <SelectableChip
+              key={provider}
+              label={provider === 'none' ? 'Built-in' : provider.toUpperCase()}
+              selected={webSettings.byokProvider === provider}
+              variant="outline"
+              compact
+              onPress={() => updateWebSettings({ byokProvider: provider })}
+            />
+          ))}
         </View>
         {webSettings.byokProvider !== 'none' ? (
           <>

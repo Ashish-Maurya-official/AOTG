@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useMemo } from 'react';
-import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
-import { useTheme } from '../../theme/ThemeProvider';
-import BlockHeader from './BlockHeader';
+import { Text, StyleSheet, Platform } from 'react-native';
+import { useAppTheme } from '../../theme/useAppTheme';
+import BlockCardFrame from './BlockCardFrame';
 import { useCopiedState } from './useCopiedState';
 
 interface JsonBlockProps {
@@ -14,24 +14,6 @@ interface JsonToken {
     type: TokenType;
     value: string;
 }
-
-const DARK_TOKEN_COLORS: Record<TokenType, string> = {
-    key: '#9CDCFE',
-    string: '#CE9178',
-    number: '#B5CEA8',
-    boolean: '#569CD6',
-    null: '#569CD6',
-    punctuation: '#D4D4D4',
-};
-
-const LIGHT_TOKEN_COLORS: Record<TokenType, string> = {
-    key: '#0451A5',
-    string: '#A31515',
-    number: '#098658',
-    boolean: '#0550AE',
-    null: '#0550AE',
-    punctuation: '#1F2937',
-};
 
 const tokenizeJson = (json: string): JsonToken[] => {
     const tokens: JsonToken[] = [];
@@ -63,8 +45,7 @@ const tokenizeJson = (json: string): JsonToken[] => {
 };
 
 const JsonBlock: React.FC<JsonBlockProps> = memo(({ content }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
     const { copied, copy } = useCopiedState();
 
     const { formatted, tokens, label } = useMemo(() => {
@@ -89,66 +70,51 @@ const JsonBlock: React.FC<JsonBlockProps> = memo(({ content }) => {
         copy(formatted);
     }, [copy, formatted]);
 
-    const { containerStyle, codeTextStyle, tokenStyles } = useMemo(() => {
-        const palette = isDark ? DARK_TOKEN_COLORS : LIGHT_TOKEN_COLORS;
+    const { codeTextStyle, tokenStyles } = useMemo(() => {
+        const { syntax } = theme.colors;
+        const boolColor = theme.isDark ? syntax.tag : '#0550AE';
         return {
-            containerStyle: [
-                styles.container,
-                {
-                    backgroundColor: isDark ? '#14161D' : '#FFFFFF',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
-                },
-            ],
             codeTextStyle: [
                 styles.codeText,
-                { color: isDark ? '#E5E7EB' : colors.text },
+                { color: theme.isDark ? syntax.plain : theme.colors.text },
             ],
             tokenStyles: {
-                key: { color: palette.key },
-                string: { color: palette.string },
-                number: { color: palette.number },
-                boolean: { color: palette.boolean },
-                null: { color: palette.null },
-                punctuation: { color: palette.punctuation },
+                key: { color: syntax.property },
+                string: { color: syntax.string },
+                number: { color: syntax.number },
+                boolean: { color: boolColor },
+                null: { color: boolColor },
+                punctuation: { color: theme.isDark ? syntax.punctuation : '#1F2937' },
             } as Record<TokenType, { color: string }>,
         };
-    }, [colors.text, isDark]);
+    }, [theme.colors, theme.isDark]);
 
     return (
-        <View style={containerStyle}>
-            <BlockHeader
-                label={label}
-                surface={isDark ? 'dark' : 'light'}
-                copied={copied}
-                onCopy={handleCopy}
-            />
-            <ScrollView
-                horizontal
-                nestedScrollEnabled
-                showsHorizontalScrollIndicator={true}
-                contentContainerStyle={styles.contentContainer}>
-                <Text selectable style={codeTextStyle}>
-                    {tokens.length > 0 ? (
-                        tokens.map((token, i) => (
-                            <Text key={i} style={tokenStyles[token.type]}>
-                                {token.value}
-                            </Text>
-                        ))
-                    ) : (
-                        formatted
-                    )}
-                </Text>
-            </ScrollView>
-        </View>
+        <BlockCardFrame
+            label={label}
+            copied={copied}
+            onCopy={handleCopy}
+            containerStyle={styles.container}
+            contentContainerStyle={styles.contentContainer}
+        >
+            <Text selectable style={codeTextStyle}>
+                {tokens.length > 0 ? (
+                    tokens.map((token, i) => (
+                        <Text key={i} style={tokenStyles[token.type]}>
+                            {token.value}
+                        </Text>
+                    ))
+                ) : (
+                    formatted
+                )}
+            </Text>
+        </BlockCardFrame>
     );
 });
 
 const styles = StyleSheet.create({
     container: {
-        marginVertical: 8,
         borderRadius: 20,
-        borderWidth: 1,
-        overflow: 'hidden',
     },
     contentContainer: {
         padding: 14,

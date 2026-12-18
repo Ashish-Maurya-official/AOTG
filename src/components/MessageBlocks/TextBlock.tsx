@@ -1,7 +1,7 @@
 import React, { memo, useMemo } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import { InlineText } from './InlineText';
 
 export interface TextBlockProps {
@@ -68,7 +68,7 @@ const TextBlock: React.FC<TextBlockProps> = memo(({
     textColor,
     italic = false,
 }) => {
-    const { colors } = useTheme();
+    const { colors } = useAppTheme();
     const resolvedColor = textColor ?? colors.text;
 
     const segments = useMemo(() => parseEditorialSegments(content), [content]);

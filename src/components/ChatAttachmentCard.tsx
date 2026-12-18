@@ -4,13 +4,13 @@ import {
     Pressable,
     StyleSheet,
     Text,
-    useWindowDimensions,
     View,
 } from 'react-native';
 import Svg, { Path, Polygon } from 'react-native-svg';
 import type { Attachment } from '../services/chatStorageService';
-import { useTheme } from '../theme/ThemeProvider';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
+import { useAppTheme } from '../theme/useAppTheme';
+import { formatFileSize, formatMediaDuration } from '../utils/formatters';
 
 interface ChatAttachmentCardProps {
     attachment: Attachment;
@@ -84,21 +84,6 @@ const detectAttachmentKind = (att: Attachment): AttachmentKind => {
     return 'document';
 };
 
-const formatFileSize = (bytes?: number): string => {
-    if (bytes == null || bytes < 0) return '';
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-};
-
-const formatDuration = (durationMs?: number): string => {
-    if (!durationMs || durationMs <= 0) return '';
-    const totalSeconds = Math.max(0, Math.round(durationMs / 1000));
-    const mins = Math.floor(totalSeconds / 60);
-    const secs = totalSeconds % 60;
-    return `${mins}:${secs < 10 ? '0' : ''}${secs}`;
-};
-
 const getFormatBadge = (att: Attachment, kind: AttachmentKind): string => {
     const ext = getExtension(att.name || '');
     if (ext) return ext.toUpperCase();
@@ -147,10 +132,10 @@ const ChatAttachmentCard: React.FC<ChatAttachmentCardProps> = memo(({
     attachment,
     onImagePress,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
-    const { width: windowWidth } = useWindowDimensions();
-    const isTablet = isTabletWidth(windowWidth);
+    const theme = useAppTheme();
+    const colors = theme.colors;
+    const isDark = theme.mode === 'dark';
+    const { width: windowWidth, isTablet } = useResponsiveLayout();
 
     const kind = useMemo(() => detectAttachmentKind(attachment), [attachment]);
     const [aspectRatio, setAspectRatio] = useState(1.25);
@@ -180,20 +165,20 @@ const ChatAttachmentCard: React.FC<ChatAttachmentCardProps> = memo(({
 
     const palette = useMemo(
         () => ({
-            cardBg: isDark ? 'rgba(255, 255, 255, 0.06)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(17, 24, 39, 0.10)',
-            wellBg: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 24, 39, 0.06)',
-            playWellBg: isDark ? '#FFFFFF' : '#111827',
-            playGlyphColor: isDark ? '#090A0D' : '#FFFFFF',
-            badgeBg: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 24, 39, 0.06)',
+            cardBg: colors.card,
+            borderColor: colors.border,
+            wellBg: colors.surfacePill,
+            playWellBg: colors.solidBg,
+            playGlyphColor: colors.solidInk,
+            badgeBg: colors.surfacePill,
             waveInactive: isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(17, 24, 39, 0.30)',
         }),
-        [isDark],
+        [colors.border, colors.card, colors.solidBg, colors.solidInk, colors.surfacePill, isDark],
     );
 
     const badge = useMemo(() => getFormatBadge(attachment, kind), [attachment, kind]);
     const sizeText = useMemo(() => formatFileSize(attachment.size), [attachment.size]);
-    const durationText = useMemo(() => formatDuration(attachment.duration), [attachment.duration]);
+    const durationText = useMemo(() => formatMediaDuration(attachment.duration), [attachment.duration]);
 
     if (kind === 'image') {
         const heroWidth = isTablet ? Math.min(310, windowWidth * 0.42) : Math.min(272, windowWidth * 0.68);

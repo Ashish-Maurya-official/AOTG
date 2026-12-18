@@ -705,4 +705,92 @@ describe('SettingsPage Monochrome Glass Redesign', () => {
       tree.unmount();
     });
   });
+
+  it('supports Liquid Glass preset and Frosted + Transparency sliders in Appearance', async () => {
+    const store = createTestStore();
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <Provider store={store}>
+          <SettingsPage onBack={jest.fn()} initialCategory="appearance" />
+        </Provider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const initialText = collectText(tree.root);
+    expect(initialText).toContain('Theme style');
+    expect(initialText).toContain('Liquid Glass');
+    expect(initialText).toContain('Frosted effect');
+    expect(initialText).toContain('Transparency');
+    expect(tree.root.findByProps({ testID: 'settings-frosted-value' }).props.children).toBe('50%');
+    expect(tree.root.findByProps({ testID: 'settings-transparency-value' }).props.children).toBe('50%');
+
+    const frostedSlider = tree.root.findByProps({ testID: 'settings-slider-frosted' });
+    const transparencySlider = tree.root.findByProps({ testID: 'settings-slider-transparency' });
+
+    act(() => {
+      frostedSlider.props.onLayout({ nativeEvent: { layout: { width: 222 } } });
+      transparencySlider.props.onLayout({ nativeEvent: { layout: { width: 222 } } });
+    });
+
+    act(() => {
+      frostedSlider.props.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } });
+    });
+    expect(store.getState().theme.glassIntensity).toBe(1.1);
+    expect(tree.root.findByProps({ testID: 'settings-frosted-value' }).props.children).toBe('55%');
+
+    const makeTouchEvent = (locationX: number, active: boolean) => ({
+      nativeEvent: {
+        locationX,
+        locationY: 16,
+        pageX: locationX,
+        pageY: 16,
+        touches: [],
+        timestamp: active ? 10 : 20,
+      },
+      touchHistory: {
+        touchBank: [
+          {
+            touchActive: active,
+            startPageX: locationX,
+            startPageY: 16,
+            currentPageX: locationX,
+            currentPageY: 16,
+            startTimeStamp: 10,
+            currentTimeStamp: active ? 10 : 20,
+          },
+        ],
+        numberActiveTouches: active ? 1 : 0,
+        indexOfSingleActiveTouch: 0,
+        mostRecentTimeStamp: active ? 10 : 20,
+      },
+    });
+
+    act(() => {
+      frostedSlider.props.onResponderGrant(makeTouchEvent(211, true));
+      frostedSlider.props.onResponderRelease(makeTouchEvent(211, false));
+    });
+    expect(store.getState().theme.glassIntensity).toBe(2);
+    expect(tree.root.findByProps({ testID: 'settings-frosted-value' }).props.children).toBe('100%');
+
+    act(() => {
+      transparencySlider.props.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } });
+    });
+    expect(store.getState().theme.glassTransparency).toBe(0.9);
+    expect(tree.root.findByProps({ testID: 'settings-transparency-value' }).props.children).toBe('45%');
+
+    act(() => {
+      transparencySlider.props.onResponderGrant(makeTouchEvent(11, true));
+      transparencySlider.props.onResponderRelease(makeTouchEvent(11, false));
+    });
+    expect(store.getState().theme.glassTransparency).toBe(0);
+    expect(tree.root.findByProps({ testID: 'settings-transparency-value' }).props.children).toBe('0%');
+
+    act(() => {
+      tree.unmount();
+    });
+  });
 });

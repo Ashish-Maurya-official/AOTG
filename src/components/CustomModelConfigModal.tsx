@@ -1,6 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
-    Modal,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -8,27 +7,19 @@ import {
     Text,
     TextInput,
     View,
-    useWindowDimensions,
 } from 'react-native';
 import { notifyAlert } from '../services/appNotificationService';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import LinearGradient from 'react-native-linear-gradient';
-import Reanimated, {
-    useAnimatedStyle,
-    useSharedValue,
-    withSpring,
-} from 'react-native-reanimated';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
 import { BackendType, ModelInfo } from '../store/slices/llmSlice';
 import BrainIcon from '../static/images/SVG/BrainIcon';
 import ImageIcon from '../static/images/SVG/ImageIcon';
 import AudioWaveformIcon from '../static/images/SVG/AudioWaveformIcon';
-import { isTabletWidth } from '../theme/breakpoints';
 import CpuIcon from '../static/images/SVG/CpuIcon';
 import GpuIcon from '../static/images/SVG/GpuIcon';
 import NpuIcon from '../static/images/SVG/NpuIcon';
 import ModelFamilyIcon from './ModelFamilyIcon';
-import { FrostedToastOverlay } from './FrostedNotificationHost';
+import FrostedDialogCard from './common/FrostedDialogCard';
+import SelectableChip from './common/SelectableChip';
 
 interface CustomModelConfigModalProps {
     visible: boolean;
@@ -39,8 +30,6 @@ interface CustomModelConfigModalProps {
 
 const CONTEXT_OPTIONS = [4096, 8192, 16384, 32768, 65536, 128000, 256000];
 const BACKEND_OPTIONS: BackendType[] = ['NPU', 'GPU', 'CPU'];
-const SHEEN_START = { x: 0.5, y: 0 };
-const SHEEN_END = { x: 0.5, y: 1 };
 
 interface BackendChoiceProps {
     backend: BackendType;
@@ -101,60 +90,6 @@ const BackendChoice = memo(
     },
 );
 
-interface ContextChoiceProps {
-    tokens: number;
-    selected: boolean;
-    onSelect: (tokens: number) => void;
-    activeStyle: object;
-    idleStyle: object;
-    activeTextStyle: object;
-    idleTextStyle: object;
-}
-
-const ContextChoice = memo(
-    ({
-        tokens,
-        selected,
-        onSelect,
-        activeStyle,
-        idleStyle,
-        activeTextStyle,
-        idleTextStyle,
-    }: ContextChoiceProps) => {
-        const handlePress = useCallback(() => {
-            onSelect(tokens);
-        }, [onSelect, tokens]);
-
-        const getBtnStyle = useCallback(
-            ({ pressed }: { pressed: boolean }) => [
-                styles.contextOption,
-                selected ? activeStyle : idleStyle,
-                pressed ? styles.pressedDim : null,
-            ],
-            [activeStyle, idleStyle, selected],
-        );
-
-        const label =
-            tokens >= 1000 ? `${Math.round(tokens / 1000)}K` : `${tokens}`;
-
-        return (
-            <Pressable
-                onPress={handlePress}
-                accessibilityRole="radio"
-                accessibilityState={{ selected }}
-                style={getBtnStyle}>
-                <Text
-                    style={[
-                        styles.contextOptionText,
-                        selected ? activeTextStyle : idleTextStyle,
-                    ]}>
-                    {label}
-                </Text>
-            </Pressable>
-        );
-    },
-);
-
 /**
  * Frosted Black & White modal for configuring imported .litertlm model capabilities,
  * supported execution backends, and max context window length.
@@ -165,11 +100,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
     onClose,
     onSave,
 }) => {
-    const { mode } = useTheme();
-    const isDark = mode === 'dark';
-    const insets = useSafeAreaInsets();
-    const { width, height } = useWindowDimensions();
-    const isTablet = isTabletWidth(width);
+    const theme = useAppTheme();
 
     const [displayName, setDisplayName] = useState('');
     const [supportsVision, setSupportsVision] = useState(false);
@@ -181,32 +112,6 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
         'GPU',
         'CPU',
     ]);
-
-    const dialogDropSV = useSharedValue(visible ? 1 : 0);
-
-    useEffect(() => {
-        if (visible) {
-            dialogDropSV.value = 0;
-            dialogDropSV.value = withSpring(1, {
-                damping: 20,
-                stiffness: 260,
-                mass: 0.85,
-            });
-        } else {
-            dialogDropSV.value = 0;
-        }
-    }, [dialogDropSV, visible]);
-
-    const dialogDropAnimStyle = useAnimatedStyle(
-        () => ({
-            opacity: dialogDropSV.value,
-            transform: [
-                { translateY: (1 - dialogDropSV.value) * -12 },
-                { scale: 0.96 + dialogDropSV.value * 0.04 },
-            ],
-        }),
-        [],
-    );
 
     useEffect(() => {
         if (model) {
@@ -286,76 +191,40 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
         onClose,
     ]);
 
-    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
-    const mutedInk = isDark ? '#A1A1AA' : '#52525B';
-    const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
+    const primaryInk = theme.colors.text;
+    const mutedInk = theme.colors.secondaryText;
+    const invertedInk = theme.colors.solidInk;
 
     const switchTrackColor = useMemo(
         () => ({
-            false: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.15)',
+            false: theme.colors.switchTrackOff,
             true: primaryInk,
         }),
-        [isDark, primaryInk],
+        [primaryInk, theme.colors.switchTrackOff],
     );
 
-    const glassSheenColors = useMemo(
-        () =>
-            isDark
-                ? ['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.0)']
-                : ['rgba(255, 255, 255, 0.9)', 'rgba(255, 255, 255, 0.0)'],
-        [isDark],
-    );
-
-    const themeStyles = useMemo(() => {
-        const dialogBg = isDark
-            ? 'rgba(18, 19, 23, 0.97)'
-            : 'rgba(248, 248, 250, 0.98)';
-        const borderSubtle = isDark
-            ? 'rgba(255, 255, 255, 0.14)'
-            : 'rgba(0, 0, 0, 0.11)';
-        const borderStrong = isDark
-            ? 'rgba(255, 255, 255, 0.22)'
-            : 'rgba(0, 0, 0, 0.16)';
-        const subSurface = isDark
-            ? 'rgba(255, 255, 255, 0.05)'
-            : 'rgba(0, 0, 0, 0.04)';
-        const solidBg = isDark ? '#FFFFFF' : '#090A0D';
-
-        return StyleSheet.create({
-            overlayBox: {
-                backgroundColor: isDark
-                    ? 'rgba(0, 0, 0, 0.78)'
-                    : 'rgba(9, 10, 13, 0.45)',
-                paddingHorizontal: isTablet ? 40 : 16,
-                paddingTop: Math.max(insets.top + 12, 20),
-                paddingBottom: Math.max(insets.bottom + 12, 20),
-            },
-            dialogCard: {
-                backgroundColor: dialogBg,
-                borderColor: borderStrong,
-                maxWidth: isTablet ? 600 : 440,
-                maxHeight: height * 0.88,
-            },
+    const themeStyles = useMemo(
+        () => ({
             iconWell: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.border,
             },
             inputBox: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.border,
                 color: primaryInk,
             },
             rowSurface: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.border,
             },
             pillActive: {
-                backgroundColor: solidBg,
-                borderColor: solidBg,
+                backgroundColor: theme.colors.solidBg,
+                borderColor: theme.colors.solidBg,
             },
             pillIdle: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.border,
             },
             primaryText: {
                 color: primaryInk,
@@ -367,18 +236,19 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
                 color: invertedInk,
             },
             footerDivider: {
-                borderTopColor: borderSubtle,
+                borderTopColor: theme.colors.divider,
             },
             cancelBtn: {
-                backgroundColor: subSurface,
-                borderColor: borderStrong,
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.borderStrong,
             },
             saveBtn: {
-                backgroundColor: solidBg,
-                borderColor: solidBg,
+                backgroundColor: theme.colors.solidBg,
+                borderColor: theme.colors.solidBg,
             },
-        });
-    }, [height, insets.bottom, insets.top, invertedInk, isDark, isTablet, mutedInk, primaryInk]);
+        }),
+        [invertedInk, mutedInk, primaryInk, theme.colors],
+    );
 
     const getCancelBtnStyle = useCallback(
         ({ pressed }: { pressed: boolean }) => [
@@ -399,249 +269,173 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
         [themeStyles.saveBtn],
     );
 
+    const capabilityItems = useMemo(
+        () => [
+            {
+                key: 'vision',
+                title: 'Image / Vision Support',
+                desc: 'Enables photo attachments and multimodal image understanding.',
+                icon: <ImageIcon color={primaryInk} size={18} />,
+                value: supportsVision,
+                onChange: setSupportsVision,
+            },
+            {
+                key: 'audio',
+                title: 'Audio Support',
+                desc: 'Enables audio/voice attachments and transcription.',
+                icon: <AudioWaveformIcon color={primaryInk} size={18} />,
+                value: supportsAudio,
+                onChange: setSupportsAudio,
+            },
+            {
+                key: 'thinking',
+                title: 'Reasoning / Thinking',
+                desc: 'Enables chain-of-thought reasoning tokens and thinking tags.',
+                icon: <BrainIcon color={primaryInk} size={18} />,
+                value: supportsThinking,
+                onChange: setSupportsThinking,
+            },
+            {
+                key: 'tools',
+                title: 'Function Calling / Tools',
+                desc: 'Allows model to trigger tools, agents, and structured functions.',
+                icon: <CpuIcon color={primaryInk} size={18} />,
+                value: supportsFunctionCalling,
+                onChange: setSupportsFunctionCalling,
+            },
+        ],
+        [
+            primaryInk,
+            supportsAudio,
+            supportsFunctionCalling,
+            supportsThinking,
+            supportsVision,
+        ],
+    );
+
     if (!model) return null;
 
     return (
-        <Modal
+        <FrostedDialogCard
             visible={visible}
-            transparent
-            statusBarTranslucent
-            animationType="fade"
-            onRequestClose={onClose}>
-            <View style={[styles.overlay, themeStyles.overlayBox]}>
-                <Reanimated.View
-                    testID="custom-model-config-dialog"
-                    style={[styles.dialog, themeStyles.dialogCard, dialogDropAnimStyle]}>
-                    <LinearGradient
-                        colors={glassSheenColors}
-                        start={SHEEN_START}
-                        end={SHEEN_END}
-                        pointerEvents="none"
-                        style={styles.topSheen}
+            onDismiss={onClose}
+            title="Model Settings"
+            subtitle={`Configure capabilities & hardware acceleration for ${model.fileName}`}
+            showCloseButton={false}
+            backdropDismissible={false}
+            cardTestID="custom-model-config-dialog"
+            tabletMaxWidth={600}
+            phoneMaxWidth={440}
+            maxHeightRatio={0.88}
+            headerLeftSlot={
+                <View style={[styles.headerIconWell, themeStyles.iconWell]}>
+                    <ModelFamilyIcon model={model} color={primaryInk} size={20} />
+                </View>
+            }
+            cardStyle={styles.dialogOverride}>
+            <ScrollView
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={styles.scrollContent}>
+                <View style={styles.section}>
+                    <Text style={[styles.label, themeStyles.primaryText]}>
+                        Display Name
+                    </Text>
+                    <TextInput
+                        value={displayName}
+                        onChangeText={setDisplayName}
+                        placeholder="Enter model name"
+                        placeholderTextColor={mutedInk}
+                        style={[styles.input, themeStyles.inputBox]}
                     />
+                </View>
 
-                    <View style={styles.header}>
-                        <View style={styles.headerTopRow}>
-                            <View style={[styles.headerIconWell, themeStyles.iconWell]}>
-                                <ModelFamilyIcon model={model} color={primaryInk} size={20} />
-                            </View>
-                            <View style={styles.headerTextCol}>
-                                <Text style={[styles.headerTitle, themeStyles.primaryText]}>
-                                    Model Settings
+                <View style={styles.section}>
+                    <Text style={[styles.label, themeStyles.primaryText]}>
+                        Capabilities
+                    </Text>
+                    {capabilityItems.map((cap) => (
+                        <View key={cap.key} style={[styles.toggleRow, themeStyles.rowSurface]}>
+                            <View style={styles.toggleInfo}>
+                                <View style={styles.toggleTitleRow}>
+                                    {cap.icon}
+                                    <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
+                                        {cap.title}
+                                    </Text>
+                                </View>
+                                <Text style={[styles.toggleDesc, themeStyles.secondaryText]}>
+                                    {cap.desc}
                                 </Text>
-                                <Text
-                                    numberOfLines={2}
-                                    style={[styles.headerSubtitle, themeStyles.secondaryText]}>
-                                    Configure capabilities & hardware acceleration for{' '}
-                                    {model.fileName}
-                                </Text>
                             </View>
-                        </View>
-                    </View>
-
-                    <ScrollView
-                        showsVerticalScrollIndicator={false}
-                        contentContainerStyle={styles.scrollContent}>
-                        {/* Display Name */}
-                        <View style={styles.section}>
-                            <Text style={[styles.label, themeStyles.primaryText]}>
-                                Display Name
-                            </Text>
-                            <TextInput
-                                value={displayName}
-                                onChangeText={setDisplayName}
-                                placeholder="Enter model name"
-                                placeholderTextColor={mutedInk}
-                                style={[styles.input, themeStyles.inputBox]}
+                            <Switch
+                                value={cap.value}
+                                onValueChange={cap.onChange}
+                                trackColor={switchTrackColor}
+                                thumbColor={invertedInk}
                             />
                         </View>
+                    ))}
+                </View>
 
-                        {/* Capabilities Section */}
-                        <View style={styles.section}>
-                            <Text style={[styles.label, themeStyles.primaryText]}>
-                                Capabilities
-                            </Text>
-
-                            <View style={[styles.toggleRow, themeStyles.rowSurface]}>
-                                <View style={styles.toggleInfo}>
-                                    <View style={styles.toggleTitleRow}>
-                                        <ImageIcon color={primaryInk} size={18} />
-                                        <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
-                                            Image / Vision Support
-                                        </Text>
-                                    </View>
-                                    <Text style={[styles.toggleDesc, themeStyles.secondaryText]}>
-                                        Enables photo attachments and multimodal image
-                                        understanding.
-                                    </Text>
-                                </View>
-                                <Switch
-                                    value={supportsVision}
-                                    onValueChange={setSupportsVision}
-                                    trackColor={switchTrackColor}
-                                    thumbColor={invertedInk}
-                                />
-                            </View>
-
-                            <View style={[styles.toggleRow, themeStyles.rowSurface]}>
-                                <View style={styles.toggleInfo}>
-                                    <View style={styles.toggleTitleRow}>
-                                        <AudioWaveformIcon color={primaryInk} size={18} />
-                                        <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
-                                            Audio Support
-                                        </Text>
-                                    </View>
-                                    <Text style={[styles.toggleDesc, themeStyles.secondaryText]}>
-                                        Enables audio/voice attachments and transcription.
-                                    </Text>
-                                </View>
-                                <Switch
-                                    value={supportsAudio}
-                                    onValueChange={setSupportsAudio}
-                                    trackColor={switchTrackColor}
-                                    thumbColor={invertedInk}
-                                />
-                            </View>
-
-                            <View style={[styles.toggleRow, themeStyles.rowSurface]}>
-                                <View style={styles.toggleInfo}>
-                                    <View style={styles.toggleTitleRow}>
-                                        <BrainIcon color={primaryInk} size={18} />
-                                        <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
-                                            Reasoning / Thinking
-                                        </Text>
-                                    </View>
-                                    <Text style={[styles.toggleDesc, themeStyles.secondaryText]}>
-                                        Enables chain-of-thought reasoning tokens and thinking tags.
-                                    </Text>
-                                </View>
-                                <Switch
-                                    value={supportsThinking}
-                                    onValueChange={setSupportsThinking}
-                                    trackColor={switchTrackColor}
-                                    thumbColor={invertedInk}
-                                />
-                            </View>
-
-                            <View style={[styles.toggleRow, themeStyles.rowSurface]}>
-                                <View style={styles.toggleInfo}>
-                                    <View style={styles.toggleTitleRow}>
-                                        <CpuIcon color={primaryInk} size={18} />
-                                        <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
-                                            Function Calling / Tools
-                                        </Text>
-                                    </View>
-                                    <Text style={[styles.toggleDesc, themeStyles.secondaryText]}>
-                                        Allows model to trigger tools, agents, and structured
-                                        functions.
-                                    </Text>
-                                </View>
-                                <Switch
-                                    value={supportsFunctionCalling}
-                                    onValueChange={setSupportsFunctionCalling}
-                                    trackColor={switchTrackColor}
-                                    thumbColor={invertedInk}
-                                />
-                            </View>
-                        </View>
-
-                        {/* Backends Selection */}
-                        <View style={styles.section}>
-                            <Text style={[styles.label, themeStyles.primaryText]}>
-                                Supported Acceleration Backends
-                            </Text>
-                            <View style={styles.backendsGrid}>
-                                {BACKEND_OPTIONS.map((b) => (
-                                    <BackendChoice
-                                        key={b}
-                                        backend={b}
-                                        active={supportedBackends.includes(b)}
-                                        onToggle={toggleBackend}
-                                        activeStyle={themeStyles.pillActive}
-                                        idleStyle={themeStyles.pillIdle}
-                                        activeTextStyle={themeStyles.invertedText}
-                                        idleTextStyle={themeStyles.primaryText}
-                                        activeInk={invertedInk}
-                                        idleInk={primaryInk}
-                                    />
-                                ))}
-                            </View>
-                        </View>
-
-                        {/* Max Context Length */}
-                        <View style={styles.section}>
-                            <Text style={[styles.label, themeStyles.primaryText]}>
-                                Max Context Length: {maxContextLength.toLocaleString()} tokens
-                            </Text>
-                            <View style={styles.contextGrid}>
-                                {CONTEXT_OPTIONS.map((tokens) => (
-                                    <ContextChoice
-                                        key={tokens}
-                                        tokens={tokens}
-                                        selected={maxContextLength === tokens}
-                                        onSelect={setMaxContextLength}
-                                        activeStyle={themeStyles.pillActive}
-                                        idleStyle={themeStyles.pillIdle}
-                                        activeTextStyle={themeStyles.invertedText}
-                                        idleTextStyle={themeStyles.primaryText}
-                                    />
-                                ))}
-                            </View>
-                        </View>
-                    </ScrollView>
-
-                    {/* Footer Actions */}
-                    <View style={[styles.footer, themeStyles.footerDivider]}>
-                        <Pressable onPress={onClose} style={getCancelBtnStyle}>
-                            <Text style={[styles.footerButtonText, themeStyles.primaryText]}>
-                                Cancel
-                            </Text>
-                        </Pressable>
-                        <Pressable onPress={handleSave} style={getSaveBtnStyle}>
-                            <Text style={[styles.footerButtonText, themeStyles.invertedText]}>
-                                Save Changes
-                            </Text>
-                        </Pressable>
+                <View style={styles.section}>
+                    <Text style={[styles.label, themeStyles.primaryText]}>
+                        Supported Acceleration Backends
+                    </Text>
+                    <View style={styles.backendsGrid}>
+                        {BACKEND_OPTIONS.map((b) => (
+                            <BackendChoice
+                                key={b}
+                                backend={b}
+                                active={supportedBackends.includes(b)}
+                                onToggle={toggleBackend}
+                                activeStyle={themeStyles.pillActive}
+                                idleStyle={themeStyles.pillIdle}
+                                activeTextStyle={themeStyles.invertedText}
+                                idleTextStyle={themeStyles.primaryText}
+                                activeInk={invertedInk}
+                                idleInk={primaryInk}
+                            />
+                        ))}
                     </View>
-                </Reanimated.View>
+                </View>
+
+                <View style={styles.section}>
+                    <Text style={[styles.label, themeStyles.primaryText]}>
+                        Max Context Length: {maxContextLength.toLocaleString()} tokens
+                    </Text>
+                    <View style={styles.contextGrid}>
+                        {CONTEXT_OPTIONS.map((tokens) => (
+                            <SelectableChip
+                                key={tokens}
+                                label={tokens >= 1000 ? `${Math.round(tokens / 1000)}K` : `${tokens}`}
+                                selected={maxContextLength === tokens}
+                                onPress={() => setMaxContextLength(tokens)}
+                                accessibilityRole="radio"
+                            />
+                        ))}
+                    </View>
+                </View>
+            </ScrollView>
+
+            <View style={[styles.footer, themeStyles.footerDivider]}>
+                <Pressable onPress={onClose} style={getCancelBtnStyle}>
+                    <Text style={[styles.footerButtonText, themeStyles.primaryText]}>
+                        Cancel
+                    </Text>
+                </Pressable>
+                <Pressable onPress={handleSave} style={getSaveBtnStyle}>
+                    <Text style={[styles.footerButtonText, themeStyles.invertedText]}>
+                        Save Changes
+                    </Text>
+                </Pressable>
             </View>
-            <FrostedToastOverlay active={visible} />
-        </Modal>
+        </FrostedDialogCard>
     );
 };
 
 const styles = StyleSheet.create({
-    overlay: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    dialog: {
-        width: '100%',
-        borderRadius: 26,
+    dialogOverride: {
         padding: 20,
-        borderWidth: 1,
-        overflow: 'hidden',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 10 },
-        shadowOpacity: 0.35,
-        shadowRadius: 24,
-        elevation: 16,
-    },
-    topSheen: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        height: 90,
-    },
-    header: {
-        marginBottom: 14,
-    },
-    headerTopRow: {
-        flexDirection: 'row',
-        alignItems: 'flex-start',
-        gap: 12,
+        gap: 14,
     },
     headerIconWell: {
         width: 40,
@@ -651,20 +445,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
         flexShrink: 0,
-    },
-    headerTextCol: {
-        flex: 1,
-        minWidth: 0,
-    },
-    headerTitle: {
-        fontSize: 19,
-        fontWeight: '700',
-        letterSpacing: -0.2,
-    },
-    headerSubtitle: {
-        fontSize: 12.5,
-        marginTop: 3,
-        lineHeight: 17,
     },
     scrollContent: {
         gap: 14,
@@ -704,7 +484,7 @@ const styles = StyleSheet.create({
         marginBottom: 2,
     },
     toggleTitle: {
-        fontSize: 13.5,
+        fontSize: 14,
         fontWeight: '600',
     },
     toggleDesc: {
@@ -734,20 +514,10 @@ const styles = StyleSheet.create({
         flexWrap: 'wrap',
         gap: 8,
     },
-    contextOption: {
-        paddingHorizontal: 14,
-        paddingVertical: 8,
-        borderRadius: 999,
-        borderWidth: 1,
-    },
-    contextOptionText: {
-        fontSize: 12,
-        fontWeight: '600',
-    },
     footer: {
         flexDirection: 'row',
         gap: 12,
-        marginTop: 14,
+        marginTop: 4,
         paddingTop: 14,
         borderTopWidth: StyleSheet.hairlineWidth,
     },

@@ -3,7 +3,7 @@ import { StyleSheet, Switch, Text, View } from 'react-native';
 import { areToolsAvailable, getToolsEnabled, initializeTools, setToolsEnabled } from '../agentCore/toolRuntime';
 import type { AgentPlugin } from '../agentCore/types';
 import { notifyAlert } from '../services/appNotificationService';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
 import { useSelector } from 'react-redux';
 import type { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
@@ -18,8 +18,7 @@ export interface AgentToolSettingsProps {
 }
 
 const AgentToolSettings = memo(({ embedded = false }: AgentToolSettingsProps) => {
-  const { mode } = useTheme();
-  const isDark = mode === 'dark';
+  const theme = useAppTheme();
   const loadedModel = useSelector(selectLoadedModel);
   const [enabled, setEnabled] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -31,34 +30,30 @@ const AgentToolSettings = memo(({ embedded = false }: AgentToolSettingsProps) =>
         : [
             styles.container,
             {
-              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.85)',
-              borderColor: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
+              backgroundColor: theme.colors.card,
+              borderColor: theme.colors.border,
             },
           ],
-    [embedded, isDark],
+    [embedded, theme.colors.border, theme.colors.card],
   );
   const titleStyle = useMemo(
-    () => [styles.title, { color: isDark ? '#FFFFFF' : '#09090B' }],
-    [isDark],
+    () => [styles.title, { color: theme.colors.text }],
+    [theme.colors.text],
   );
   const descriptionStyle = useMemo(
-    () => [styles.description, { color: isDark ? '#A1A1AA' : '#52525B' }],
-    [isDark],
+    () => [styles.description, { color: theme.colors.secondaryText }],
+    [theme.colors.secondaryText],
   );
   const switchTrackColor = useMemo(
     () => ({
-      false: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
-      true: isDark ? 'rgba(255, 255, 255, 0.30)' : 'rgba(0, 0, 0, 0.24)',
+      false: theme.colors.switchTrackOff,
+      true: theme.colors.switchTrackOn,
     }),
-    [isDark],
+    [theme.colors.switchTrackOff, theme.colors.switchTrackOn],
   );
   const switchThumbColor = enabled
-    ? isDark
-      ? '#FFFFFF'
-      : '#111111'
-    : isDark
-    ? '#71717A'
-    : '#9CA3AF';
+    ? theme.colors.switchThumbOn
+    : theme.colors.switchThumbOff;
   useEffect(() => {
     let active = true;
     Promise.all([getToolsEnabled(), initializeTools()]).then(([value, registry]) => {

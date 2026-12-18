@@ -9,9 +9,12 @@ import {
   words,
 } from '../plugins/web/searchDiscovery';
 import {
+  extractJsonObjectFromModelOutput,
+  stripThinkingAndCodeFences,
+} from '../utils/codeFenceAndBreak';
+import {
   extractLastTwoChats,
   formatCurrentTimestamp,
-  stripThinkingTags,
 } from '../prompts/contextBuilders';
 import {
   buildRelatedSearchQueriesPrompts,
@@ -704,29 +707,8 @@ export function parseRouterJsonResponse(
   raw: string,
   originalQuery: string
 ): RouteDecision | null {
-  let cleaned = stripThinkingTags(raw).trim();
-  if (cleaned.startsWith('```json')) {
-    cleaned = cleaned.slice(7);
-  } else if (cleaned.startsWith('```')) {
-    cleaned = cleaned.slice(3);
-  }
-  if (cleaned.endsWith('```')) {
-    cleaned = cleaned.slice(0, -3);
-  }
-  cleaned = cleaned.trim();
-
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) return null;
-
-  let parsed: Record<string, unknown>;
-  try {
-    const obj = JSON.parse(cleaned.slice(start, end + 1));
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
-    parsed = obj as Record<string, unknown>;
-  } catch {
-    return null;
-  }
+  const parsed = extractJsonObjectFromModelOutput(raw);
+  if (!parsed) return null;
 
   const r = typeof parsed.r === 'string' ? parsed.r.trim().toLowerCase() : '';
   const q = typeof parsed.q === 'string' ? parsed.q.trim() : '';
@@ -1032,34 +1014,16 @@ export function parseRelatedSearchQueries(
   const siteMatch = trimmedBase.match(/(?:^|\s)(site:[\w.-]+)(?=\s|$)/i);
   const siteToken = siteMatch?.[1];
 
-  let cleaned = stripThinkingTags(raw).trim();
-  if (cleaned.startsWith('```json')) {
-    cleaned = cleaned.slice(7);
-  } else if (cleaned.startsWith('```')) {
-    cleaned = cleaned.slice(3);
-  }
-  if (cleaned.endsWith('```')) {
-    cleaned = cleaned.slice(0, -3);
-  }
-  cleaned = cleaned.trim();
+  const cleaned = stripThinkingAndCodeFences(raw);
 
   let rawItems: unknown[] = [];
-  const objStart = cleaned.indexOf('{');
-  const objEnd = cleaned.lastIndexOf('}');
-  const arrStart = cleaned.indexOf('[');
-  const arrEnd = cleaned.lastIndexOf(']');
-
-  if (objStart !== -1 && objEnd > objStart) {
-    try {
-      const parsed = JSON.parse(cleaned.slice(objStart, objEnd + 1)) as Record<string, unknown>;
-      if (Array.isArray(parsed?.queries)) {
-        rawItems = parsed.queries;
-      }
-    } catch {
-      // Fall through to array / line extraction
-    }
+  const objParsed = extractJsonObjectFromModelOutput(raw);
+  if (Array.isArray(objParsed?.queries)) {
+    rawItems = objParsed.queries;
   }
 
+  const arrStart = cleaned.indexOf('[');
+  const arrEnd = cleaned.lastIndexOf(']');
   if (!rawItems.length && arrStart !== -1 && arrEnd > arrStart) {
     try {
       const parsed = JSON.parse(cleaned.slice(arrStart, arrEnd + 1));
@@ -1334,20 +1298,12 @@ export function buildBroadenedFallbackQuery(
 export function parseSufficiencyJsonResponse(
   raw: string
 ): Omit<SearchSufficiencyResult, 'sufficient'> & { sufficient: boolean | null } {
-  let cleaned = stripThinkingTags(raw).trim();
-  if (cleaned.startsWith('```json')) cleaned = cleaned.slice(7);
-  else if (cleaned.startsWith('```')) cleaned = cleaned.slice(3);
-  if (cleaned.endsWith('```')) cleaned = cleaned.slice(0, -3);
-  cleaned = cleaned.trim();
-
-  const start = cleaned.indexOf('{');
-  const end = cleaned.lastIndexOf('}');
-  if (start === -1 || end <= start) {
+  const parsed = extractJsonObjectFromModelOutput(raw);
+  if (!parsed) {
     return { sufficient: null, reason: '', nextQuery: '', nextSubject: '', nextRelatedQueries: [] };
   }
 
   try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
     const sufficient = typeof parsed.sufficient === 'boolean' ? parsed.sufficient : null;
     const reason =
       typeof parsed.missing === 'string'

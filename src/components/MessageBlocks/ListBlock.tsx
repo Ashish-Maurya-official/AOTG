@@ -1,7 +1,7 @@
 import React, { memo, useMemo } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import { InlineText } from './InlineText';
 
 interface ListBlockProps {
@@ -67,7 +67,7 @@ const ListBlock: React.FC<ListBlockProps> = memo(({
     onPressImage,
     textColor,
 }) => {
-    const { colors } = useTheme();
+    const { colors } = useAppTheme();
     const resolvedColor = textColor ?? colors.text;
 
     const items = useMemo(() => parseListItems(content), [content]);

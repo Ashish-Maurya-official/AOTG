@@ -764,16 +764,12 @@ class LLMServiceImpl {
   }
 
   /**
-   * Multimodal generation — passes a screenshot image + text prompt to a
-   * vision-capable LiteRT-LM model (e.g. PaliGemma, Gemma 3n, InternVL3).
-   *
-   * @param prompt     The text prompt describing what to decide/reason about
-   * @param imagePath  Absolute path to a JPEG/PNG screenshot on the device
-   * @param onStream   Optional callback for streaming tokens as they arrive
+   * Shared streaming lifecycle wrapper for image/audio multimodal requests.
    */
-  public generateWithVision(
+  private runMultimodalGeneration(
     prompt: string,
-    imagePath: string,
+    mediaPath: string,
+    invokeNative: (prompt: string, localPath: string, requestId: string) => Promise<unknown>,
     onStream?: (chunk: string) => void,
   ): Promise<string> {
     if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
@@ -824,7 +820,7 @@ class LLMServiceImpl {
       }
 
       try {
-        await NativeLLM.startGenerationWithImage(prompt, uriToLocalFilePath(imagePath), requestId);
+        await invokeNative(prompt, uriToLocalFilePath(mediaPath), requestId);
       } catch (err) {
         if (!settled) {
           settled = true;
@@ -833,6 +829,27 @@ class LLMServiceImpl {
         }
       }
     });
+  }
+
+  /**
+   * Multimodal generation — passes a screenshot image + text prompt to a
+   * vision-capable LiteRT-LM model (e.g. PaliGemma, Gemma 3n, InternVL3).
+   *
+   * @param prompt     The text prompt describing what to decide/reason about
+   * @param imagePath  Absolute path to a JPEG/PNG screenshot on the device
+   * @param onStream   Optional callback for streaming tokens as they arrive
+   */
+  public generateWithVision(
+    prompt: string,
+    imagePath: string,
+    onStream?: (chunk: string) => void,
+  ): Promise<string> {
+    return this.runMultimodalGeneration(
+      prompt,
+      imagePath,
+      (p, localPath, reqId) => NativeLLM.startGenerationWithImage(p, localPath, reqId),
+      onStream,
+    );
   }
 
   /**
@@ -848,63 +865,12 @@ class LLMServiceImpl {
     audioPath: string,
     onStream?: (chunk: string) => void,
   ): Promise<string> {
-    if (!this.eventEmitter) return Promise.reject(new Error('Local inference is unavailable'));
-    const requestId = `${Date.now()}-${++this.requestSequence}`;
-    const startedAtMs = Date.now();
-    let firstTokenAtMs = 0;
-    this.lastGenerationMetrics = null;
-    return new Promise(async (resolve, reject) => {
-      const subscriptions: {remove: () => void}[] = [];
-      let settled = false;
-
-      const cleanup = () => {
-        subscriptions.forEach(s => s.remove());
-        subscriptions.length = 0;
-      };
-
-      if (this.eventEmitter) {
-        subscriptions.push(
-          this.eventEmitter.addListener('onToken', (data: any) => {
-            if (data.requestId !== requestId || settled) return;
-            if (!firstTokenAtMs) firstTokenAtMs = Date.now();
-            if (onStream) onStream(data.token);
-          })
-        );
-        subscriptions.push(
-          this.eventEmitter.addListener('onGenerationComplete', (data: any) => {
-            if (data.requestId !== requestId || settled) return;
-            settled = true;
-            cleanup();
-            const footer = formatSourceFooter(data.sourcesJson, data.fullText);
-            const metrics = this.normalizeMetricsPayload(data, startedAtMs, firstTokenAtMs, data.fullText || '');
-            this.lastGenerationMetrics = metrics ?? null;
-            try {
-              if (footer) onStream?.(footer);
-            } finally {
-              resolve(data.fullText + footer);
-            }
-          })
-        );
-        subscriptions.push(
-          this.eventEmitter.addListener('onGenerationError', (data: any) => {
-            if (data.requestId !== requestId || settled) return;
-            settled = true;
-            cleanup();
-            reject(new Error(mapNativeErrorMessage(data?.error)));
-          })
-        );
-      }
-
-      try {
-        await NativeLLM.startGenerationWithAudio(prompt, uriToLocalFilePath(audioPath), requestId);
-      } catch (err) {
-        if (!settled) {
-          settled = true;
-          cleanup();
-          reject(err);
-        }
-      }
-    });
+    return this.runMultimodalGeneration(
+      prompt,
+      audioPath,
+      (p, localPath, reqId) => NativeLLM.startGenerationWithAudio(p, localPath, reqId),
+      onStream,
+    );
   }
 
   /**

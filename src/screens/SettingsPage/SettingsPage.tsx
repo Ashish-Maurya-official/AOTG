@@ -1,36 +1,44 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    AppState,
-    Dimensions,
-    LayoutChangeEvent,
     Linking,
     Pressable,
     ScrollView,
-    Share,
     StyleSheet,
     Text,
-    useWindowDimensions,
     View,
 } from 'react-native';
 import { notifyAlert } from '../../services/appNotificationService';
 import { PRIVACY_URL, serviceConfigured } from '../../services/responseReports';
-import { isTabletWidth } from '../../theme/breakpoints';
+import { useAppActive } from '../../hooks/useAppActive';
+import { useCopiedState } from '../../hooks/useCopiedState';
+import { useResponsiveLayout } from '../../hooks/useResponsiveLayout';
+import { pickJsonTextFile, shareTextPayload } from '../../utils/documentTransfer';
+import { formatBytes } from '../../utils/formatters';
 
 import { useDispatch, useSelector } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Clipboard from '@react-native-clipboard/clipboard';
 import LinearGradient from 'react-native-linear-gradient';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
-import Reanimated, {
-    Easing,
-    Extrapolation,
-    cancelAnimation,
-    interpolate,
-    useAnimatedStyle,
-    useSharedValue,
-    withTiming,
-} from 'react-native-reanimated';
-import { useTheme } from '../../theme/ThemeProvider';
+import Reanimated from 'react-native-reanimated';
+import AnimatedAccordion, {
+    type AccordionHeaderRenderState,
+} from '../../components/common/AnimatedAccordion';
+import LiquidGlassSlider from '../../components/common/LiquidGlassSlider';
+import TopGlassSheen from '../../components/common/TopGlassSheen';
+import {
+    DEFAULT_GLASS_INTENSITY,
+    DEFAULT_GLASS_TRANSPARENCY,
+    DEFAULT_THEME_PRESET,
+    MAX_GLASS_INTENSITY,
+    MAX_GLASS_TRANSPARENCY,
+    MIN_GLASS_INTENSITY,
+    MIN_GLASS_TRANSPARENCY,
+    THEME_PRESET_LIST,
+    type ThemePresetId,
+    clampGlassIntensity,
+    clampGlassTransparency,
+} from '../../theme/presets';
+import { useAppTheme } from '../../theme/useAppTheme';
 import { RootState } from '../../store/store';
 import {
     BackendType,
@@ -68,7 +76,14 @@ import {
 } from '../../services/personalizationService';
 import { formatPersonalizationContext } from '../../prompts/contextBuilders';
 import liveAudioService from '../../services/liveAudioService';
-import { ThemeMode, setAppLocale, setTheme } from '../../store/slices/themeSlice';
+import {
+    ThemeMode,
+    setAppLocale,
+    setGlassIntensity,
+    setGlassTransparency,
+    setTheme,
+    setThemePreset,
+} from '../../store/slices/themeSlice';
 import LLMService, { ThermalStatusInfo } from '../../services/llmService';
 import {
     clearAllSessions,
@@ -80,6 +95,8 @@ import {
     subscribeSessionChanges,
 } from '../../services/chatStorageService';
 import { BackArrowIcon } from '../../components/SharedIcons';
+import { ChevronIcon, GlobeIcon, UserProfileIcon } from '../../components/icons/AppIcons';
+import AudioWaveformIcon from '../../static/images/SVG/AudioWaveformIcon';
 import CpuIcon from '../../static/images/SVG/CpuIcon';
 import GpuIcon from '../../static/images/SVG/GpuIcon';
 import NpuIcon from '../../static/images/SVG/NpuIcon';
@@ -193,20 +210,6 @@ const THERMAL_GUARD_OPTIONS: { key: 'on' | 'off'; label: string }[] = [
 
 const AMBIENT_START = { x: 0.5, y: 0 };
 const AMBIENT_END = { x: 0.5, y: 1 };
-const ACCORDION_DURATION_MS = 240;
-const ACCORDION_EASING = Easing.bezier(0.22, 1, 0.36, 1);
-
-const ChevronGlyph = memo(({ color, size = 18 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Path
-            d="M6 9l6 6 6-6"
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        />
-    </Svg>
-));
 
 const CategoryIcon = memo(({ id, color }: { id: CategoryId; color: string }) => {
     switch (id) {
@@ -218,17 +221,7 @@ const CategoryIcon = memo(({ id, color }: { id: CategoryId; color: string }) => 
                 </Svg>
             );
         case 'personalization':
-            return (
-                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                    <Circle cx={12} cy={8} r={4} stroke={color} strokeWidth={1.8} />
-                    <Path
-                        d="M5 20a7 7 0 0 1 14 0"
-                        stroke={color}
-                        strokeWidth={1.8}
-                        strokeLinecap="round"
-                    />
-                </Svg>
-            );
+            return <UserProfileIcon color={color} size={16} strokeWidth={1.8} />;
         case 'generation':
             return (
                 <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
@@ -244,26 +237,11 @@ const CategoryIcon = memo(({ id, color }: { id: CategoryId; color: string }) => 
                 </Svg>
             );
         case 'engine':
-            return (
-                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                    <Rect x={5} y={5} width={14} height={14} rx={2.5} stroke={color} strokeWidth={1.8} />
-                    <Rect x={9} y={9} width={6} height={6} rx={1} stroke={color} strokeWidth={1.6} />
-                    <Path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
-                </Svg>
-            );
+            return <CpuIcon color={color} size={16} />;
         case 'voice':
-            return (
-                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                    <Path d="M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4" stroke={color} strokeWidth={2} strokeLinecap="round" />
-                </Svg>
-            );
+            return <AudioWaveformIcon color={color} size={16} />;
         case 'agent':
-            return (
-                <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
-                    <Circle cx={12} cy={12} r={9} stroke={color} strokeWidth={1.8} />
-                    <Path d="M3.6 9h16.8M3.6 15h16.8M12 3a13 13 0 0 1 0 18M12 3a13 13 0 0 0 0 18" stroke={color} strokeWidth={1.6} />
-                </Svg>
-            );
+            return <GlobeIcon color={color} size={16} strokeWidth={1.7} />;
         case 'storage':
             return (
                 <Svg width={16} height={16} viewBox="0 0 24 24" fill="none">
@@ -274,159 +252,89 @@ const CategoryIcon = memo(({ id, color }: { id: CategoryId; color: string }) => 
     }
 });
 
-interface GlassCategorySectionProps {
-    id: CategoryId;
-    title: string;
-    summaryPill: string;
-    defaultExpanded?: boolean;
-    isDark: boolean;
-    cardStyle: object;
-    cardExpandedStyle: object;
-    iconBoxStyle: object;
-    titleStyle: object;
-    pillStyle: object;
-    pillTextStyle: object;
-    dividerStyle: object;
-    children: React.ReactNode;
-}
-
 const GlassCategorySection = memo(
     ({
         id,
         title,
         summaryPill,
         defaultExpanded = false,
-        isDark,
         cardStyle,
         cardExpandedStyle,
         iconBoxStyle,
         titleStyle,
         pillStyle,
         pillTextStyle,
-        dividerStyle,
+        dividerColor,
+        activeIconColor,
+        mutedIconColor,
         children,
-    }: GlassCategorySectionProps) => {
-        const [expanded, setExpanded] = useState(defaultExpanded);
-        const expandedRef = useRef(defaultExpanded);
-        const progressSV = useSharedValue(defaultExpanded ? 1 : 0);
-        const contentHeightSV = useSharedValue(0);
-        const contentHeightRef = useRef(0);
+    }: {
+        id: CategoryId;
+        title: string;
+        summaryPill: string;
+        defaultExpanded?: boolean;
+        cardStyle: object;
+        cardExpandedStyle: object;
+        iconBoxStyle: object;
+        titleStyle: object;
+        pillStyle: object;
+        pillTextStyle: object;
+        dividerColor: string;
+        activeIconColor: string;
+        mutedIconColor: string;
+        children: React.ReactNode;
+    }) => {
+        const renderHeader = useCallback(
+            ({ expanded, chevronAnimStyle, badgeFadeStyle }: AccordionHeaderRenderState) => {
+                const iconColor = expanded ? activeIconColor : mutedIconColor;
+                return (
+                    <>
+                        <View style={styles.accordionHeaderLeft}>
+                            <View style={[styles.categoryIconBox, iconBoxStyle]}>
+                                <CategoryIcon id={id} color={iconColor} />
+                            </View>
+                            <Text
+                                numberOfLines={1}
+                                ellipsizeMode="tail"
+                                style={[styles.categoryTitle, titleStyle]}>
+                                {title}
+                            </Text>
+                        </View>
 
-        useEffect(() => {
-            return () => {
-                cancelAnimation(progressSV);
-            };
-        }, [progressSV]);
-
-        const handleBodyLayout = useCallback(
-            (event: LayoutChangeEvent) => {
-                const nextHeight = event.nativeEvent.layout.height;
-                if (nextHeight > 0 && Math.abs(contentHeightRef.current - nextHeight) > 0.5) {
-                    contentHeightRef.current = nextHeight;
-                    contentHeightSV.value = nextHeight;
-                }
+                        <View style={styles.accordionHeaderRight}>
+                            <Reanimated.View
+                                pointerEvents="none"
+                                style={[styles.summaryBadge, pillStyle, badgeFadeStyle]}>
+                                <Text numberOfLines={1} style={[styles.summaryBadgeText, pillTextStyle]}>
+                                    {summaryPill}
+                                </Text>
+                            </Reanimated.View>
+                            <Reanimated.View style={chevronAnimStyle}>
+                                <ChevronIcon color={iconColor} size={18} direction="down" />
+                            </Reanimated.View>
+                        </View>
+                    </>
+                );
             },
-            [contentHeightSV],
+            [activeIconColor, iconBoxStyle, id, mutedIconColor, pillStyle, pillTextStyle, summaryPill, title, titleStyle],
         );
-
-        const chevronAnimStyle = useAnimatedStyle(
-            () => ({
-                transform: [{ rotate: `${Math.round(progressSV.value * 180)}deg` }],
-            }),
-            [progressSV],
-        );
-
-        const badgeAnimStyle = useAnimatedStyle(
-            () => ({
-                opacity: interpolate(progressSV.value, [0, 0.45], [1, 0], Extrapolation.CLAMP),
-            }),
-            [progressSV],
-        );
-
-        const clipAnimStyle = useAnimatedStyle(() => {
-            const h = contentHeightSV.value;
-            if (h <= 0) {
-                return { height: 0 };
-            }
-            return {
-                height: Math.max(0, progressSV.value * h),
-            };
-        }, [contentHeightSV, progressSV]);
-
-        const handlePress = useCallback(() => {
-            const next = !expandedRef.current;
-            expandedRef.current = next;
-            progressSV.value = withTiming(next ? 1 : 0, {
-                duration: ACCORDION_DURATION_MS,
-                easing: ACCORDION_EASING,
-            });
-            setExpanded(next);
-        }, [progressSV]);
-
-        const getHeaderStyle = useCallback(
-            ({ pressed }: { pressed: boolean }) => [
-                styles.accordionTrigger,
-                pressed ? styles.accordionTriggerPressed : null,
-            ],
-            [],
-        );
-
-        const iconColor = expanded
-            ? isDark
-                ? '#FFFFFF'
-                : '#09090B'
-            : isDark
-            ? '#A1A1AA'
-            : '#52525B';
 
         return (
-            <View
+            <AnimatedAccordion
                 testID={`settings-category-${id}`}
-                style={[styles.glassCard, cardStyle, expanded ? cardExpandedStyle : null]}>
-                <Pressable
-                    onPress={handlePress}
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded }}
-                    accessibilityLabel={`${title}, ${summaryPill}`}
-                    style={getHeaderStyle}>
-                    <View style={styles.accordionHeaderLeft}>
-                        <View style={[styles.categoryIconBox, iconBoxStyle]}>
-                            <CategoryIcon id={id} color={iconColor} />
-                        </View>
-                        <Text
-                            numberOfLines={1}
-                            ellipsizeMode="tail"
-                            style={[styles.categoryTitle, titleStyle]}>
-                            {title}
-                        </Text>
-                    </View>
-
-                    <View style={styles.accordionHeaderRight}>
-                        <Reanimated.View
-                            pointerEvents="none"
-                            style={[styles.summaryBadge, pillStyle, badgeAnimStyle]}>
-                            <Text numberOfLines={1} style={[styles.summaryBadgeText, pillTextStyle]}>
-                                {summaryPill}
-                            </Text>
-                        </Reanimated.View>
-                        <Reanimated.View style={chevronAnimStyle}>
-                            <ChevronGlyph color={iconColor} size={18} />
-                        </Reanimated.View>
-                    </View>
-                </Pressable>
-
-                <Reanimated.View
-                    testID={`settings-category-body-${id}`}
-                    pointerEvents={expanded ? 'auto' : 'none'}
-                    accessibilityElementsHidden={!expanded}
-                    importantForAccessibility={expanded ? 'auto' : 'no-hide-descendants'}
-                    style={[styles.accordionClip, clipAnimStyle]}>
-                    <View onLayout={handleBodyLayout} style={styles.accordionBody}>
-                        <View style={[styles.accordionDivider, dividerStyle]} />
-                        {children}
-                    </View>
-                </Reanimated.View>
-            </View>
+                bodyTestID={`settings-category-body-${id}`}
+                defaultExpanded={defaultExpanded}
+                accessibilityLabel={`${title}, ${summaryPill}`}
+                containerStyle={[styles.glassCard, cardStyle]}
+                expandedContainerStyle={cardExpandedStyle}
+                triggerStyle={styles.accordionTrigger}
+                triggerPressedStyle={styles.accordionTriggerPressed}
+                dividerColor={dividerColor}
+                dividerStyle={styles.accordionDivider}
+                bodyStyle={styles.accordionBody}
+                renderHeader={renderHeader}>
+                {children}
+            </AnimatedAccordion>
         );
     },
 );
@@ -590,14 +498,22 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     initialCategory,
     onReplayOnboarding,
 }) => {
-    const { mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
+    const isDark = theme.isDark;
     const insets = useSafeAreaInsets();
-    const { width } = useWindowDimensions();
-    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
+    const { isTablet } = useResponsiveLayout();
     const dispatch = useDispatch();
 
     const currentThemeMode = useSelector((state: RootState) => state.theme.themeMode);
+    const currentThemePreset: ThemePresetId = useSelector(
+        (state: RootState) => state.theme?.themePreset ?? DEFAULT_THEME_PRESET,
+    );
+    const currentGlassIntensity = useSelector(
+        (state: RootState) => state.theme?.glassIntensity ?? DEFAULT_GLASS_INTENSITY,
+    );
+    const currentGlassTransparency = useSelector(
+        (state: RootState) => state.theme?.glassTransparency ?? DEFAULT_GLASS_TRANSPARENCY,
+    );
     const currentLocale: AppLocale = useSelector((state: RootState) => state.theme?.locale ?? 'en');
     const { t } = useAppTranslation();
     const toneOptions = useMemo<{ key: ResponseTone; label: string }[]>(
@@ -630,7 +546,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const [toolsEnabledState, setToolsEnabledState] = useState(false);
     const [modelsDirectory, setModelsDirectory] = useState('');
     const [modelsDirState, setModelsDirState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
-    const [copiedPath, setCopiedPath] = useState(false);
+    const { copied: copiedPath, copy: copyPathWithFeedback } = useCopiedState();
     const [savedChatCount, setSavedChatCount] = useState(0);
     const [cacheSizeBytes, setCacheSizeBytes] = useState(0);
     const [isClearingCache, setIsClearingCache] = useState(false);
@@ -651,7 +567,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         isThrottling: false,
         isSevere: false,
     });
-    const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const isMountedRef = useRef(true);
 
     const syncAssistantInstructions = useCallback(
         async (nextTone: ResponseTone, nextPersonalization: UserPersonalizationState) => {
@@ -779,33 +695,40 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                   })
                 : () => {};
 
-        const appStateSub = AppState.addEventListener('change', nextState => {
-            if (nextState === 'active') {
-                refreshCacheSize();
-                refreshThermal();
-            }
-        });
-
+        isMountedRef.current = true;
         return () => {
             cancelled = true;
+            isMountedRef.current = false;
             unsubTools();
             unsubSessions();
             unsubThermal();
-            appStateSub.remove();
-            if (copyTimerRef.current) {
-                clearTimeout(copyTimerRef.current);
-                copyTimerRef.current = null;
-            }
         };
     }, [dispatch]);
 
-    const formattedCacheSize = useMemo(() => {
-        if (cacheSizeBytes <= 0) return '0.0 MB';
-        if (cacheSizeBytes >= 1024 * 1024 * 1024) {
-            return `${(cacheSizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    useAppActive((isActive) => {
+        if (!isActive || !isMountedRef.current) return;
+        if (typeof LLMService.getCacheSizeBytes === 'function') {
+            LLMService.getCacheSizeBytes()
+                .then(bytes => {
+                    if (isMountedRef.current && typeof bytes === 'number' && Number.isFinite(bytes)) {
+                        setCacheSizeBytes(bytes);
+                    }
+                })
+                .catch(() => {});
         }
-        return `${(cacheSizeBytes / (1024 * 1024)).toFixed(1)} MB`;
-    }, [cacheSizeBytes]);
+        if (typeof LLMService.getThermalStatus === 'function') {
+            LLMService.getThermalStatus()
+                .then(info => {
+                    if (isMountedRef.current && info) setThermalStatus(info);
+                })
+                .catch(() => {});
+        }
+    });
+
+    const formattedCacheSize = useMemo(
+        () => formatBytes(cacheSizeBytes, { zeroLabel: '0.0 MB' }),
+        [cacheSizeBytes],
+    );
     const { totalDownloadedSizeGB, downloadedModelCount } = useMemo(() => {
         let totalBytes = 0;
         let count = 0;
@@ -854,6 +777,27 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const handleSelectTheme = useCallback(
         (selectedTheme: ThemeMode) => {
             dispatch(setTheme(selectedTheme));
+        },
+        [dispatch],
+    );
+
+    const handleSelectThemePreset = useCallback(
+        (presetId: ThemePresetId) => {
+            dispatch(setThemePreset(presetId));
+        },
+        [dispatch],
+    );
+
+    const handleSelectGlassIntensity = useCallback(
+        (intensity: number) => {
+            dispatch(setGlassIntensity(clampGlassIntensity(intensity)));
+        },
+        [dispatch],
+    );
+
+    const handleSelectGlassTransparency = useCallback(
+        (transparency: number) => {
+            dispatch(setGlassTransparency(clampGlassTransparency(transparency)));
         },
         [dispatch],
     );
@@ -996,16 +940,8 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const handleCopyPath = useCallback(() => {
         if (modelsDirState !== 'ready' || !modelsDirectory) return;
-        Clipboard.setString(modelsDirectory);
-        setCopiedPath(true);
-        if (copyTimerRef.current) {
-            clearTimeout(copyTimerRef.current);
-        }
-        copyTimerRef.current = setTimeout(() => {
-            setCopiedPath(false);
-            copyTimerRef.current = null;
-        }, 2000);
-    }, [modelsDirState, modelsDirectory]);
+        copyPathWithFeedback(modelsDirectory);
+    }, [copyPathWithFeedback, modelsDirState, modelsDirectory]);
 
     const handlePurgeChats = useCallback(() => {
         notifyAlert(
@@ -1053,6 +989,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                     style: 'destructive',
                     onPress: () => {
                         dispatch(setTheme('system'));
+                        dispatch(setThemePreset(DEFAULT_THEME_PRESET));
+                        dispatch(setGlassIntensity(DEFAULT_GLASS_INTENSITY));
+                        dispatch(setGlassTransparency(DEFAULT_GLASS_TRANSPARENCY));
                         dispatch(setPreferredBackend('AUTO'));
                         dispatch(resetInferencePrefs());
                         if (typeof LLMService.setLifecycleConfig === 'function') {
@@ -1072,10 +1011,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
         }
         try {
             const payload = await exportAllSessionsArchiveJson();
-            await Share.share({
-                title: 'Chat backup (JSON)',
-                message: payload,
-            });
+            await shareTextPayload('Chat backup (JSON)', payload);
         } catch (err: any) {
             notifyAlert('Backup Export Failed', err?.message || 'Could not export backup JSON.');
         }
@@ -1087,16 +1023,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
             return;
         }
         try {
-            const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
-            const pickedList = await picker.pick({
-                type: [picker.types.allFiles],
-                allowMultiSelection: false,
-            });
-            const file = pickedList?.[0];
-            if (!file?.uri) return;
-            const response = await fetch(file.uri);
-            const rawJson = await response.text();
-            const chatImportResult = await importSessionsArchiveJson(rawJson);
+            const picked = await pickJsonTextFile();
+            if (picked.canceled) return;
+            const chatImportResult = await importSessionsArchiveJson(picked.text);
             const updatedIndex = await loadSessionIndex();
             setSavedChatCount(updatedIndex.length);
             notifyAlert(
@@ -1104,7 +1033,6 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                 `Restored ${chatImportResult.importedCount} conversation${chatImportResult.importedCount === 1 ? '' : 's'}${chatImportResult.skippedCount > 0 ? ` (${chatImportResult.skippedCount} skipped)` : ''}.`,
             );
         } catch (err: any) {
-            if (err?.code === 'OPERATION_CANCELED') return;
             notifyAlert(
                 'Couldn’t import chats',
                 err?.message || 'This file doesn’t contain a list of chats. Choose a chat backup and try again.',
@@ -1115,10 +1043,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const handleExportPersonalizationJson = useCallback(async () => {
         try {
             const bundle = serializePersonalizationExport(personalization);
-            await Share.share({
-                title: 'Personalization backup (JSON)',
-                message: JSON.stringify(bundle, null, 2),
-            });
+            await shareTextPayload('Personalization backup (JSON)', JSON.stringify(bundle, null, 2));
         } catch (err: any) {
             notifyAlert('Export Failed', err?.message || 'Could not export personalization backup.');
         }
@@ -1126,16 +1051,9 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
 
     const handleImportPersonalizationJson = useCallback(async () => {
         try {
-            const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
-            const pickedList = await picker.pick({
-                type: [picker.types.allFiles],
-                allowMultiSelection: false,
-            });
-            const file = pickedList?.[0];
-            if (!file?.uri) return;
-            const response = await fetch(file.uri);
-            const rawJson = await response.text();
-            const parsed = parsePersonalizationImport(rawJson);
+            const picked = await pickJsonTextFile();
+            if (picked.canceled) return;
+            const parsed = parsePersonalizationImport(picked.text);
             if (!parsed) {
                 notifyAlert(
                     'Couldn’t import personalization data',
@@ -1148,8 +1066,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                 'Personalization imported',
                 `Imported ${parsed.memories.length} memor${parsed.memories.length === 1 ? 'y' : 'ies'}.`,
             );
-        } catch (err: any) {
-            if (err?.code === 'OPERATION_CANCELED') return;
+        } catch {
             notifyAlert(
                 'Couldn’t import personalization data',
                 'Choose a personalization backup in JSON format.',
@@ -1158,32 +1075,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     }, [dispatch]);
 
     const ambientColors = useMemo(
-        () =>
-            isDark
-                ? ['rgba(255, 255, 255, 0.065)', 'rgba(255, 255, 255, 0.0)']
-                : ['rgba(0, 0, 0, 0.04)', 'rgba(0, 0, 0, 0.0)'],
-        [isDark],
+        () => [...theme.colors.ambientTop],
+        [theme.colors.ambientTop],
     );
 
     const monochromeTheme = useMemo(() => {
-        const bgCanvas = isDark ? '#090A0D' : '#F6F6F8';
-        const headerGlass = isDark ? 'rgba(24, 25, 29, 0.78)' : 'rgba(255, 255, 255, 0.88)';
-        const cardGlass = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.85)';
-        const cardGlassExpanded = isDark
-            ? 'rgba(255, 255, 255, 0.065)'
-            : 'rgba(255, 255, 255, 0.94)';
-        const subSurface = isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.035)';
-        const borderSubtle = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.09)';
-        const borderExpanded = isDark ? 'rgba(255, 255, 255, 0.19)' : 'rgba(0, 0, 0, 0.16)';
-        const textPrimary = isDark ? '#FFFFFF' : '#09090B';
-        const textSecondary = isDark ? '#A1A1AA' : '#52525B';
-        const activeSurface = isDark ? '#FFFFFF' : '#111111';
-        const activeInk = isDark ? '#090A0D' : '#FFFFFF';
-        const activeMutedInk = isDark ? '#52525B' : '#D4D4D8';
-
-        return StyleSheet.create({
+        const c = theme.colors;
+        return {
             rootBg: {
-                backgroundColor: bgCanvas,
+                backgroundColor: c.canvas,
                 paddingTop: Math.max(insets.top + 8, 16),
             },
             scrollContentPad: {
@@ -1193,67 +1093,68 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                 maxWidth: isTablet ? 720 : 540,
             },
             headerGlassBar: {
-                backgroundColor: headerGlass,
-                borderColor: borderExpanded,
+                backgroundColor: c.headerGlass,
+                borderColor: c.borderStrong,
+                elevation: theme.glassTransparency > 1.2 ? 0 : 4,
             },
             headerIconCircle: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: c.surfaceSubtle,
+                borderColor: c.border,
             },
             cardBase: {
-                backgroundColor: cardGlass,
-                borderColor: borderSubtle,
+                backgroundColor: c.card,
+                borderColor: c.border,
             },
             cardExpanded: {
-                backgroundColor: cardGlassExpanded,
-                borderColor: borderExpanded,
+                backgroundColor: c.surfaceActive,
+                borderColor: c.borderStrong,
             },
             subSurfaceBox: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: c.surfaceSubtle,
+                borderColor: c.border,
             },
             pillIdle: {
-                backgroundColor: subSurface,
-                borderColor: borderSubtle,
+                backgroundColor: c.surfaceSubtle,
+                borderColor: c.border,
             },
             pillInvertedBadge: {
-                backgroundColor: isDark ? 'rgba(9, 10, 13, 0.08)' : 'rgba(255, 255, 255, 0.14)',
-                borderColor: isDark ? 'rgba(9, 10, 13, 0.16)' : 'rgba(255, 255, 255, 0.24)',
+                backgroundColor: c.solidBadgeBg,
+                borderColor: c.solidBadgeBorder,
             },
             pillActive: {
-                backgroundColor: activeSurface,
-                borderColor: activeSurface,
+                backgroundColor: c.solidBg,
+                borderColor: c.solidBg,
             },
             dividerLine: {
-                backgroundColor: borderSubtle,
+                backgroundColor: c.divider,
             },
             primaryText: {
-                color: textPrimary,
+                color: c.text,
             },
             secondaryText: {
-                color: textSecondary,
+                color: c.secondaryText,
             },
             invertedPrimaryText: {
-                color: activeInk,
+                color: c.solidInk,
             },
             invertedSecondaryText: {
-                color: activeMutedInk,
+                color: c.solidMutedInk,
             },
             destructiveOutlineBtn: {
-                backgroundColor: subSurface,
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(0, 0, 0, 0.28)',
+                backgroundColor: c.surfaceSubtle,
+                borderColor: c.destructiveBorder,
             },
             invertedDotBg: {
-                backgroundColor: activeInk,
+                backgroundColor: c.solidInk,
             },
             activeDotBg: {
-                backgroundColor: textPrimary,
+                backgroundColor: c.text,
             },
             inactiveDotBg: {
-                backgroundColor: textSecondary,
+                backgroundColor: c.secondaryText,
             },
-        });
-    }, [insets.bottom, insets.top, isDark, isTablet]);
+        };
+    }, [insets.bottom, insets.top, isTablet, theme.colors, theme.glassTransparency]);
 
     const voiceSummaryPill = useMemo(() => {
         switch (liveTalk.assistantModeStatus) {
@@ -1296,8 +1197,10 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
     const tempTierLabel =
         temperature <= 0.3 ? 'Precise' : temperature <= 0.7 ? 'Balanced' : 'Creative';
 
-    const iconInk = isDark ? '#FFFFFF' : '#09090B';
-    const mutedInk = isDark ? '#A1A1AA' : '#52525B';
+    const iconInk = theme.colors.text;
+    const mutedInk = theme.colors.secondaryText;
+    const activeThemePresetMeta =
+        THEME_PRESET_LIST.find(item => item.id === currentThemePreset) ?? THEME_PRESET_LIST[0];
 
     return (
         <View style={[styles.rootContainer, monochromeTheme.rootBg]}>
@@ -1312,6 +1215,7 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
             <View style={[styles.shell, monochromeTheme.contentWidthShell]}>
                 {/* Floating Frosted Glass Header */}
                 <View style={[styles.headerGlassCard, monochromeTheme.headerGlassBar]}>
+                    <TopGlassSheen />
                     <Pressable
                         testID="settings-back-btn"
                         onPress={onBack}
@@ -1352,14 +1256,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         title={t('catAppearance')}
                         summaryPill={appearanceSummaryPill}
                         defaultExpanded={initialCategory === 'appearance'}
-                        isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
                         titleStyle={monochromeTheme.primaryText}
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
+                        dividerColor={theme.colors.divider}
+                        activeIconColor={iconInk}
+                        mutedIconColor={mutedInk}>
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
                             {t('colorThemeTitle')}
                         </Text>
@@ -1372,6 +1277,105 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             onSelect={handleSelectTheme}
                             isDark={isDark}
                             accessibilityLabel="Color Theme"
+                        />
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <View style={styles.metricHeaderRow}>
+                            <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
+                                {t('themePresetTitle')}
+                            </Text>
+                            <Text style={[styles.metricValue, monochromeTheme.primaryText]}>
+                                {activeThemePresetMeta.label}
+                            </Text>
+                        </View>
+                        <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
+                            {t('themePresetHint')}
+                        </Text>
+                        <View
+                            style={styles.presetList}
+                            accessibilityRole="radiogroup"
+                            accessibilityLabel={t('themePresetTitle')}>
+                            {THEME_PRESET_LIST.map(preset => {
+                                const selected = preset.id === currentThemePreset;
+                                return (
+                                    <Pressable
+                                        key={preset.id}
+                                        testID={`settings-theme-preset-${preset.id}`}
+                                        onPress={() => handleSelectThemePreset(preset.id)}
+                                        accessibilityRole="radio"
+                                        accessibilityState={{ selected }}
+                                        accessibilityLabel={`Theme preset ${preset.label}`}
+                                        style={[
+                                            styles.presetCard,
+                                            selected ? monochromeTheme.cardExpanded : monochromeTheme.subSurfaceBox,
+                                            selected ? { borderColor: theme.colors.borderActive } : null,
+                                        ]}>
+                                        <View style={styles.presetTopRow}>
+                                            <View style={styles.presetTitleGroup}>
+                                                <View style={styles.swatchGroup}>
+                                                    {preset.previewSwatches.map((hex, idx) => (
+                                                        <View
+                                                            key={`${preset.id}-sw-${idx}`}
+                                                            style={[
+                                                                styles.swatchDot,
+                                                                {
+                                                                    backgroundColor: hex,
+                                                                    borderColor: theme.colors.borderStrong,
+                                                                },
+                                                            ]}
+                                                        />
+                                                    ))}
+                                                </View>
+                                                <Text style={[styles.presetTitle, monochromeTheme.primaryText]}>
+                                                    {preset.label}
+                                                </Text>
+                                            </View>
+                                            {selected ? (
+                                                <View style={[styles.presetActivePill, monochromeTheme.pillActive]}>
+                                                    <Text style={[styles.presetActiveText, monochromeTheme.invertedPrimaryText]}>
+                                                        Active
+                                                    </Text>
+                                                </View>
+                                            ) : null}
+                                        </View>
+                                        <Text style={[styles.presetDesc, monochromeTheme.secondaryText]}>
+                                            {preset.description}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <LiquidGlassSlider
+                            label={t('glassEffectTitle')}
+                            hint={t('glassEffectHint')}
+                            value={currentGlassIntensity}
+                            min={MIN_GLASS_INTENSITY}
+                            max={MAX_GLASS_INTENSITY}
+                            step={0.02}
+                            defaultValue={DEFAULT_GLASS_INTENSITY}
+                            sliderTestID="settings-slider-frosted"
+                            valueTestID="settings-frosted-value"
+                            leftCaption="Flat"
+                            rightCaption="Ultra frost"
+                            onValueChange={handleSelectGlassIntensity}
+                        />
+
+                        <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
+                        <LiquidGlassSlider
+                            label={t('glassTransparencyTitle')}
+                            hint={t('glassTransparencyHint')}
+                            value={currentGlassTransparency}
+                            min={MIN_GLASS_TRANSPARENCY}
+                            max={MAX_GLASS_TRANSPARENCY}
+                            step={0.02}
+                            defaultValue={DEFAULT_GLASS_TRANSPARENCY}
+                            sliderTestID="settings-slider-transparency"
+                            valueTestID="settings-transparency-value"
+                            leftCaption="Solid"
+                            rightCaption="Clear"
+                            onValueChange={handleSelectGlassTransparency}
                         />
 
                         <View style={[styles.innerDivider, monochromeTheme.dividerLine]} />
@@ -1421,14 +1425,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         title={t('catPersonalization')}
                         summaryPill={personalizationSummaryPill}
                         defaultExpanded={initialCategory === 'personalization'}
-                        isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
                         titleStyle={monochromeTheme.primaryText}
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
+                        dividerColor={theme.colors.divider}
+                        activeIconColor={iconInk}
+                        mutedIconColor={mutedInk}>
                         <PersonalizationSettingsSection isDark={isDark} isTablet={isTablet} />
                     </GlassCategorySection>
 
@@ -1438,14 +1443,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         title={t('catGeneration')}
                         summaryPill={generationSummaryPill}
                         defaultExpanded={initialCategory === 'generation'}
-                        isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
                         titleStyle={monochromeTheme.primaryText}
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
+                        dividerColor={theme.colors.divider}
+                        activeIconColor={iconInk}
+                        mutedIconColor={mutedInk}>
                         <View style={styles.metricHeaderRow}>
                             <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
                                 Thinking mode
@@ -1507,14 +1513,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         title={t('catEngine')}
                         summaryPill={engineSummaryPill}
                         defaultExpanded={!initialCategory || initialCategory === 'engine'}
-                        isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
                         titleStyle={monochromeTheme.primaryText}
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
+                        dividerColor={theme.colors.divider}
+                        activeIconColor={iconInk}
+                        mutedIconColor={mutedInk}>
                         <Text style={[styles.controlLabel, monochromeTheme.primaryText]}>
                             Preferred processor
                         </Text>
@@ -1818,14 +1825,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         id="voice"
                         title={t('catVoice')}
                         summaryPill={voiceSummaryPill}
-                        isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
                         titleStyle={monochromeTheme.primaryText}
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
+                        dividerColor={theme.colors.divider}
+                        activeIconColor={iconInk}
+                        mutedIconColor={mutedInk}>
                         <AssistantSettingsSection embedded={true} />
                     </GlassCategorySection>
 
@@ -1835,14 +1843,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                             id="agent"
                             title={t('catOnlineTools')}
                             summaryPill={agentSummaryPill}
-                            isDark={isDark}
                             cardStyle={monochromeTheme.cardBase}
                             cardExpandedStyle={monochromeTheme.cardExpanded}
                             iconBoxStyle={monochromeTheme.subSurfaceBox}
                             titleStyle={monochromeTheme.primaryText}
                             pillStyle={monochromeTheme.pillIdle}
                             pillTextStyle={monochromeTheme.secondaryText}
-                            dividerStyle={monochromeTheme.dividerLine}>
+                            dividerColor={theme.colors.divider}
+                            activeIconColor={iconInk}
+                            mutedIconColor={mutedInk}>
                             <AgentToolSettings embedded={true} />
                         </GlassCategorySection>
                     ) : null}
@@ -1852,14 +1861,15 @@ const SettingsPage: React.FC<SettingsPageProps> = ({
                         id="storage"
                         title={t('catStorage')}
                         summaryPill={totalDownloadedSizeGB}
-                        isDark={isDark}
                         cardStyle={monochromeTheme.cardBase}
                         cardExpandedStyle={monochromeTheme.cardExpanded}
                         iconBoxStyle={monochromeTheme.subSurfaceBox}
                         titleStyle={monochromeTheme.primaryText}
                         pillStyle={monochromeTheme.pillIdle}
                         pillTextStyle={monochromeTheme.secondaryText}
-                        dividerStyle={monochromeTheme.dividerLine}>
+                        dividerColor={theme.colors.divider}
+                        activeIconColor={iconInk}
+                        mutedIconColor={mutedInk}>
                         <Text style={[styles.controlHint, monochromeTheme.secondaryText]}>
                             Manage storage, back up chats and review your privacy settings.
                         </Text>
@@ -2083,6 +2093,7 @@ const styles = StyleSheet.create({
         paddingVertical: 11,
         borderRadius: 18,
         borderWidth: 1,
+        overflow: 'hidden',
         gap: 12,
         shadowColor: '#000',
         shadowOffset: { width: 0, height: 4 },
@@ -2184,19 +2195,11 @@ const styles = StyleSheet.create({
         fontWeight: '700',
         letterSpacing: 0.4,
     },
-    accordionClip: {
-        overflow: 'hidden',
-    },
     accordionBody: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
         paddingHorizontal: 16,
         paddingBottom: 16,
     },
     accordionDivider: {
-        height: StyleSheet.hairlineWidth,
         marginBottom: 14,
     },
     innerDivider: {
@@ -2390,5 +2393,58 @@ const styles = StyleSheet.create({
     languageTileText: {
         fontSize: 13,
         fontWeight: '600',
+    },
+    presetList: {
+        gap: 8,
+    },
+    presetCard: {
+        borderRadius: 14,
+        borderWidth: 1,
+        paddingHorizontal: 13,
+        paddingVertical: 11,
+        gap: 5,
+    },
+    presetTopRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 10,
+    },
+    presetTitleGroup: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        flex: 1,
+        minWidth: 0,
+    },
+    swatchGroup: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+    },
+    swatchDot: {
+        width: 11,
+        height: 11,
+        borderRadius: 6,
+        borderWidth: 1,
+    },
+    presetTitle: {
+        fontSize: 14,
+        fontWeight: '700',
+        flexShrink: 1,
+    },
+    presetDesc: {
+        fontSize: 12,
+        lineHeight: 17,
+    },
+    presetActivePill: {
+        borderRadius: 999,
+        paddingHorizontal: 9,
+        paddingVertical: 3,
+    },
+    presetActiveText: {
+        fontSize: 10,
+        fontWeight: '700',
+        letterSpacing: 0.3,
     },
 });

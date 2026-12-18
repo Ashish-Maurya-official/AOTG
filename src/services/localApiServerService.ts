@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import type { LocalServerStatusResult } from '../native/turbo_modules/LLM/NativeLLM';
+import { readSecureToken, writeSecureToken } from './secureStorage';
 
 const LOCAL_SERVER_CFG_KEY = '@aotg/local_api_server_cfg';
 const LOCAL_API_TOKEN_KEY = 'local_api_token';
@@ -23,14 +24,6 @@ function getNativeLlm(): typeof import('../native/turbo_modules/LLM/NativeLLM').
   }
 }
 
-function getMemStorage(): typeof import('../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default | null {
-  try {
-    return require('../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default ?? null;
-  } catch {
-    return null;
-  }
-}
-
 export function generateRandomApiToken(): string {
   const alphabet = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
   let out = 'aotg_';
@@ -46,17 +39,13 @@ export interface LocalApiTokenResult {
 }
 
 export async function getOrCreateLocalApiTokenWithStatus(): Promise<LocalApiTokenResult> {
-  const storage = getMemStorage();
-  if (storage && typeof storage.getSecureToken === 'function' && typeof storage.saveSecureToken === 'function') {
-    const existing = await storage.getSecureToken(LOCAL_API_TOKEN_KEY).catch(() => '');
-    if (existing && existing.trim()) {
-      return { token: existing.trim(), persistedInKeystore: true };
-    }
-    const fresh = generateRandomApiToken();
-    const saved = await storage.saveSecureToken(LOCAL_API_TOKEN_KEY, fresh).catch(() => false);
-    return { token: saved ? fresh : '', persistedInKeystore: Boolean(saved) };
+  const existing = await readSecureToken(LOCAL_API_TOKEN_KEY);
+  if (existing && existing.trim()) {
+    return { token: existing.trim(), persistedInKeystore: true };
   }
-  return { token: '', persistedInKeystore: false };
+  const fresh = generateRandomApiToken();
+  const saved = await writeSecureToken(LOCAL_API_TOKEN_KEY, fresh);
+  return { token: saved ? fresh : '', persistedInKeystore: saved };
 }
 
 export async function getOrCreateLocalApiToken(): Promise<string> {
@@ -67,12 +56,9 @@ export async function getOrCreateLocalApiToken(): Promise<string> {
 
 export async function rotateLocalApiTokenWithStatus(): Promise<LocalApiTokenResult> {
   const fresh = generateRandomApiToken();
-  const storage = getMemStorage();
-  if (storage && typeof storage.saveSecureToken === 'function') {
-    const saved = await storage.saveSecureToken(LOCAL_API_TOKEN_KEY, fresh).catch(() => false);
-    if (saved) {
-      return { token: fresh, persistedInKeystore: true };
-    }
+  const saved = await writeSecureToken(LOCAL_API_TOKEN_KEY, fresh);
+  if (saved) {
+    return { token: fresh, persistedInKeystore: true };
   }
   return { token: '', persistedInKeystore: false };
 }

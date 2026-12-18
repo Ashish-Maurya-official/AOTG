@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useMemo, useState } from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useTheme } from '../../theme/ThemeProvider';
-import BlockHeader from './BlockHeader';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import { useAppTheme } from '../../theme/useAppTheme';
+import BlockCardFrame from './BlockCardFrame';
 import { useCopiedState } from './useCopiedState';
 
 interface DiagramBlockProps {
@@ -158,8 +158,7 @@ const DIAGRAM_TOGGLE_OPTIONS = [
 ];
 
 const DiagramBlock: React.FC<DiagramBlockProps> = memo(({ content, title }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
     const { copied, copy } = useCopiedState();
     const [viewMode, setViewMode] = useState<'flow' | 'code'>('flow');
 
@@ -175,118 +174,98 @@ const DiagramBlock: React.FC<DiagramBlockProps> = memo(({ content, title }) => {
 
     const palette = useMemo(
         () => ({
-            cardBg: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
-            nodeBg: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(17, 24, 39, 0.05)',
-            nodeBorder: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(17, 24, 39, 0.14)',
-            terminalNodeBg: isDark ? 'rgba(48, 209, 88, 0.14)' : 'rgba(16, 163, 127, 0.10)',
-            terminalNodeBorder: isDark ? 'rgba(48, 209, 88, 0.42)' : 'rgba(16, 163, 127, 0.36)',
-            terminalNodeText: isDark ? '#6EE7B7' : '#047857',
-            rawBg: isDark ? '#14161D' : '#F3F4F6',
+            nodeBg: theme.colors.surfacePill,
+            nodeBorder: theme.colors.borderStrong,
+            terminalNodeBg: theme.colors.successSoft,
+            terminalNodeBorder: theme.isDark ? 'rgba(48, 209, 88, 0.42)' : 'rgba(16, 163, 127, 0.36)',
+            terminalNodeText: theme.isDark ? '#6EE7B7' : '#047857',
+            rawBg: theme.isDark ? theme.colors.surfaceSolid : theme.colors.background,
         }),
-        [isDark],
+        [theme.colors.background, theme.colors.borderStrong, theme.colors.successSoft, theme.colors.surfacePill, theme.colors.surfaceSolid, theme.isDark],
     );
 
     const headerLabel = title ? `${parsed.diagramType} · ${title}` : parsed.diagramType;
     const showCode = viewMode === 'code' || parsed.chains.length === 0;
 
     return (
-        <View
-            style={[
-                styles.container,
-                {
-                    backgroundColor: palette.cardBg,
-                    borderColor: palette.borderColor,
-                },
-            ]}>
-            <BlockHeader
-                label={headerLabel}
-                surface={isDark ? 'dark' : 'light'}
-                copied={copied}
-                onCopy={handleCopy}
-                toggleOptions={parsed.chains.length > 0 ? DIAGRAM_TOGGLE_OPTIONS : undefined}
-                selectedToggle={viewMode}
-                onSelectToggle={handleSelectToggle}
-            />
-
+        <BlockCardFrame
+            label={headerLabel}
+            copied={copied}
+            onCopy={handleCopy}
+            toggleOptions={parsed.chains.length > 0 ? DIAGRAM_TOGGLE_OPTIONS : undefined}
+            selectedToggle={viewMode}
+            onSelectToggle={handleSelectToggle}
+            backgroundColor={theme.isDark ? theme.colors.surface : theme.colors.surfaceSolid}
+            containerStyle={styles.container}
+            contentContainerStyle={
+                showCode
+                    ? [styles.codeScroll, { backgroundColor: palette.rawBg }]
+                    : styles.flowScroll
+            }
+        >
             {showCode ? (
-                <ScrollView
-                    horizontal
-                    nestedScrollEnabled
-                    showsHorizontalScrollIndicator
-                    contentContainerStyle={[styles.codeScroll, { backgroundColor: palette.rawBg }]}>
-                    <Text selectable style={[styles.rawCode, { color: colors.text }]}>
-                        {content}
-                    </Text>
-                </ScrollView>
+                <Text selectable style={[styles.rawCode, { color: theme.colors.text }]}>
+                    {content}
+                </Text>
             ) : (
-                <ScrollView
-                    horizontal
-                    nestedScrollEnabled
-                    showsHorizontalScrollIndicator
-                    contentContainerStyle={styles.flowScroll}>
-                    <View style={styles.chainsCol}>
-                        {parsed.chains.map((chain, chainIdx) => (
-                            <View key={`chain-${chainIdx}`} style={styles.chainRow}>
-                                {chain.nodes.map((node, nodeIdx) => {
-                                    const isLastNode = nodeIdx === chain.nodes.length - 1;
-                                    return (
-                                        <React.Fragment key={`node-${chainIdx}-${nodeIdx}`}>
-                                            <View
+                <View style={styles.chainsCol}>
+                    {parsed.chains.map((chain, chainIdx) => (
+                        <View key={`chain-${chainIdx}`} style={styles.chainRow}>
+                            {chain.nodes.map((node, nodeIdx) => {
+                                const isLastNode = nodeIdx === chain.nodes.length - 1;
+                                return (
+                                    <React.Fragment key={`node-${chainIdx}-${nodeIdx}`}>
+                                        <View
+                                            style={[
+                                                styles.nodePill,
+                                                {
+                                                    backgroundColor: isLastNode
+                                                        ? palette.terminalNodeBg
+                                                        : palette.nodeBg,
+                                                    borderColor: isLastNode
+                                                        ? palette.terminalNodeBorder
+                                                        : palette.nodeBorder,
+                                                },
+                                            ]}>
+                                            <Text
                                                 style={[
-                                                    styles.nodePill,
+                                                    styles.nodeText,
                                                     {
-                                                        backgroundColor: isLastNode
-                                                            ? palette.terminalNodeBg
-                                                            : palette.nodeBg,
-                                                        borderColor: isLastNode
-                                                            ? palette.terminalNodeBorder
-                                                            : palette.nodeBorder,
+                                                        color: isLastNode
+                                                            ? palette.terminalNodeText
+                                                            : theme.colors.text,
                                                     },
                                                 ]}>
-                                                <Text
-                                                    style={[
-                                                        styles.nodeText,
-                                                        {
-                                                            color: isLastNode
-                                                                ? palette.terminalNodeText
-                                                                : colors.text,
-                                                        },
-                                                    ]}>
-                                                    {node.label}
+                                                {node.label}
+                                            </Text>
+                                        </View>
+
+                                        {!isLastNode ? (
+                                            <View style={styles.edgeCol}>
+                                                {node.edgeLabel ? (
+                                                    <Text style={[styles.edgeLabel, { color: theme.colors.secondaryText }]}>
+                                                        {node.edgeLabel}
+                                                    </Text>
+                                                ) : null}
+                                                <Text style={[styles.arrowText, { color: theme.colors.secondaryText }]}>
+                                                    →
                                                 </Text>
                                             </View>
-
-                                            {!isLastNode ? (
-                                                <View style={styles.edgeCol}>
-                                                    {node.edgeLabel ? (
-                                                        <Text style={[styles.edgeLabel, { color: colors.secondaryText }]}>
-                                                            {node.edgeLabel}
-                                                        </Text>
-                                                    ) : null}
-                                                    <Text style={[styles.arrowText, { color: colors.secondaryText }]}>
-                                                        →
-                                                    </Text>
-                                                </View>
-                                            ) : null}
-                                        </React.Fragment>
-                                    );
-                                })}
-                            </View>
-                        ))}
-                    </View>
-                </ScrollView>
+                                        ) : null}
+                                    </React.Fragment>
+                                );
+                            })}
+                        </View>
+                    ))}
+                </View>
             )}
-        </View>
+        </BlockCardFrame>
     );
 });
 
 const styles = StyleSheet.create({
     container: {
-        marginVertical: 8,
         borderRadius: 20,
-        borderWidth: 1,
-        overflow: 'hidden',
     },
     flowScroll: {
         padding: 14,

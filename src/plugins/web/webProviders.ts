@@ -1,3 +1,5 @@
+import { readSecureToken, removeSecureToken, writeSecureToken } from '../../services/secureStorage';
+
 function getAsyncStorage(): {
   getItem: (key: string) => Promise<string | null>;
   setItem: (key: string, val: string) => Promise<void>;
@@ -5,16 +7,6 @@ function getAsyncStorage(): {
   try {
     const mod = require('@react-native-async-storage/async-storage');
     return mod?.default ?? mod ?? null;
-  } catch {
-    return null;
-  }
-}
-
-function getMemStorage():
-  | typeof import('../../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default
-  | null {
-  try {
-    return require('../../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default ?? null;
   } catch {
     return null;
   }
@@ -56,33 +48,17 @@ export function getWebSearchSettingsSync(): WebSearchSettingsState {
 }
 
 export async function saveWebSearchApiKey(apiKey: string): Promise<boolean> {
-  const storage = getMemStorage();
   const clean = apiKey.trim();
-  if (!storage) return false;
   if (!clean) {
-    if (typeof storage.deleteSecureToken === 'function') {
-      return storage.deleteSecureToken(WEB_BYOK_KEYSTORE_KEY).catch(() => false);
-    }
-    return false;
+    return removeSecureToken(WEB_BYOK_KEYSTORE_KEY);
   }
-  if (typeof storage.saveSecureToken === 'function') {
-    return storage.saveSecureToken(WEB_BYOK_KEYSTORE_KEY, clean).catch(() => false);
-  }
-  return false;
+  return writeSecureToken(WEB_BYOK_KEYSTORE_KEY, clean);
 }
 
 export async function loadWebSearchApiKey(): Promise<{ key: string; fromKeystore: boolean }> {
-  const storage = getMemStorage();
-  if (!storage || typeof storage.getSecureToken !== 'function') {
-    return { key: '', fromKeystore: false };
-  }
-  try {
-    const val = (await storage.getSecureToken(WEB_BYOK_KEYSTORE_KEY)) || '';
-    const trimmed = val.trim();
-    return { key: trimmed, fromKeystore: Boolean(trimmed) };
-  } catch {
-    return { key: '', fromKeystore: false };
-  }
+  const val = await readSecureToken(WEB_BYOK_KEYSTORE_KEY);
+  const trimmed = val.trim();
+  return { key: trimmed, fromKeystore: Boolean(trimmed) };
 }
 
 export async function loadWebSearchSettings(): Promise<WebSearchSettingsState> {

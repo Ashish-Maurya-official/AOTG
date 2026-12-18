@@ -1,31 +1,25 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    Animated,
-    AppState,
     FlatList,
-    Modal,
-    PanResponder,
     Platform,
     Pressable,
     ScrollView,
     StyleSheet,
     Text,
     View,
-    useWindowDimensions,
 } from 'react-native';
 import { notifyAlert } from '../services/appNotificationService';
 import { ensureNotificationPermissionOnce } from '../services/permissionService';
 import { pick, types as DocumentPickerTypes, isErrorWithCode, errorCodes, saveDocuments } from '@react-native-documents/picker';
 import { useSelector, useDispatch } from 'react-redux';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import LinearGradient from 'react-native-linear-gradient';
-import Svg, { Path } from 'react-native-svg';
 import Reanimated, {
     useAnimatedStyle,
     useSharedValue,
     withSpring,
+    withTiming,
 } from 'react-native-reanimated';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
 import { RootState } from '../store/store';
 import DownloadIcon from '../static/images/SVG/DownloadIcon';
 import DeleteIcon from '../static/images/SVG/DeleteIcon';
@@ -36,12 +30,15 @@ import DriveIcon from '../static/images/SVG/DriveIcon';
 import ShareIcon from '../static/images/SVG/ShareIcon';
 import EditIcon from '../static/images/SVG/EditIcon';
 import { prepareModelTools } from '../agentCore/toolRuntime';
+import { ImportIcon } from './icons/AppIcons';
 import WaveProgressBar from './WaveProgressBar';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useAppActive } from '../hooks/useAppActive';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
 import ModelFamilyIcon from './ModelFamilyIcon';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
 import OrbProgressBar from './OrbProgressBar';
-import { FrostedToastOverlay } from './FrostedNotificationHost';
+import FrostedModalSheet from './common/FrostedModalSheet';
+import SelectableChip from './common/SelectableChip';
 
 import {
     AVAILABLE_MODELS,
@@ -53,8 +50,6 @@ import {
     setDownloaded,
     setDownloadError,
     setDownloadCancelled,
-    hydrateDownloadState,
-    syncModelStatus,
     startLoadingModel,
     setModelLoadFailed,
     setLoadedModel,
@@ -99,13 +94,21 @@ import {
 import type { BenchmarkResult } from '../native/turbo_modules/LLM/NativeLLM';
 import type { HfModelFileEntry } from '../services/hfHubService';
 import {
-    loadExternalModelPaths,
     saveExternalModelPath,
     removeExternalModelPath,
-    loadCustomModels,
     saveCustomModel,
     removeCustomModelStorage,
 } from '../services/modelStorageService';
+import {
+    reconcileNativeDownloadStates,
+    reconcileOnDiskModels,
+} from '../services/modelSyncService';
+import {
+    formatBytes,
+    formatContextCapLabel,
+    formatEtaSeconds,
+    parseModelSizeBytes,
+} from '../utils/formatters';
 import {
     findMatchingCatalogModel,
     inferModelCapabilities,
@@ -145,67 +148,7 @@ const CATEGORY_OPTIONS: { key: CategoryFilter; label: string }[] = [
     { key: 'audio', label: 'Audio' },
 ];
 
-const GLASS_SHEEN_START = { x: 0.5, y: 0 };
-const GLASS_SHEEN_END = { x: 0.5, y: 1 };
-
-const ImportGlyph = memo(({ color, size = 15 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Path
-            d="M12 15V4M12 4L7.5 8.5M12 4L16.5 8.5M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-        />
-    </Svg>
-));
-
-const CloseGlyph = memo(({ color, size = 16 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Path
-            d="M6 6L18 18M18 6L6 18"
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-        />
-    </Svg>
-));
-
-const formatBytes = (bytes: number): string => {
-    if (bytes <= 0) return '0 B';
-    const mb = bytes / (1024 * 1024);
-    if (mb < 1024) {
-        return `${mb.toFixed(1)} MB`;
-    }
-    return `${(mb / 1024).toFixed(2)} GB`;
-};
-
-const formatEtaSeconds = (etaSeconds?: number): string => {
-    if (etaSeconds === undefined || etaSeconds < 0) return '';
-    if (etaSeconds >= 3600) {
-        const hours = Math.floor(etaSeconds / 3600);
-        const mins = Math.floor((etaSeconds % 3600) / 60);
-        return mins > 0 ? `~${hours}h ${mins}m left` : `~${hours}h left`;
-    }
-    if (etaSeconds >= 60) {
-        const mins = Math.floor(etaSeconds / 60);
-        const secs = Math.floor(etaSeconds % 60);
-        return secs > 0 ? `~${mins}m ${secs}s left` : `~${mins}m left`;
-    }
-    return `~${Math.floor(etaSeconds)}s left`;
-};
-
-const formatContextCapLabel = (maxContextLength?: number): string => {
-    if (!maxContextLength || maxContextLength <= 0) return '';
-    if (maxContextLength >= 1000000) return '1M';
-    if (maxContextLength >= 1000) return `${Math.round(maxContextLength / 1000)}K`;
-    return String(maxContextLength);
-};
-
 interface MonochromeSheetTheme {
-    backdropBg: object;
-    sheetGlass: object;
-    handlePill: object;
     iconWell: object;
     cardIdle: object;
     cardLoaded: object;
@@ -221,59 +164,6 @@ interface MonochromeSheetTheme {
     dotMuted: object;
     errorBanner: object;
 }
-
-interface FilterPillProps {
-    option: { key: CategoryFilter; label: string };
-    selected: boolean;
-    onSelect: (key: CategoryFilter) => void;
-    activeStyle: object;
-    idleStyle: object;
-    activeTextStyle: object;
-    idleTextStyle: object;
-}
-
-const FilterPill = memo(
-    ({
-        option,
-        selected,
-        onSelect,
-        activeStyle,
-        idleStyle,
-        activeTextStyle,
-        idleTextStyle,
-    }: FilterPillProps) => {
-        const handlePress = useCallback(() => {
-            onSelect(option.key);
-        }, [onSelect, option.key]);
-
-        const getPillStyle = useCallback(
-            ({ pressed }: { pressed: boolean }) => [
-                styles.filterPill,
-                selected ? activeStyle : idleStyle,
-                pressed ? styles.pressableDimmed : null,
-            ],
-            [activeStyle, idleStyle, selected],
-        );
-
-        return (
-            <Pressable
-                onPress={handlePress}
-                accessibilityRole="tab"
-                accessibilityState={{ selected }}
-                accessibilityLabel={`${option.label} models filter`}
-                style={getPillStyle}>
-                <Text
-                    numberOfLines={1}
-                    style={[
-                        styles.filterPillText,
-                        selected ? activeTextStyle : idleTextStyle,
-                    ]}>
-                    {option.label}
-                </Text>
-            </Pressable>
-        );
-    },
-);
 
 interface ModelItemProps {
     model: ModelInfo;
@@ -352,31 +242,30 @@ const ModelItem = memo(
         const clampedProgress = Math.min(Math.max(progress || 0, 0), 100);
 
         const [showError, setShowError] = useState(false);
-        const errorOpacity = useRef(new Animated.Value(0)).current;
-        const errorFadeStyle = useMemo(() => ({ opacity: errorOpacity }), [errorOpacity]);
+        const errorOpacitySV = useSharedValue(0);
+        const errorFadeStyle = useAnimatedStyle(() => ({ opacity: errorOpacitySV.value }), []);
 
         useEffect(() => {
             if (error) {
                 setShowError(true);
-                Animated.timing(errorOpacity, {
-                    toValue: 1,
-                    duration: 300,
-                    useNativeDriver: true,
-                }).start();
+                errorOpacitySV.value = withTiming(1, { duration: 300 });
 
                 const timer = setTimeout(() => {
-                    Animated.timing(errorOpacity, {
-                        toValue: 0,
-                        duration: 300,
-                        useNativeDriver: true,
-                    }).start(() => setShowError(false));
+                    errorOpacitySV.value = withTiming(0, { duration: 300 });
                 }, 3000);
+                const hideTimer = setTimeout(() => {
+                    setShowError(false);
+                }, 3300);
 
-                return () => clearTimeout(timer);
+                return () => {
+                    clearTimeout(timer);
+                    clearTimeout(hideTimer);
+                };
             }
             setShowError(false);
-            errorOpacity.setValue(0);
-        }, [error, status, errorOpacity]);
+            errorOpacitySV.value = 0;
+            return undefined;
+        }, [error, errorOpacitySV, status]);
 
         const handleDownloadPress = useCallback(() => {
             onDownload(model);
@@ -663,7 +552,7 @@ const ModelItem = memo(
 
                 {/* Monochrome Error Banner */}
                 {showError && error ? (
-                    <Animated.View
+                    <Reanimated.View
                         style={[
                             styles.errorBanner,
                             themeStyles.errorBanner,
@@ -674,7 +563,7 @@ const ModelItem = memo(
                                 ? 'Download cancelled.'
                                 : error.replace(/^Error:\s*/i, '')}
                         </Text>
-                    </Animated.View>
+                    </Reanimated.View>
                 ) : null}
 
                 {/* Action Controls Section */}
@@ -986,33 +875,14 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     initialHfRepoId = null,
     onClearInitialHfRepo,
 }) => {
-    const { mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
+    const isDark = theme.mode === 'dark';
     const dispatch = useDispatch();
     const insets = useSafeAreaInsets();
-    const { width, height } = useWindowDimensions();
-    const isTablet = isTabletWidth(width);
-
-    const translateY = useRef(new Animated.Value(height)).current;
-    const sheetScale = useRef(new Animated.Value(0.96)).current;
-    const backdropOpacity = useRef(new Animated.Value(0)).current;
-    const heightRef = useRef(height);
-    heightRef.current = height;
+    const { isTablet } = useResponsiveLayout();
 
     const [activeCategory, setActiveCategory] = useState<CategoryFilter>('all');
-    const [isOpenSettled, setIsOpenSettled] = useState(false);
-    const [isAppActive, setIsAppActive] = useState(
-        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
-    );
-
-    useEffect(() => {
-        const sub = AppState.addEventListener('change', (nextState) => {
-            setIsAppActive(nextState === 'active');
-        });
-        return () => {
-            sub.remove();
-        };
-    }, []);
+    const isAppActive = useAppActive();
 
     const listDropSV = useSharedValue(1);
     const listDropAnimStyle = useAnimatedStyle(
@@ -1040,110 +910,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         handleSelectCategory('all');
     }, [handleSelectCategory]);
 
-    const openAnimRef = useRef<Animated.CompositeAnimation | null>(null);
-    const isMountedRef = useRef(true);
-
-    useEffect(() => {
-        isMountedRef.current = true;
-        return () => {
-            isMountedRef.current = false;
-            openAnimRef.current?.stop();
-        };
-    }, []);
-
-    const openModal = useCallback(() => {
-        const startOffset = isTablet ? -28 : Math.max(heightRef.current, 600);
-        openAnimRef.current?.stop();
-        setIsOpenSettled(false);
-        backdropOpacity.setValue(0);
-        translateY.setValue(startOffset);
-        sheetScale.setValue(0.95);
-        const anim = Animated.parallel([
-            Animated.timing(backdropOpacity, {
-                toValue: 1,
-                duration: 240,
-                useNativeDriver: true,
-            }),
-            Animated.spring(translateY, {
-                toValue: 0,
-                useNativeDriver: true,
-                damping: 22,
-                stiffness: 240,
-            }),
-            Animated.spring(sheetScale, {
-                toValue: 1,
-                useNativeDriver: true,
-                damping: 20,
-                stiffness: 260,
-            }),
-        ]);
-        openAnimRef.current = anim;
-        anim.start(({ finished }) => {
-            if (finished && isMountedRef.current) {
-                setIsOpenSettled(true);
-            }
-        });
-    }, [backdropOpacity, isTablet, sheetScale, translateY]);
-
-    const closeModal = useCallback(() => {
-        const exitOffset = isTablet ? 24 : Math.max(heightRef.current, 600);
-        openAnimRef.current?.stop();
-        setIsOpenSettled(false);
-        Animated.parallel([
-            Animated.timing(backdropOpacity, {
-                toValue: 0,
-                duration: 180,
-                useNativeDriver: true,
-            }),
-            Animated.timing(translateY, {
-                toValue: exitOffset,
-                duration: 220,
-                useNativeDriver: true,
-            }),
-            Animated.timing(sheetScale, {
-                toValue: 0.96,
-                duration: 200,
-                useNativeDriver: true,
-            }),
-        ]).start(() => {
-            onClose();
-        });
-    }, [backdropOpacity, isTablet, onClose, sheetScale, translateY]);
-
-    const closeModalRef = useRef(closeModal);
-    closeModalRef.current = closeModal;
-
-    const panResponder = useRef(
-        PanResponder.create({
-            onStartShouldSetPanResponder: () => true,
-            onMoveShouldSetPanResponder: (_, gestureState) => gestureState.dy > 5,
-            onPanResponderMove: (_, gestureState) => {
-                if (gestureState.dy > 0) {
-                    translateY.setValue(gestureState.dy);
-                }
-            },
-            onPanResponderRelease: (_, gestureState) => {
-                if (gestureState.dy > 120 || gestureState.vy > 0.8) {
-                    closeModalRef.current();
-                } else {
-                    Animated.spring(translateY, {
-                        toValue: 0,
-                        useNativeDriver: true,
-                        bounciness: 4,
-                    }).start();
-                }
-            },
-        }),
-    ).current;
-
-    useEffect(() => {
-        if (visible) {
-            openModal();
-        }
-        return () => {
-            openAnimRef.current?.stop();
-        };
-    }, [visible, openModal]);
+    const closeModal = onClose;
 
     const modelStatuses = useSelector((state: RootState) => state.llm.modelStatuses);
     const preferredBackend = useSelector((state: RootState) => state.llm.preferredBackend);
@@ -1160,251 +927,45 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const modelStatusesRef = useRef(modelStatuses);
     modelStatusesRef.current = modelStatuses;
 
-    // Sync disk state for all models when modal opens (only after entrance settles)
+    // Sync disk state for all models when modal opens (yields 1 microtask so sheet mounts cleanly)
     useEffect(() => {
-        if (!visible || !isOpenSettled) return;
+        if (!visible) return;
 
         let isCancelled = false;
 
-        const syncDownloadedIfNeeded = (
-            modelId: string,
-            localPath: string,
-            isExternal?: boolean,
-        ) => {
-            const cur = modelStatusesRef.current[modelId];
-            if (cur?.status === 'loading' || cur?.status === 'downloading') {
-                if (isExternal && localPath && cur.externalPath !== localPath) {
-                    dispatch(setExternalPath({ modelId, externalPath: localPath }));
-                }
-                return;
-            }
-            if (
-                !cur ||
-                (cur.status !== 'downloaded' && cur.status !== 'loaded') ||
-                cur.localPath !== localPath
-            ) {
-                dispatch(syncModelStatus({ modelId, isDownloaded: true, localPath }));
-            }
-            if (isExternal && cur?.externalPath !== localPath) {
-                dispatch(setExternalPath({ modelId, externalPath: localPath }));
-            }
-        };
-
         (async () => {
-            const nativeDownloads =
-                typeof LLMService.getDownloadStates === 'function'
-                    ? await LLMService.getDownloadStates()
-                    : [];
-            if (isCancelled) return;
-            for (const record of nativeDownloads) {
-                if (record.status === 'completed') {
-                    const completedCheck = await LLMService.checkModelStatus(record.fileName);
-                    if (!isCancelled && completedCheck.isDownloaded) {
-                        syncDownloadedIfNeeded(record.modelId, completedCheck.localPath);
-                    }
-                } else {
-                    dispatch(
-                        hydrateDownloadState({
-                            modelId: record.modelId,
-                            status: record.status,
-                            progress: record.progress,
-                            bytesDownloaded: record.bytesDownloaded,
-                            totalBytes: record.totalBytes,
-                            speedBytesPerSec: record.speedBytesPerSec,
-                            etaSeconds: record.etaSeconds,
-                            errorMessage: record.errorMessage,
-                        }),
-                    );
-                }
-            }
-
-            const persistedCustomModels = await loadCustomModels();
-            if (isCancelled) return;
-            const externalPaths = await loadExternalModelPaths();
+            await Promise.resolve();
             if (isCancelled) return;
 
-            for (const cm of persistedCustomModels) {
-                if (isCancelled) return;
-                const matchedCatalog =
-                    findMatchingCatalogModel(cm.fileName) || findMatchingCatalogModel(cm.name);
-                if (matchedCatalog) {
-                    const extPath = externalPaths[cm.id];
-                    let resolvedPath = extPath;
-                    if (!resolvedPath) {
-                        const checkInternal = await LLMService.checkModelStatus(cm.fileName);
-                        if (checkInternal.isDownloaded) {
-                            resolvedPath = checkInternal.localPath;
-                        }
+            await reconcileNativeDownloadStates({
+                dispatch,
+                isCancelled: () => isCancelled,
+                onCompletedDownloaded: (modelId, localPath) => {
+                    const cur = modelStatusesRef.current[modelId];
+                    if (
+                        !cur ||
+                        (cur.status !== 'downloaded' && cur.status !== 'loaded') ||
+                        cur.localPath !== localPath
+                    ) {
+                        dispatch(setDownloaded({ modelId, localPath }));
                     }
-
-                    if (resolvedPath) {
-                        const exists = await LLMService.checkFileExists(resolvedPath);
-                        if (exists && !isCancelled) {
-                            syncDownloadedIfNeeded(matchedCatalog.id, resolvedPath, true);
-                            await saveExternalModelPath(matchedCatalog.id, resolvedPath);
-                            externalPaths[matchedCatalog.id] = resolvedPath;
-                        }
-                    }
-                    if (!isCancelled) {
-                        await removeCustomModelStorage(cm.id);
-                        await removeExternalModelPath(cm.id);
-                        dispatch(removeCustomModel(cm.id));
-                    }
-                } else if (!isCancelled) {
-                    dispatch(addCustomModel(cm));
-                }
-            }
-
-            for (const model of AVAILABLE_MODELS) {
-                if (isCancelled) return;
-                const externalPath = externalPaths[model.id];
-                if (externalPath) {
-                    const exists = await LLMService.checkFileExists(externalPath);
-                    if (isCancelled) return;
-                    if (exists) {
-                        syncDownloadedIfNeeded(model.id, externalPath, true);
-                    } else {
-                        await removeExternalModelPath(model.id);
-                        if (isCancelled) return;
-                        dispatch(clearExternalPath(model.id));
-                        let check = await LLMService.checkModelStatus(model.fileName);
-                        if (!check.isDownloaded) {
-                            const urlBasename = model.url.split('/').pop()?.split('?')[0];
-                            if (urlBasename && urlBasename !== model.fileName) {
-                                const urlCheck = await LLMService.checkModelStatus(urlBasename);
-                                if (urlCheck.isDownloaded) {
-                                    check = urlCheck;
-                                }
-                            }
-                        }
-                        if (!isCancelled) {
-                            if (check.isDownloaded) {
-                                syncDownloadedIfNeeded(model.id, check.localPath);
-                            } else {
-                                const cur = modelStatusesRef.current[model.id];
-                                if (
-                                    !cur ||
-                                    (cur.status !== 'downloading' &&
-                                        cur.status !== 'paused' &&
-                                        cur.status !== 'loading' &&
-                                        (cur.status !== 'not_downloaded' ||
-                                            cur.localPath !== check.localPath))
-                                ) {
-                                    dispatch(
-                                        syncModelStatus({
-                                            modelId: model.id,
-                                            isDownloaded: false,
-                                            localPath: check.localPath,
-                                        }),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let check = await LLMService.checkModelStatus(model.fileName);
-                    if (!check.isDownloaded) {
-                        const urlBasename = model.url.split('/').pop()?.split('?')[0];
-                        if (urlBasename && urlBasename !== model.fileName) {
-                            const urlCheck = await LLMService.checkModelStatus(urlBasename);
-                            if (urlCheck.isDownloaded) {
-                                check = urlCheck;
-                            }
-                        }
-                    }
-                    if (!isCancelled) {
-                        if (check.isDownloaded) {
-                            syncDownloadedIfNeeded(model.id, check.localPath);
-                        } else {
-                            const cur = modelStatusesRef.current[model.id];
-                            const concurrentExternalPath =
-                                cur?.externalPath ||
-                                (cur?.status === 'downloaded' && cur.localPath && cur.localPath !== check.localPath
-                                    ? cur.localPath
-                                    : '');
-                            if (concurrentExternalPath) {
-                                const concurrentExists = await LLMService.checkFileExists(concurrentExternalPath);
-                                if (isCancelled) return;
-                                if (concurrentExists) {
-                                    continue;
-                                }
-                            }
-                            if (
-                                !cur ||
-                                (cur.status !== 'downloading' &&
-                                    cur.status !== 'paused' &&
-                                    cur.status !== 'loading' &&
-                                    (cur.status !== 'not_downloaded' ||
-                                        cur.localPath !== check.localPath))
-                            ) {
-                                dispatch(
-                                    syncModelStatus({
-                                        modelId: model.id,
-                                        isDownloaded: false,
-                                        localPath: check.localPath,
-                                    }),
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-
+                },
+            });
             if (isCancelled) return;
-            const remainingCustomModels = await loadCustomModels();
-            for (const cm of remainingCustomModels) {
-                if (isCancelled) return;
-                const externalPath = externalPaths[cm.id];
-                if (externalPath) {
-                    const exists = await LLMService.checkFileExists(externalPath);
-                    if (isCancelled) return;
-                    if (exists) {
-                        syncDownloadedIfNeeded(cm.id, externalPath, true);
-                    } else {
-                        await removeExternalModelPath(cm.id);
-                        if (isCancelled) return;
-                        const check = await LLMService.checkModelStatus(cm.fileName);
-                        if (!isCancelled) {
-                            if (check.isDownloaded) {
-                                syncDownloadedIfNeeded(cm.id, check.localPath);
-                            } else {
-                                const cur = modelStatusesRef.current[cm.id];
-                                if (
-                                    cur?.status !== 'loading' &&
-                                    cur?.status !== 'downloading' &&
-                                    cur?.status !== 'paused'
-                                ) {
-                                    await removeCustomModelStorage(cm.id);
-                                    dispatch(removeCustomModel(cm.id));
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    const check = await LLMService.checkModelStatus(cm.fileName);
-                    if (!isCancelled) {
-                        if (check.isDownloaded) {
-                            syncDownloadedIfNeeded(cm.id, check.localPath);
-                        } else {
-                            const cur = modelStatusesRef.current[cm.id];
-                            if (
-                                cur?.status !== 'loading' &&
-                                cur?.status !== 'downloading' &&
-                                cur?.status !== 'paused'
-                            ) {
-                                await removeCustomModelStorage(cm.id);
-                                dispatch(removeCustomModel(cm.id));
-                            }
-                        }
-                    }
-                }
-            }
+
+            await reconcileOnDiskModels({
+                dispatch,
+                isCancelled: () => isCancelled,
+                modelStatusesRef,
+                preserveActiveStates: true,
+                checkConcurrentExternalPath: true,
+            });
         })();
 
         return () => {
             isCancelled = true;
         };
-    }, [visible, isOpenSettled, dispatch]);
+    }, [visible, dispatch]);
 
     const lifecycleBusyRef = useRef(false);
     const isExportingRef = useRef(false);
@@ -1905,12 +1466,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     )[0] || 'CPU';
                 const estFileBytes =
                     modelStatuses[model.id]?.totalBytes ||
-                    (() => {
-                        const m = model.size.match(/([\d.]+)\s*(gb|mb)/i);
-                        return m
-                            ? Math.round(Number(m[1]) * (m[2].toLowerCase() === 'gb' ? 1024 * 1024 * 1024 : 1024 * 1024))
-                            : 2 * 1024 * 1024 * 1024;
-                    })();
+                    parseModelSizeBytes(model.size);
                 const fitCheck = await assessModelMemoryFit({
                     fileSizeBytes: estFileBytes,
                     contextLength: contextCap,
@@ -2193,152 +1749,75 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             });
     }, [allModels, preferredBackend, activeCategory, modelStatuses]);
 
-    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
-    const mutedInk = isDark ? '#A1A1AA' : '#52525B';
-    const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
+    const primaryInk = theme.colors.text;
+    const mutedInk = theme.colors.secondaryText;
+    const invertedInk = theme.colors.solidInk;
 
-    const themeStyles = useMemo<MonochromeSheetTheme>(() => {
-        const sheetBg = isDark ? 'rgba(18, 19, 23, 0.96)' : 'rgba(246, 246, 248, 0.97)';
-        const sheetBorder = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.12)';
-        const cardIdleBg = isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.86)';
-        const cardLoadedBg = isDark ? 'rgba(255, 255, 255, 0.085)' : '#FFFFFF';
-        const cardIdleBorder = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.09)';
-        const cardLoadedBorder = isDark ? 'rgba(255, 255, 255, 0.34)' : 'rgba(9, 10, 13, 0.28)';
-        const subtleBg = isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(0, 0, 0, 0.05)';
-        const subtleBorder = isDark ? 'rgba(255, 255, 255, 0.14)' : 'rgba(0, 0, 0, 0.11)';
-        const solidBg = isDark ? '#FFFFFF' : '#090A0D';
+    const themeStyles = useMemo<MonochromeSheetTheme>(() => ({
+        iconWell: {
+            backgroundColor: theme.colors.surfacePill,
+            borderColor: theme.colors.border,
+        },
+        cardIdle: {
+            backgroundColor: theme.colors.card,
+            borderColor: theme.colors.border,
+        },
+        cardLoaded: {
+            backgroundColor: theme.colors.surfaceActive,
+            borderColor: theme.colors.borderActive,
+        },
+        pillSubtle: {
+            backgroundColor: theme.colors.surfacePill,
+            borderColor: theme.colors.border,
+        },
+        lifecycleBoxLoaded: {
+            backgroundColor: isDark
+                ? 'rgba(255, 255, 255, 0.08)'
+                : 'rgba(9, 10, 13, 0.055)',
+            borderColor: isDark
+                ? 'rgba(255, 255, 255, 0.24)'
+                : 'rgba(9, 10, 13, 0.18)',
+        },
+        pillSolid: {
+            backgroundColor: theme.colors.solidBg,
+            borderColor: theme.colors.solidBg,
+        },
+        pillSolidText: {
+            color: invertedInk,
+        },
+        primaryText: {
+            color: primaryInk,
+        },
+        secondaryText: {
+            color: mutedInk,
+        },
+        outlineButton: {
+            backgroundColor: theme.colors.surfaceSubtle,
+            borderColor: theme.colors.borderStrong,
+        },
+        divider: {
+            borderTopColor: theme.colors.divider,
+        },
+        dotActive: {
+            backgroundColor: invertedInk,
+        },
+        dotMuted: {
+            backgroundColor: primaryInk,
+        },
+        errorBanner: {
+            backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(9, 10, 13, 0.06)',
+            borderColor: isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(9, 10, 13, 0.3)',
+        },
+    }), [invertedInk, isDark, mutedInk, primaryInk, theme.colors]);
 
-        return StyleSheet.create({
-            backdropBg: {
-                backgroundColor: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.42)',
-            },
-            sheetGlass: {
-                backgroundColor: sheetBg,
-                borderColor: sheetBorder,
-            },
-            handlePill: {
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(0, 0, 0, 0.18)',
-            },
-            iconWell: {
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(0, 0, 0, 0.055)',
-                borderColor: subtleBorder,
-            },
-            cardIdle: {
-                backgroundColor: cardIdleBg,
-                borderColor: cardIdleBorder,
-            },
-            cardLoaded: {
-                backgroundColor: cardLoadedBg,
-                borderColor: cardLoadedBorder,
-            },
-            pillSubtle: {
-                backgroundColor: subtleBg,
-                borderColor: subtleBorder,
-            },
-            lifecycleBoxLoaded: {
-                backgroundColor: isDark
-                    ? 'rgba(255, 255, 255, 0.08)'
-                    : 'rgba(9, 10, 13, 0.055)',
-                borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.24)'
-                    : 'rgba(9, 10, 13, 0.18)',
-            },
-            pillSolid: {
-                backgroundColor: solidBg,
-                borderColor: solidBg,
-            },
-            pillSolidText: {
-                color: invertedInk,
-            },
-            primaryText: {
-                color: primaryInk,
-            },
-            secondaryText: {
-                color: mutedInk,
-            },
-            outlineButton: {
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)',
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.2)' : 'rgba(0, 0, 0, 0.16)',
-            },
-            divider: {
-                borderTopColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.08)',
-            },
-            dotActive: {
-                backgroundColor: invertedInk,
-            },
-            dotMuted: {
-                backgroundColor: primaryInk,
-            },
-            errorBanner: {
-                backgroundColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(9, 10, 13, 0.06)',
-                borderColor: isDark ? 'rgba(255, 255, 255, 0.35)' : 'rgba(9, 10, 13, 0.3)',
-            },
-        });
-    }, [invertedInk, isDark, mutedInk, primaryInk]);
-
-    const responsiveSheetStyle = useMemo(() => {
-        const safeHeight = height > 0 ? height : 800;
-        const phoneHeight = Math.round(safeHeight * 0.88);
-        const tabletHeight = Math.round(safeHeight * 0.86);
-
-        return StyleSheet.create({
-            container: isTablet
-                ? {
-                      maxWidth: Math.min(880, Math.max(width - 48, 320)),
-                      height: tabletHeight,
-                      maxHeight: tabletHeight,
-                      width: '100%',
-                      borderRadius: 28,
-                      borderBottomWidth: 1,
-                      paddingBottom: 20,
-                  }
-                : {
-                      width: '100%',
-                      height: phoneHeight,
-                      maxHeight: phoneHeight,
-                      borderTopLeftRadius: 26,
-                      borderTopRightRadius: 26,
-                      borderBottomWidth: 0,
-                      paddingBottom: Math.max(insets.bottom + 12, 20),
-                  },
-            listPad: {
-                paddingBottom: Math.max(insets.bottom + 12, 20),
-            },
-        });
-    }, [height, insets.bottom, isTablet, width]);
-
-    const backdropAnimStyle = useMemo(
-        () => ({ opacity: backdropOpacity }),
-        [backdropOpacity],
-    );
-
-    const sheetTransformStyle = useMemo(
-        () => ({
-            transform: [{ translateY }, { scale: sheetScale }],
-        }),
-        [sheetScale, translateY],
-    );
-
-    const glassSheenColors = useMemo(
-        () =>
-            isDark
-                ? ['rgba(255, 255, 255, 0.075)', 'rgba(255, 255, 255, 0.0)']
-                : ['rgba(255, 255, 255, 0.85)', 'rgba(255, 255, 255, 0.0)'],
-        [isDark],
+    const listPadStyle = useMemo(
+        () => ({ paddingBottom: Math.max(insets.bottom + 12, 20) }),
+        [insets.bottom],
     );
 
     const getImportBtnStyle = useCallback(
         ({ pressed }: { pressed: boolean }) => [
             styles.importPillBtn,
-            themeStyles.pillSubtle,
-            pressed ? styles.pressableDimmed : null,
-        ],
-        [themeStyles.pillSubtle],
-    );
-
-    const getCloseBtnStyle = useCallback(
-        ({ pressed }: { pressed: boolean }) => [
-            styles.closeCircleBtn,
             themeStyles.pillSubtle,
             pressed ? styles.pressableDimmed : null,
         ],
@@ -2355,12 +1834,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             };
             const estBytes =
                 modelState.totalBytes ||
-                (() => {
-                    const m = item.size.match(/([\d.]+)\s*(gb|mb)/i);
-                    return m
-                        ? Math.round(Number(m[1]) * (m[2].toLowerCase() === 'gb' ? 1024 * 1024 * 1024 : 1024 * 1024))
-                        : 2 * 1024 * 1024 * 1024;
-                })();
+                parseModelSizeBytes(item.size);
             const ramFitLevel: MemoryFitLevel = ramSnapshot
                 ? evaluateModelFitFromSnapshot(ramSnapshot, {
                     fileSizeBytes: estBytes,
@@ -2486,91 +1960,34 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const numColumns = isTablet ? 2 : 1;
 
     return (
-        <Modal
-            visible={visible}
-            transparent
-            statusBarTranslucent
-            animationType="none"
-            onRequestClose={closeModal}>
-            <View style={isTablet ? styles.overlayTablet : styles.overlayPhone}>
-                <Animated.View
-                    style={[
-                        styles.backdrop,
-                        themeStyles.backdropBg,
-                        backdropAnimStyle,
-                    ]}>
+        <>
+            <FrostedModalSheet
+                visible={visible}
+                onDismiss={closeModal}
+                title="Models"
+                subtitle={`${allModels.length} Available · ${downloadedCount} Downloaded`}
+                sheetTestID="models-modal-sheet"
+                dismissLabel="Dismiss Models Modal"
+                closeAccessibilityLabel="Close Models Modal"
+                tabletMaxWidth={880}
+                maxHeightRatio={isTablet ? 0.86 : 0.88}
+                fillHeight
+                contentStyle={styles.sheetBodyContent}
+                headerRightSlot={
                     <Pressable
-                        style={styles.backdropPressable}
-                        onPress={closeModal}
+                        hitSlop={8}
+                        onPress={handleImportButtonPress}
                         accessibilityRole="button"
-                        accessibilityLabel="Dismiss Models Modal"
-                    />
-                </Animated.View>
-
-                <Animated.View
-                    testID="models-modal-sheet"
-                    style={[
-                        styles.sheetBase,
-                        themeStyles.sheetGlass,
-                        responsiveSheetStyle.container,
-                        sheetTransformStyle,
-                    ]}>
-                    <LinearGradient
-                        colors={glassSheenColors}
-                        start={GLASS_SHEEN_START}
-                        end={GLASS_SHEEN_END}
-                        pointerEvents="none"
-                        style={styles.glassTopSheen}
-                    />
-
-                    {/* Drag Handle & Top Header */}
-                    <View {...panResponder.panHandlers}>
-                        {!isTablet ? (
-                            <View style={styles.handleContainer}>
-                                <View style={[styles.handleBar, themeStyles.handlePill]} />
-                            </View>
-                        ) : (
-                            <View style={styles.tabletTopSpacer} />
-                        )}
-
-                        <View style={styles.sheetHeader}>
-                            <View style={styles.headerTitleBlock}>
-                                <Text
-                                    numberOfLines={1}
-                                    style={[styles.sheetTitle, themeStyles.primaryText]}>
-                                    Models
-                                </Text>
-                                <Text
-                                    numberOfLines={1}
-                                    style={[styles.sheetSubtitle, themeStyles.secondaryText]}>
-                                    {allModels.length} Available · {downloadedCount} Downloaded
-                                </Text>
-                            </View>
-
-                            <View style={styles.headerRightControls}>
-                                <Pressable
-                                    hitSlop={8}
-                                    onPress={handleImportButtonPress}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={copyingModel ? 'Cancel import' : 'Import Model'}
-                                    style={getImportBtnStyle}>
-                                    <ImportGlyph color={primaryInk} size={14} />
-                                    <Text style={[styles.importPillText, themeStyles.primaryText]}>
-                                        {copyingModel ? 'Cancel import' : '+ Import'}
-                                    </Text>
-                                </Pressable>
-
-                                <Pressable
-                                    hitSlop={8}
-                                    onPress={closeModal}
-                                    accessibilityRole="button"
-                                    accessibilityLabel="Close Models Modal"
-                                    style={getCloseBtnStyle}>
-                                    <CloseGlyph color={primaryInk} size={16} />
-                                </Pressable>
-                            </View>
-                        </View>
-
+                        accessibilityLabel={copyingModel ? 'Cancel import' : 'Import Model'}
+                        style={getImportBtnStyle}>
+                        <ImportIcon color={primaryInk} size={14} />
+                        <Text style={[styles.importPillText, themeStyles.primaryText]}>
+                            {copyingModel ? 'Cancel import' : '+ Import'}
+                        </Text>
+                    </Pressable>
+                }
+                subHeaderSlot={
+                    <>
                         <View style={styles.quickActionsRow}>
                             <Pressable
                                 hitSlop={6}
@@ -2607,68 +2024,66 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                                 </Text>
                             </Pressable>
                         </View>
-                    </View>
 
-                    {/* Sliding Monochrome Backend Selector */}
-                    <View style={styles.controlsSection}>
-                        <MonochromeSegmentedPills
-                            options={BACKEND_OPTIONS}
-                            selectedKey={preferredBackend}
-                            onSelect={handleSelectBackend}
-                            isDark={isDark}
-                            accessibilityLabel="Hardware Acceleration Backend"
-                        />
-                        <Text
-                            numberOfLines={1}
-                            style={[styles.backendHintText, themeStyles.secondaryText]}>
-                            {BACKEND_DESC_MAP[preferredBackend] || BACKEND_DESC_MAP.AUTO}
-                        </Text>
+                        {/* Sliding Monochrome Backend Selector */}
+                        <View style={styles.controlsSection}>
+                            <MonochromeSegmentedPills
+                                options={BACKEND_OPTIONS}
+                                selectedKey={preferredBackend}
+                                onSelect={handleSelectBackend}
+                                isDark={isDark}
+                                accessibilityLabel="Hardware Acceleration Backend"
+                            />
+                            <Text
+                                numberOfLines={1}
+                                style={[styles.backendHintText, themeStyles.secondaryText]}>
+                                {BACKEND_DESC_MAP[preferredBackend] || BACKEND_DESC_MAP.AUTO}
+                            </Text>
 
-                        {/* Scrollable Category Filter Pills */}
-                        <ScrollView
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            style={styles.filterStripScroll}
-                            contentContainerStyle={styles.filterStripContent}>
-                            {CATEGORY_OPTIONS.map((option) => (
-                                <FilterPill
-                                    key={option.key}
-                                    option={option}
-                                    selected={activeCategory === option.key}
-                                    onSelect={handleSelectCategory}
-                                    activeStyle={themeStyles.pillSolid}
-                                    idleStyle={themeStyles.pillSubtle}
-                                    activeTextStyle={themeStyles.pillSolidText}
-                                    idleTextStyle={themeStyles.secondaryText}
-                                />
-                            ))}
-                        </ScrollView>
-                    </View>
-
-                    {/* Virtualized Model Cards List / Tablet Grid */}
-                    <Reanimated.View style={[styles.listWrapper, listDropAnimStyle]}>
-                        <FlatList
-                            key={isTablet ? 'models-tablet-grid' : 'models-phone-list'}
-                            testID="models-flat-list"
-                            style={styles.flatListRoot}
-                            data={displayedModels}
-                            keyExtractor={keyExtractor}
-                            renderItem={renderModelItem}
-                            numColumns={numColumns}
-                            columnWrapperStyle={isTablet ? styles.tabletColumnRow : undefined}
-                            showsVerticalScrollIndicator={false}
-                            contentContainerStyle={[
-                                styles.listContent,
-                                responsiveSheetStyle.listPad,
-                            ]}
-                            ListEmptyComponent={renderEmptyState}
-                            initialNumToRender={8}
-                            maxToRenderPerBatch={8}
-                            windowSize={5}
-                        />
-                    </Reanimated.View>
-                </Animated.View>
-            </View>
+                            {/* Scrollable Category Filter Pills */}
+                            <ScrollView
+                                horizontal
+                                showsHorizontalScrollIndicator={false}
+                                style={styles.filterStripScroll}
+                                contentContainerStyle={styles.filterStripContent}>
+                                {CATEGORY_OPTIONS.map((option) => (
+                                    <SelectableChip
+                                        key={option.key}
+                                        label={option.label}
+                                        selected={activeCategory === option.key}
+                                        compact
+                                        accessibilityRole="tab"
+                                        accessibilityLabel={`${option.label} models filter`}
+                                        onPress={() => handleSelectCategory(option.key)}
+                                    />
+                                ))}
+                            </ScrollView>
+                        </View>
+                    </>
+                }>
+                {/* Virtualized Model Cards List / Tablet Grid */}
+                <Reanimated.View style={[styles.listWrapper, listDropAnimStyle]}>
+                    <FlatList
+                        key={isTablet ? 'models-tablet-grid' : 'models-phone-list'}
+                        testID="models-flat-list"
+                        style={styles.flatListRoot}
+                        data={displayedModels}
+                        keyExtractor={keyExtractor}
+                        renderItem={renderModelItem}
+                        numColumns={numColumns}
+                        columnWrapperStyle={isTablet ? styles.tabletColumnRow : undefined}
+                        showsVerticalScrollIndicator={false}
+                        contentContainerStyle={[
+                            styles.listContent,
+                            listPadStyle,
+                        ]}
+                        ListEmptyComponent={renderEmptyState}
+                        initialNumToRender={8}
+                        maxToRenderPerBatch={8}
+                        windowSize={5}
+                    />
+                </Reanimated.View>
+            </FrostedModalSheet>
 
             <CustomModelConfigModal
                 visible={!!configuringModel}
@@ -2698,93 +2113,20 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 onClose={() => setApiServerVisible(false)}
                 initialTab="remote"
             />
-
-            <FrostedToastOverlay active={visible} />
-        </Modal>
+        </>
     );
 };
 
 const styles = StyleSheet.create({
-    overlayPhone: {
-        flex: 1,
-        justifyContent: 'flex-end',
-    },
-    overlayTablet: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        paddingHorizontal: 24,
-        paddingVertical: 24,
-    },
-    backdrop: {
-        ...StyleSheet.absoluteFill,
-    },
-    backdropPressable: {
-        flex: 1,
-    },
-    sheetBase: {
-        borderWidth: 1,
-        overflow: 'hidden',
+    sheetBodyContent: {
         paddingHorizontal: 18,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: -4 },
-        shadowOpacity: 0.28,
-        shadowRadius: 20,
-        elevation: 16,
-    },
-    glassTopSheen: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
-        height: 110,
-    },
-    handleContainer: {
-        alignItems: 'center',
-        paddingTop: 10,
-        paddingBottom: 6,
-    },
-    handleBar: {
-        width: 40,
-        height: 4,
-        borderRadius: 2,
-    },
-    tabletTopSpacer: {
-        height: 16,
-    },
-    sheetHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 12,
-        paddingTop: 4,
-        paddingBottom: 10,
-    },
-    headerTitleBlock: {
-        flex: 1,
-        minWidth: 0,
-    },
-    sheetTitle: {
-        fontSize: 22,
-        fontWeight: '700',
-        letterSpacing: -0.3,
-    },
-    sheetSubtitle: {
-        fontSize: 12,
-        fontWeight: '500',
-        marginTop: 2,
-    },
-    headerRightControls: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 8,
-        flexShrink: 0,
     },
     quickActionsRow: {
         flexDirection: 'row',
         alignItems: 'center',
         flexWrap: 'wrap',
         gap: 8,
+        paddingHorizontal: 18,
         paddingBottom: 10,
     },
     quickActionPill: {
@@ -2813,16 +2155,9 @@ const styles = StyleSheet.create({
         fontSize: 13,
         fontWeight: '600',
     },
-    closeCircleBtn: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
-        borderWidth: 1,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
     controlsSection: {
         gap: 8,
+        paddingHorizontal: 18,
         marginBottom: 10,
     },
     backendHintText: {
@@ -2840,16 +2175,6 @@ const styles = StyleSheet.create({
         gap: 7,
         paddingVertical: 2,
         paddingRight: 16,
-    },
-    filterPill: {
-        paddingHorizontal: 14,
-        paddingVertical: 7,
-        borderRadius: 999,
-        borderWidth: 1,
-    },
-    filterPillText: {
-        fontSize: 12,
-        fontWeight: '600',
     },
     listWrapper: {
         flex: 1,
@@ -2894,7 +2219,7 @@ const styles = StyleSheet.create({
         gap: 5,
     },
     modelName: {
-        fontSize: 15.5,
+        fontSize: 16,
         fontWeight: '700',
         lineHeight: 20,
         letterSpacing: -0.2,
@@ -2942,7 +2267,7 @@ const styles = StyleSheet.create({
         fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
     },
     modelDescription: {
-        fontSize: 12.5,
+        fontSize: 13,
         lineHeight: 18,
         marginTop: 10,
     },
@@ -2959,7 +2284,7 @@ const styles = StyleSheet.create({
         borderWidth: 1,
     },
     capabilityChipText: {
-        fontSize: 10.5,
+        fontSize: 11,
         fontWeight: '600',
     },
     fileMetaRow: {
@@ -3115,7 +2440,7 @@ const styles = StyleSheet.create({
         gap: 8,
     },
     lifecycleTitleText: {
-        fontSize: 12.5,
+        fontSize: 13,
         fontWeight: '600',
         flexShrink: 0,
     },

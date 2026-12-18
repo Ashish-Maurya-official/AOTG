@@ -1,25 +1,20 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactNativeHapticFeedback from 'react-native-haptic-feedback';
 import {
-    AppState,
     BackHandler,
     FlatList,
-    Modal,
     NativeModules,
     PanResponder,
     Platform,
     Pressable,
-    Share,
     StyleSheet,
     Text,
     TextInput,
     View,
-    useWindowDimensions,
 } from 'react-native';
 import { notifyAlert, showAppToast } from '../services/appNotificationService';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useDispatch, useSelector } from 'react-redux';
-import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, {
     Easing,
     cancelAnimation,
@@ -31,15 +26,21 @@ import Reanimated, {
     withTiming,
 } from 'react-native-reanimated';
 import Svg, { Circle, G, Path, Rect } from 'react-native-svg';
-import { useTheme } from '../theme/ThemeProvider';
+import { useAppTheme } from '../theme/useAppTheme';
 import { brand } from '../branding/brandConfig';
 import { useAppTranslation } from '../i18n';
 import BrandLogo from './BrandLogo';
+import TopGlassSheen from './common/TopGlassSheen';
+import FrostedDialogCard from './common/FrostedDialogCard';
+import SelectableChip from './common/SelectableChip';
+import EmptyStateView from './common/EmptyStateView';
 import { toggleTheme } from '../store/slices/themeSlice';
 import { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
 import LLMService from '../services/llmService';
 import { CloseIcon, PlusIcon } from './SharedIcons';
+import { CheckIcon, UserProfileIcon } from './icons/AppIcons';
+import CpuIcon from '../static/images/SVG/CpuIcon';
 import {
     ChatSession,
     ChatSessionSummary,
@@ -67,7 +68,9 @@ import { getToolsEnabled, subscribeToolsEnabled } from '../agentCore/toolRuntime
 import { DEFAULT_PERSONALIZATION_STATE } from '../services/personalizationService';
 import NativeMemory from '../native/turbo_modules/Memory/NativeMemory';
 import FluidProgressBar from './FluidProgressBar';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useAppActive } from '../hooks/useAppActive';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
+import { shareTextPayload } from '../utils/documentTransfer';
 
 // ── Static Device Information ───────────────────────────────────────
 const getDeviceName = (): string => {
@@ -91,23 +94,8 @@ const getDeviceSubtitle = (): string => {
 
 const REAL_DEVICE_NAME = getDeviceName();
 const REAL_DEVICE_SUBTITLE = getDeviceSubtitle();
-const GLASS_SHEEN_START = { x: 0.5, y: 0 };
-const GLASS_SHEEN_END = { x: 0.5, y: 1 };
 
 // ── Monochrome Vector Icons (Memoized) ──────────────────────────────
-
-const MemoryChipIcon = memo(({ color, size = 18 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Rect x={4} y={4} width={16} height={16} rx={2} stroke={color} strokeWidth={2} />
-        <Rect x={8} y={8} width={8} height={8} rx={1} stroke={color} strokeWidth={1.5} />
-        <Path
-            d="M1 9h3M1 15h3M20 9h3M20 15h3M9 1v3M15 1v3M9 20v3M15 20v3"
-            stroke={color}
-            strokeWidth={2}
-            strokeLinecap="round"
-        />
-    </Svg>
-));
 
 const AnalyticsIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -198,13 +186,6 @@ const MoreHorizontalIcon = memo(({ color, size = 14 }: { color: string; size?: n
         <Circle cx={6} cy={12} r={1.6} fill={color} />
         <Circle cx={12} cy={12} r={1.6} fill={color} />
         <Circle cx={18} cy={12} r={1.6} fill={color} />
-    </Svg>
-));
-
-const PersonalizeUserIcon = memo(({ color, size = 14 }: { color: string; size?: number }) => (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Circle cx={12} cy={8} r={4} stroke={color} strokeWidth={1.8} />
-        <Path d="M5 20a7 7 0 0 1 14 0" stroke={color} strokeWidth={1.8} strokeLinecap="round" />
     </Svg>
 ));
 
@@ -554,7 +535,7 @@ const DrawerTelemetryFooter = memo(
                         onPress={onOpenPersonalization}
                         style={[styles.personalizationBar, themeStyles.subSurface]}>
                         <View style={styles.personalizationBarLeft}>
-                            <PersonalizeUserIcon color={primaryInk} size={14} />
+                            <UserProfileIcon color={primaryInk} size={14} />
                             <Text
                                 numberOfLines={1}
                                 ellipsizeMode="tail"
@@ -613,6 +594,7 @@ const DrawerTelemetryFooter = memo(
 interface DrawerChatItemProps {
     item: ChatItemData;
     primaryInk: string;
+    invertedInk: string;
     mutedInk: string;
     themeStyles: DrawerThemeStyles;
     onPress: (id: string) => void;
@@ -627,6 +609,7 @@ const DrawerChatItem = memo(
     ({
         item,
         primaryInk,
+        invertedInk,
         mutedInk,
         themeStyles,
         onPress,
@@ -691,7 +674,7 @@ const DrawerChatItem = memo(
                                 isSelected ? [styles.selectCheckboxChecked, { backgroundColor: primaryInk }] : null,
                             ]}>
                             {isSelected ? (
-                                <Text style={[styles.selectCheckMark, themeStyles.pillSolidText]}>✓</Text>
+                                <CheckIcon color={invertedInk} size={11} strokeWidth={2.8} />
                             ) : null}
                         </View>
                     ) : item.pinned ? (
@@ -770,12 +753,11 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     onSelectSession,
     onDeleteSession,
 }) => {
-    const { mode } = useTheme();
+    const theme = useAppTheme();
     const { t, plural } = useAppTranslation();
-    const isDark = mode === 'dark';
+    const isDark = theme.mode === 'dark';
     const insets = useSafeAreaInsets();
-    const { width } = useWindowDimensions();
-    const isTablet = isTabletWidth(width);
+    const { width, isTablet } = useResponsiveLayout();
     const dispatch = useDispatch();
 
     const drawerWidth = isTablet
@@ -799,9 +781,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
     const [selectedSessionIds, setSelectedSessionIds] = useState<Set<string>>(() => new Set());
     const [isPointerActive, setIsPointerActive] = useState(isVisible);
     const [isOpenSettled, setIsOpenSettled] = useState(isVisible);
-    const [isAppActive, setIsAppActive] = useState(
-        () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
-    );
+    const isAppActive = useAppActive();
     const [remoteServersState, setRemoteServersState] = useState<RemoteServerConfigState>(
         DEFAULT_REMOTE_SERVERS_STATE,
     );
@@ -850,15 +830,6 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         );
     }, [remoteServersState]);
     const isRemoteActive = Boolean(activeRemoteProfile);
-
-    useEffect(() => {
-        const sub = AppState.addEventListener('change', (nextState) => {
-            setIsAppActive(nextState === 'active');
-        });
-        return () => {
-            sub.remove();
-        };
-    }, []);
 
     const historyReqSeqRef = useRef(0);
     const isClosingRef = useRef(false);
@@ -1217,7 +1188,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 : (await loadSessions()).find((s) => s.id === target.id) ?? null;
         if (!full) return;
         const markdown = formatSessionAsMarkdown(full);
-        await Share.share({ message: markdown, title: full.title });
+        await shareTextPayload(full.title, markdown);
     }, [actionTarget]);
 
     const handleToggleArchiveAction = useCallback(async () => {
@@ -1297,10 +1268,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         if (ids.length === 0 || typeof exportSelectedSessionsArchiveJson !== 'function') return;
         try {
             const archiveJson = await exportSelectedSessionsArchiveJson(ids);
-            await Share.share({
-                title: `${ids.length} ${ids.length === 1 ? 'chat' : 'chats'}`,
-                message: archiveJson,
-            });
+            await shareTextPayload(`${ids.length} ${ids.length === 1 ? 'chat' : 'chats'}`, archiveJson);
             setIsSelectionMode(false);
             setSelectedSessionIds(new Set());
         } catch {
@@ -1551,45 +1519,30 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
         activeDisplayModel,
     ]);
 
-    const primaryInk = isDark ? '#FFFFFF' : '#09090B';
-    const mutedInk = isDark ? '#A1A1AA' : '#52525B';
-    const invertedInk = isDark ? '#090A0D' : '#FFFFFF';
+    const primaryInk = theme.colors.text;
+    const mutedInk = theme.colors.secondaryText;
+    const invertedInk = theme.colors.solidInk;
 
-    const glassSheenColors = useMemo(
-        () =>
-            isDark
-                ? ['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.0)']
-                : ['rgba(255, 255, 255, 0.9)', 'rgba(255, 255, 255, 0.0)'],
-        [isDark],
-    );
-
-    const themeStyles = useMemo<DrawerThemeStyles>(() => {
-        const panelBg = isDark ? 'rgba(18, 19, 23, 0.95)' : 'rgba(246, 246, 248, 0.97)';
-        const panelBorder = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.12)';
-        const subSurfaceBg = isDark ? 'rgba(255, 255, 255, 0.05)' : 'rgba(0, 0, 0, 0.04)';
-        const subtlePillBg = isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(0, 0, 0, 0.055)';
-        const subtleBorder = isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.11)';
-        const solidBg = isDark ? '#FFFFFF' : '#111111';
-
-        return StyleSheet.create({
+    const themeStyles = useMemo<DrawerThemeStyles>(
+        () => ({
             backdropBg: {
-                backgroundColor: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.4)',
+                backgroundColor: theme.colors.scrimSheet,
             },
             drawerSurface: {
-                backgroundColor: panelBg,
-                borderColor: panelBorder,
+                backgroundColor: theme.colors.sheet,
+                borderColor: theme.colors.borderStrong,
             },
             subSurface: {
-                backgroundColor: subSurfaceBg,
-                borderColor: subtleBorder,
+                backgroundColor: theme.colors.surfaceSubtle,
+                borderColor: theme.colors.border,
             },
             pillSubtle: {
-                backgroundColor: subtlePillBg,
-                borderColor: subtleBorder,
+                backgroundColor: theme.colors.surfacePill,
+                borderColor: theme.colors.border,
             },
             pillSolid: {
-                backgroundColor: solidBg,
-                borderColor: solidBg,
+                backgroundColor: theme.colors.solidBg,
+                borderColor: theme.colors.solidBg,
             },
             pillSolidText: {
                 color: invertedInk,
@@ -1601,12 +1554,8 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 color: mutedInk,
             },
             chatActiveRow: {
-                backgroundColor: isDark
-                    ? 'rgba(255, 255, 255, 0.085)'
-                    : 'rgba(255, 255, 255, 0.92)',
-                borderColor: isDark
-                    ? 'rgba(255, 255, 255, 0.34)'
-                    : 'rgba(9, 10, 13, 0.28)',
+                backgroundColor: theme.colors.surfaceActive,
+                borderColor: theme.colors.borderActive,
                 borderWidth: 1,
             },
             accentBar: {
@@ -1619,39 +1568,37 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 backgroundColor: mutedInk,
             },
             footerDivider: {
-                borderTopColor: isDark
-                    ? 'rgba(255, 255, 255, 0.1)'
-                    : 'rgba(0, 0, 0, 0.09)',
+                borderTopColor: theme.colors.divider,
             },
-        });
-    }, [invertedInk, isDark, mutedInk, primaryInk]);
+        }),
+        [invertedInk, mutedInk, primaryInk, theme.colors],
+    );
 
     const responsivePanelStyle = useMemo(
-        () =>
-            StyleSheet.create({
-                geometry: isTablet
-                    ? {
-                          width: drawerWidth,
-                          top: Math.max(insets.top + 10, 14),
-                          bottom: Math.max(insets.bottom + 10, 14),
-                          left: tabletInsetLeft,
-                          borderRadius: 28,
-                          borderWidth: 1,
-                          paddingTop: 14,
-                          paddingBottom: 14,
-                      }
-                    : {
-                          width: drawerWidth,
-                          top: 0,
-                          bottom: 0,
-                          left: 0,
-                          borderTopRightRadius: 26,
-                          borderBottomRightRadius: 26,
-                          borderRightWidth: 1,
-                          paddingTop: Math.max(insets.top + 10, 16),
-                          paddingBottom: Math.max(insets.bottom + 8, 14),
-                      },
-            }),
+        () => ({
+            geometry: isTablet
+                ? {
+                      width: drawerWidth,
+                      top: Math.max(insets.top + 10, 14),
+                      bottom: Math.max(insets.bottom + 10, 14),
+                      left: tabletInsetLeft,
+                      borderRadius: 28,
+                      borderWidth: 1,
+                      paddingTop: 14,
+                      paddingBottom: 14,
+                  }
+                : {
+                      width: drawerWidth,
+                      top: 0,
+                      bottom: 0,
+                      left: 0,
+                      borderTopRightRadius: 26,
+                      borderBottomRightRadius: 26,
+                      borderRightWidth: 1,
+                      paddingTop: Math.max(insets.top + 10, 16),
+                      paddingBottom: Math.max(insets.bottom + 8, 14),
+                  },
+        }),
         [drawerWidth, insets.bottom, insets.top, isTablet, tabletInsetLeft],
     );
 
@@ -1717,6 +1664,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                 <DrawerChatItem
                     item={item.chat}
                     primaryInk={primaryInk}
+                    invertedInk={invertedInk}
                     mutedInk={mutedInk}
                     themeStyles={themeStyles}
                     onPress={handleSelectChat}
@@ -1733,6 +1681,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             handleOpenActions,
             handleSelectChat,
             handleToggleSelectSession,
+            invertedInk,
             isSelectionMode,
             mutedInk,
             primaryInk,
@@ -1743,19 +1692,20 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
     const emptyHistoryComponent = useMemo(
         () => (
-            <View style={styles.emptyContainer}>
-                <Text style={[styles.emptyHistoryText, themeStyles.secondaryText]}>
-                    {searchQuery.trim()
+            <EmptyStateView
+                title={
+                    searchQuery.trim()
                         ? t('noSearchMatches')
                         : historyFilter === 'archived'
                             ? t('noArchivedChats')
                             : historyFilter === 'pinned'
                                 ? t('noPinnedChats')
-                                : t('emptyHistoryLabel')}
-                </Text>
-            </View>
+                                : t('emptyHistoryLabel')
+                }
+                style={styles.emptyContainer}
+            />
         ),
-        [historyFilter, searchQuery, t, themeStyles.secondaryText],
+        [historyFilter, searchQuery, t],
     );
 
     return (
@@ -1786,13 +1736,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     responsivePanelStyle.geometry,
                     drawerAnimStyle,
                 ]}>
-                <LinearGradient
-                    colors={glassSheenColors}
-                    start={GLASS_SHEEN_START}
-                    end={GLASS_SHEEN_END}
-                    pointerEvents="none"
-                    style={styles.glassTopSheen}
-                />
+                <TopGlassSheen />
 
                 {/* Top Header & Navigation */}
                 <View style={styles.headerContainer}>
@@ -1876,7 +1820,7 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
                     <View style={styles.navLinksContainer}>
                         <Pressable style={getNavLinkStyle} onPress={handleModelSelectorPress}>
                             <View style={styles.navLinkLeft}>
-                                <MemoryChipIcon color={primaryInk} size={18} />
+                                <CpuIcon color={primaryInk} size={18} />
                                 <Text numberOfLines={1} style={[styles.navLinkLabel, themeStyles.primaryText]}>
                                     {t('modelsButton')}
                                 </Text>
@@ -1936,68 +1880,32 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
 
                     {showFilterStrip ? (
                         <View style={styles.filterPillsRow}>
-                            <Pressable
+                            <SelectableChip
+                                label="All"
+                                selected={historyFilter === 'all'}
+                                compact
                                 onPress={handleSelectAllFilter}
-                                accessibilityRole="button"
-                                style={[
-                                    styles.filterChip,
-                                    historyFilter === 'all' ? themeStyles.pillSolid : themeStyles.pillSubtle,
-                                ]}>
-                                <Text
-                                    style={[
-                                        styles.filterChipText,
-                                        historyFilter === 'all' ? themeStyles.pillSolidText : themeStyles.secondaryText,
-                                    ]}>
-                                    All
-                                </Text>
-                            </Pressable>
-                            <Pressable
+                            />
+                            <SelectableChip
+                                label="Pinned"
+                                selected={historyFilter === 'pinned'}
+                                compact
                                 onPress={handleSelectPinnedFilter}
-                                accessibilityRole="button"
-                                style={[
-                                    styles.filterChip,
-                                    historyFilter === 'pinned' ? themeStyles.pillSolid : themeStyles.pillSubtle,
-                                ]}>
-                                <Text
-                                    style={[
-                                        styles.filterChipText,
-                                        historyFilter === 'pinned' ? themeStyles.pillSolidText : themeStyles.secondaryText,
-                                    ]}>
-                                    Pinned
-                                </Text>
-                            </Pressable>
-                            <Pressable
+                            />
+                            <SelectableChip
+                                label="Archived"
+                                selected={historyFilter === 'archived'}
+                                compact
                                 onPress={handleSelectArchivedFilter}
-                                accessibilityRole="button"
-                                style={[
-                                    styles.filterChip,
-                                    historyFilter === 'archived' ? themeStyles.pillSolid : themeStyles.pillSubtle,
-                                ]}>
-                                <Text
-                                    style={[
-                                        styles.filterChipText,
-                                        historyFilter === 'archived' ? themeStyles.pillSolidText : themeStyles.secondaryText,
-                                    ]}>
-                                    Archived
-                                </Text>
-                            </Pressable>
-                            <Pressable
+                            />
+                            <SelectableChip
                                 testID="drawer-select-mode-btn"
+                                label={isSelectionMode ? 'Done' : 'Select'}
+                                selected={isSelectionMode}
+                                compact
                                 onPress={handleToggleSelectionMode}
-                                accessibilityRole="button"
-                                style={[
-                                    styles.filterChip,
-                                    styles.filterSelectChip,
-                                    isSelectionMode ? themeStyles.pillSolid : themeStyles.pillSubtle,
-                                ]}>
-                                <Text
-                                    style={[
-                                        styles.filterChipText,
-                                        isSelectionMode ? themeStyles.pillSolidText : themeStyles.secondaryText,
-                                    ]}>
-                                    {isSelectionMode ? 'Done' : 'Select'}
-                                </Text>
-                            </Pressable>
+                                style={styles.filterSelectChip}
+                            />
                         </View>
                     ) : null}
                 </View>
@@ -2097,112 +2005,91 @@ const DrawerMenu: React.FC<DrawerMenuProps> = ({
             </Reanimated.View>
 
             {/* Frosted Conversation Actions / Rename Modal */}
-            <Modal
+            <FrostedDialogCard
                 visible={actionTarget !== null}
-                transparent
-                animationType="fade"
-                onRequestClose={handleCloseActions}>
-                <View style={[styles.actionModalBackdrop, themeStyles.backdropBg]}>
-                    <View
-                        style={[
-                            styles.actionModalCard,
-                            isTablet ? styles.actionModalCardTablet : null,
-                            themeStyles.drawerSurface,
-                        ]}>
-                        <View style={styles.actionModalHeader}>
-                            <Text
-                                numberOfLines={1}
-                                style={[styles.actionModalTitle, themeStyles.primaryText]}>
-                                {isRenaming ? 'Rename Conversation' : actionTarget?.title || ''}
-                            </Text>
+                onDismiss={handleCloseActions}
+                title={isRenaming ? 'Rename Conversation' : actionTarget?.title || ''}
+                closeAccessibilityLabel="Close Conversation Actions"
+                phoneMaxWidth={340}
+                tabletMaxWidth={380}
+                cardStyle={styles.actionDialogCard}>
+                {isRenaming ? (
+                    <View style={styles.renameSection}>
+                        <TextInput
+                            testID="drawer-rename-input"
+                            value={renameDraft}
+                            onChangeText={setRenameDraft}
+                            placeholder="Conversation title..."
+                            placeholderTextColor={mutedInk}
+                            maxLength={64}
+                            autoFocus
+                            style={[styles.renameInput, themeStyles.subSurface, themeStyles.primaryText]}
+                        />
+                        <View style={styles.renameButtonsRow}>
                             <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel="Close Conversation Actions"
                                 onPress={handleCloseActions}
-                                style={[styles.closeButton, themeStyles.subSurface]}>
-                                <CloseIcon size={13} color={mutedInk} />
+                                style={[styles.renameBtn, themeStyles.pillSubtle]}>
+                                <Text style={[styles.renameBtnText, themeStyles.primaryText]}>
+                                    Cancel
+                                </Text>
+                            </Pressable>
+                            <Pressable
+                                testID="drawer-rename-save-btn"
+                                onPress={handleSaveRenameAction}
+                                style={[styles.renameBtn, themeStyles.pillSolid]}>
+                                <Text style={[styles.renameBtnText, themeStyles.pillSolidText]}>
+                                    Save
+                                </Text>
                             </Pressable>
                         </View>
-
-                        {isRenaming ? (
-                            <View style={styles.renameSection}>
-                                <TextInput
-                                    testID="drawer-rename-input"
-                                    value={renameDraft}
-                                    onChangeText={setRenameDraft}
-                                    placeholder="Conversation title..."
-                                    placeholderTextColor={mutedInk}
-                                    maxLength={64}
-                                    autoFocus
-                                    style={[styles.renameInput, themeStyles.subSurface, themeStyles.primaryText]}
-                                />
-                                <View style={styles.renameButtonsRow}>
-                                    <Pressable
-                                        onPress={handleCloseActions}
-                                        style={[styles.renameBtn, themeStyles.pillSubtle]}>
-                                        <Text style={[styles.renameBtnText, themeStyles.primaryText]}>
-                                            Cancel
-                                        </Text>
-                                    </Pressable>
-                                    <Pressable
-                                        testID="drawer-rename-save-btn"
-                                        onPress={handleSaveRenameAction}
-                                        style={[styles.renameBtn, themeStyles.pillSolid]}>
-                                        <Text style={[styles.renameBtnText, themeStyles.pillSolidText]}>
-                                            Save
-                                        </Text>
-                                    </Pressable>
-                                </View>
-                            </View>
-                        ) : (
-                            <View style={styles.actionSheetList}>
-                                <Pressable
-                                    onPress={handleTogglePinAction}
-                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
-                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {actionTarget?.pinned ? t('actionUnpinChat') : t('actionPinChat')}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleStartRenameAction}
-                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
-                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {t('actionRenameChat')}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleExportMarkdownAction}
-                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
-                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {t('actionShareMarkdown')}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleDuplicateAction}
-                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
-                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {t('actionDuplicateChat')}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleToggleArchiveAction}
-                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
-                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {actionTarget?.archived ? t('actionRestoreChat') : t('actionArchiveChat')}
-                                    </Text>
-                                </Pressable>
-                                <Pressable
-                                    onPress={handleDeleteFromActions}
-                                    style={[styles.actionSheetItem, themeStyles.subSurface]}>
-                                    <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
-                                        {t('actionDeleteChat')}
-                                    </Text>
-                                </Pressable>
-                            </View>
-                        )}
                     </View>
-                </View>
-            </Modal>
+                ) : (
+                    <View style={styles.actionSheetList}>
+                        <Pressable
+                            onPress={handleTogglePinAction}
+                            style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                            <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                {actionTarget?.pinned ? t('actionUnpinChat') : t('actionPinChat')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            onPress={handleStartRenameAction}
+                            style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                            <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                {t('actionRenameChat')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            onPress={handleExportMarkdownAction}
+                            style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                            <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                {t('actionShareMarkdown')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            onPress={handleDuplicateAction}
+                            style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                            <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                {t('actionDuplicateChat')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            onPress={handleToggleArchiveAction}
+                            style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                            <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                {actionTarget?.archived ? t('actionRestoreChat') : t('actionArchiveChat')}
+                            </Text>
+                        </Pressable>
+                        <Pressable
+                            onPress={handleDeleteFromActions}
+                            style={[styles.actionSheetItem, themeStyles.subSurface]}>
+                            <Text style={[styles.actionSheetItemText, themeStyles.primaryText]}>
+                                {t('actionDeleteChat')}
+                            </Text>
+                        </Pressable>
+                    </View>
+                )}
+            </FrostedDialogCard>
         </View>
     );
 };
@@ -2504,11 +2391,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    emptyHistoryText: {
-        fontSize: 12.5,
-        textAlign: 'center',
-        lineHeight: 18,
-    },
     footerContainer: {
         paddingHorizontal: 16,
         paddingTop: 10,
@@ -2685,16 +2567,6 @@ const styles = StyleSheet.create({
         gap: 6,
         marginTop: 7,
     },
-    filterChip: {
-        borderRadius: 999,
-        borderWidth: 1,
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-    },
-    filterChipText: {
-        fontSize: 10.5,
-        fontWeight: '700',
-    },
     personalizationBar: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -2718,33 +2590,9 @@ const styles = StyleSheet.create({
         fontWeight: '600',
         flexShrink: 1,
     },
-    actionModalBackdrop: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 20,
-    },
-    actionModalCard: {
-        width: '100%',
-        maxWidth: 340,
-        borderRadius: 22,
-        borderWidth: 1,
+    actionDialogCard: {
         padding: 16,
         gap: 12,
-    },
-    actionModalCardTablet: {
-        maxWidth: 380,
-    },
-    actionModalHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        gap: 10,
-    },
-    actionModalTitle: {
-        fontSize: 15,
-        fontWeight: '700',
-        flex: 1,
     },
     actionSheetList: {
         gap: 8,

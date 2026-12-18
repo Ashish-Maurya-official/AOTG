@@ -3,7 +3,7 @@ import { View, StyleSheet } from 'react-native';
 import type { EvidenceSource } from '../../agentCore/types';
 import { parseMessage } from '../../utils/MessageParser';
 import { inspectThinkingBlocks } from '../../utils/codeFenceAndBreak';
-import { useTheme } from '../../theme/ThemeProvider';
+import { useAppTheme } from '../../theme/useAppTheme';
 import BlockquoteBlock from './BlockquoteBlock';
 import CalloutBlock from './CalloutBlock';
 import CodeBlock from './CodeBlock';
@@ -46,12 +46,11 @@ const MessageRenderer: React.FC<MessageRendererProps> = memo(({
     textColor,
     depth = 0,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const { colors } = useAppTheme();
 
     const blocks = useMemo(() => parseMessage(content), [content]);
 
-    const hrColor = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(17, 24, 39, 0.12)';
+    const hrColor = colors.divider;
     const hasOpenStreamingThink = useMemo(
         () => isStreaming && inspectThinkingBlocks(content).hasUnclosedThinking,
         [content, isStreaming],

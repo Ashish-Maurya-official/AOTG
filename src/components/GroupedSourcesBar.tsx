@@ -1,14 +1,12 @@
 import React, { memo, useCallback, useMemo, useState } from 'react';
-import { Dimensions, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { groupSourcesByDomain } from '../agentCore/sourceFooter';
 import type { EvidenceSource } from '../agentCore/types';
-import { useTheme } from '../theme/ThemeProvider';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
+import { useAppTheme } from '../theme/useAppTheme';
 import { ExternalLinkIcon } from './TaskIcons';
 import SourcesSheetModal from './SourcesSheetModal';
 import WebsiteFavicon from './WebsiteFavicon';
-
-const isTablet = isTabletWidth(Dimensions.get('window').width);
 
 export interface GroupedSourcesBarProps {
   sources: EvidenceSource[];
@@ -29,8 +27,9 @@ const GroupedSourcesBar = memo(({
   onCloseSheet,
   onBeforeOpenUrl,
 }: GroupedSourcesBarProps) => {
-  const { colors, mode } = useTheme();
-  const isDark = mode === 'dark';
+  const theme = useAppTheme();
+  const colors = theme.colors;
+  const { isTablet } = useResponsiveLayout();
   const isInline = variant === 'inline';
   const [internalVisible, setInternalVisible] = useState(false);
 
@@ -71,7 +70,7 @@ const GroupedSourcesBar = memo(({
     const names = domainGroups.slice(0, maxPreview).map(g => g.host).join(', ');
     const remaining = domainGroups.length - Math.min(domainGroups.length, maxPreview);
     return remaining > 0 ? `${names} +${remaining}` : names;
-  }, [domainGroups, sources]);
+  }, [domainGroups, isTablet, sources]);
 
   const countLabel = useMemo(() => {
     if (sources.length === 1) return '1 source';
@@ -85,19 +84,19 @@ const GroupedSourcesBar = memo(({
         ? [
             styles.inlineBar,
             {
-              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.055)' : 'rgba(17, 24, 39, 0.04)',
-              borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.09)',
+              backgroundColor: colors.surfaceSubtle,
+              borderColor: colors.border,
             },
           ]
         : [
             styles.bar,
             isTablet ? styles.barTablet : null,
             {
-              backgroundColor: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
-              borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(17, 24, 39, 0.10)',
+              backgroundColor: colors.card,
+              borderColor: colors.border,
             },
           ],
-    [isDark, isInline]
+    [colors.border, colors.card, colors.surfaceSubtle, isInline, isTablet]
   );
   const inlineLabelStyle = useMemo(() => [styles.inlineText, { color: colors.text }], [colors.text]);
   const countStyle = useMemo(() => [styles.countText, { color: colors.text }], [colors.text]);

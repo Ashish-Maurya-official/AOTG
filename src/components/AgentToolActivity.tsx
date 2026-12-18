@@ -1,5 +1,5 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Dimensions, LayoutChangeEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, View } from 'react-native';
+import { LayoutChangeEvent, Pressable, StyleProp, StyleSheet, Text, TextStyle, View } from 'react-native';
 import LinearGradient from 'react-native-linear-gradient';
 import Reanimated, {
   Easing,
@@ -14,15 +14,17 @@ import Reanimated, {
 import { extractSourceHost, groupSourcesByDomain } from '../agentCore/sourceFooter';
 import { subscribeToolActivity } from '../agentCore/toolRuntime';
 import type { TaskStageKind, ToolActivity, VisitingSiteInfo } from '../agentCore/types';
+import { useAppActive } from '../hooks/useAppActive';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
 import { translate, useAppTranslation, type AppLocale, type TranslationDictionary } from '../i18n';
-import { useTheme } from '../theme/ThemeProvider';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useAppTheme } from '../theme/useAppTheme';
+import { formatThinkingDuration } from '../utils/formatters';
+import TopGlassSheen from './common/TopGlassSheen';
 import GroupedSourcesBar from './GroupedSourcesBar';
 import SourcesSheetModal from './SourcesSheetModal';
 import { AlertCircleIcon, TaskStageIcon } from './TaskIcons';
 import WebsiteFavicon from './WebsiteFavicon';
 
-const isTablet = isTabletWidth(Dimensions.get('window').width);
 const SHIMMER_BEAM_WIDTH = 96;
 const SHIMMER_WING_WIDTH = 900;
 const SHIMMER_SWEEP_MS = 1600;
@@ -30,10 +32,6 @@ const SHIMMER_PAUSE_MS = 200;
 const VISIT_STEP_INTERVAL_MS = 110;
 const SHIMMER_START = { x: 0, y: 0.5 };
 const SHIMMER_END = { x: 1, y: 0.5 };
-const LIVE_GLASS_START = { x: 0.5, y: 0 };
-const LIVE_GLASS_END = { x: 0.5, y: 1 };
-const DARK_LIVE_GLASS_SHEEN = ['rgba(255, 255, 255, 0.09)', 'rgba(255, 255, 255, 0)'];
-const LIGHT_LIVE_GLASS_SHEEN = ['rgba(255, 255, 255, 0.92)', 'rgba(255, 255, 255, 0)'];
 
 function withRgbaAlpha(color: string, alpha: number): string {
   const hex = color.trim();
@@ -213,18 +211,7 @@ function resolveStage(activity: ToolActivity): TaskStageKind {
   return 'thinking';
 }
 
-export function formatThinkingDuration(elapsedSeconds: number): string {
-  const safe = Math.max(0, Math.floor(elapsedSeconds));
-  if (safe < 60) return `${safe}s`;
-  if (safe < 3600) {
-    const mins = Math.floor(safe / 60);
-    const secs = safe % 60;
-    return `${mins}m ${secs}s`;
-  }
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  return `${hrs}h ${mins}m`;
-}
+export { formatThinkingDuration };
 
 function resolveSingleStepLabel(
   activity: ToolActivity,
@@ -270,7 +257,10 @@ export interface AgentToolActivityProps {
 }
 
 const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: AgentToolActivityProps) => {
-  const { colors, mode: themeMode } = useTheme();
+  const theme = useAppTheme();
+  const colors = theme.colors;
+  const themeMode = theme.mode;
+  const { isTablet } = useResponsiveLayout();
   const { locale } = useAppTranslation();
   const [liveActivity, setLiveActivity] = useState<ToolActivity>();
   const [liveSheetOpen, setLiveSheetOpen] = useState(false);
@@ -310,18 +300,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
   const lastVisitShownAtRef = useRef(0);
   const currentVisitSiteRef = useRef<VisitingSiteInfo | null>(null);
   const [currentVisitSite, setCurrentVisitSite] = useState<VisitingSiteInfo | null>(null);
-  const [isAppActive, setIsAppActive] = useState(
-    () => AppState.currentState !== 'background' && AppState.currentState !== 'inactive',
-  );
-
-  useEffect(() => {
-    const sub = AppState.addEventListener('change', (nextState) => {
-      setIsAppActive(nextState === 'active');
-    });
-    return () => {
-      sub.remove();
-    };
-  }, []);
+  const isAppActive = useAppActive();
 
   const initialVisitFallback = useMemo<VisitingSiteInfo | null>(() => {
     if (!isVisitRunning || !activity) return null;
@@ -465,9 +444,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
   );
   const previewGroups = useMemo(() => domainGroups.slice(0, 6), [domainGroups]);
 
-  const liveGlassSheenColors =
-    themeMode === 'dark' ? DARK_LIVE_GLASS_SHEEN : LIGHT_LIVE_GLASS_SHEEN;
-  const liveSurfaceColor = themeMode === 'dark' ? '#14151A' : '#FFFFFF';
+  const liveSurfaceColor = theme.colors.surfaceSolid;
 
   const containerStyle = useMemo(
     () => [
@@ -475,25 +452,22 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
       styles.liveContainer,
       isTablet ? styles.tabletLiveContainer : null,
       {
-        backgroundColor:
-          themeMode === 'dark' ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.88)',
-        borderColor:
-          themeMode === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(9, 10, 13, 0.10)',
+        backgroundColor: colors.card,
+        borderColor: colors.border,
       },
     ],
-    [themeMode]
+    [colors.border, colors.card, isTablet]
   );
 
   const liveSourcesPillStyle = useMemo(
     () => [
       styles.liveSourcesRow,
       {
-        backgroundColor: themeMode === 'dark' ? 'rgba(255,255,255,0.08)' : 'rgba(9,10,13,0.04)',
-        borderColor:
-          themeMode === 'dark' ? 'rgba(255, 255, 255, 0.14)' : 'rgba(9, 10, 13, 0.10)',
+        backgroundColor: colors.surfacePill,
+        borderColor: colors.border,
       },
     ],
-    [themeMode]
+    [colors.border, colors.surfacePill]
   );
   const liveCountTextStyle = useMemo(
     () => [styles.liveCountText, { color: colors.secondaryText }],
@@ -595,13 +569,7 @@ const AgentToolActivity = memo(({ mode, activityOverride, onBeforeOpenUrl }: Age
 
   return (
     <View style={containerStyle} accessibilityLiveRegion="polite">
-      <LinearGradient
-        pointerEvents="none"
-        colors={liveGlassSheenColors}
-        start={LIVE_GLASS_START}
-        end={LIVE_GLASS_END}
-        style={StyleSheet.absoluteFill}
-      />
+      <TopGlassSheen />
       <View style={styles.liveStepRow}>
         {isRunning && effectiveVisitingSite ? (
           renderVisitingRow(effectiveVisitingSite, true)

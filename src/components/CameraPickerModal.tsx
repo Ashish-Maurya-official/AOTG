@@ -1,13 +1,10 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     ActivityIndicator,
-    AppState,
-    Dimensions,
     Modal,
     Pressable,
     StyleSheet,
     Text,
-    useWindowDimensions,
     View,
 } from 'react-native';
 import { notifyAlert } from '../services/appNotificationService';
@@ -22,8 +19,9 @@ import cameraPickerService, {
     CameraPickerMode,
 } from '../services/cameraPickerService';
 import CameraIcon from '../static/images/SVG/CameraIcon';
-import { useTheme } from '../theme/ThemeProvider';
-import { isTabletWidth } from '../theme/breakpoints';
+import { useAppTheme } from '../theme/useAppTheme';
+import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
+import { useOnAppResume } from '../hooks/useAppActive';
 import { FrostedToastOverlay } from './FrostedNotificationHost';
 
 export interface CameraPickerModalProps {
@@ -57,10 +55,9 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
     onSelectMedia,
     onOpenGallery,
 }) => {
-    const { colors, mode: themeMode } = useTheme();
-    const { width } = useWindowDimensions();
-    const isTablet = isTabletWidth(width || Dimensions.get('window').width);
-    const isDark = themeMode === 'dark';
+    const theme = useAppTheme();
+    const { isTablet } = useResponsiveLayout();
+    const isDark = theme.mode === 'dark';
 
     const [permissionState, setPermissionState] = useState<PermissionCheckState>('checking');
     const requestSeqRef = useRef(0);
@@ -95,24 +92,25 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
                 }
             });
 
-        const appStateSub = AppState.addEventListener('change', (nextState) => {
-            if (nextState === 'active') {
-                cameraPickerService
-                    .checkPermissions()
-                    .then((status) => {
-                        if (requestSeqRef.current === seq) {
-                            applyPermissionResult(status);
-                        }
-                    })
-                    .catch(() => { });
-            }
-        });
-
         return () => {
             requestSeqRef.current += 1;
-            appStateSub.remove();
         };
     }, [visible, applyPermissionResult]);
+
+    useOnAppResume(
+        useCallback(() => {
+            if (!visible) return;
+            const seq = requestSeqRef.current;
+            cameraPickerService
+                .checkPermissions()
+                .then((status) => {
+                    if (requestSeqRef.current === seq) {
+                        applyPermissionResult(status);
+                    }
+                })
+                .catch(() => {});
+        }, [applyPermissionResult, visible]),
+    );
 
     const handleMediaCaptured = useCallback(
         (event: { nativeEvent: MediaCapturedEvent }) => {
@@ -151,37 +149,36 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
     }, []);
 
     const dynamicStyles = useMemo(
-        () =>
-            StyleSheet.create({
-                card: {
-                    backgroundColor: isDark ? '#1A1D27' : colors.background,
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.14)' : colors.border,
-                    maxWidth: isTablet ? 440 : 360,
-                },
-                iconHalo: {
-                    backgroundColor: isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 163, 127, 0.12)',
-                },
-                title: {
-                    color: colors.text,
-                },
-                description: {
-                    color: colors.secondaryText,
-                },
-                primaryButton: {
-                    backgroundColor: colors.primary,
-                },
-                primaryButtonText: {
-                    color: colors.background,
-                },
-                secondaryButton: {
-                    borderColor: colors.border,
-                    backgroundColor: isDark ? '#12151E' : colors.card,
-                },
-                secondaryButtonText: {
-                    color: colors.text,
-                },
-            }),
-        [colors, isDark, isTablet]
+        () => ({
+            card: {
+                backgroundColor: theme.colors.dialog,
+                borderColor: theme.colors.borderStrong,
+                maxWidth: isTablet ? 440 : 360,
+            },
+            iconHalo: {
+                backgroundColor: isDark ? 'rgba(16, 185, 129, 0.14)' : 'rgba(16, 163, 127, 0.12)',
+            },
+            title: {
+                color: theme.colors.text,
+            },
+            description: {
+                color: theme.colors.secondaryText,
+            },
+            primaryButton: {
+                backgroundColor: theme.colors.primary,
+            },
+            primaryButtonText: {
+                color: '#FFFFFF',
+            },
+            secondaryButton: {
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surfaceSubtle,
+            },
+            secondaryButtonText: {
+                color: theme.colors.text,
+            },
+        }),
+        [isDark, isTablet, theme.colors],
     );
 
     return (
@@ -222,7 +219,7 @@ const CameraPickerModal: React.FC<CameraPickerModalProps> = ({
                     <View style={styles.centerOverlay}>
                         <View style={[styles.permissionCard, dynamicStyles.card]}>
                             <View style={[styles.iconCircle, dynamicStyles.iconHalo]}>
-                                <CameraIcon size={28} color={colors.primary} />
+                                <CameraIcon size={28} color={theme.colors.primary} />
                             </View>
                             <Text style={[styles.cardTitle, dynamicStyles.title]}>
                                 Camera Permission Required

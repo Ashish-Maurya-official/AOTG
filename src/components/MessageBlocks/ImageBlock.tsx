@@ -5,12 +5,11 @@ import {
     Pressable,
     StyleSheet,
     Text,
-    useWindowDimensions,
     View,
 } from 'react-native';
-import Svg, { Path, Rect } from 'react-native-svg';
-import { useTheme } from '../../theme/ThemeProvider';
-import { isTabletWidth } from '../../theme/breakpoints';
+import ImageIcon from '../../static/images/SVG/ImageIcon';
+import { useAppTheme } from '../../theme/useAppTheme';
+import { useResponsiveLayout } from '../../hooks/useResponsiveLayout';
 
 interface ImageBlockProps {
     uri: string;
@@ -19,10 +18,9 @@ interface ImageBlockProps {
 }
 
 const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
-    const { width: windowWidth } = useWindowDimensions();
-    const isTablet = isTabletWidth(windowWidth);
+    const theme = useAppTheme();
+    const { colors } = theme;
+    const { isTablet } = useResponsiveLayout();
 
     const [aspectRatio, setAspectRatio] = useState(16 / 10);
     const [loading, setLoading] = useState(true);
@@ -74,12 +72,12 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
 
     const palette = useMemo(
         () => ({
-            cardBg: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(17, 24, 39, 0.10)',
-            mediaBg: isDark ? '#14161D' : '#EEF0F4',
-            captionBg: isDark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(17, 24, 39, 0.025)',
+            cardBg: theme.isDark ? colors.surface : colors.surfaceSolid,
+            borderColor: colors.border,
+            mediaBg: theme.isDark ? colors.surfaceSolid : '#EEF0F4',
+            captionBg: colors.surfaceSubtle,
         }),
-        [isDark],
+        [colors.border, colors.surface, colors.surfaceSolid, colors.surfaceSubtle, theme.isDark],
     );
 
     if (!canLoad && remoteHost) {
@@ -105,24 +103,7 @@ const ImageBlock: React.FC<ImageBlockProps> = memo(({ uri, alt, onPress }) => {
             ]}>
             {hasError ? (
                 <View style={styles.errorState}>
-                    <Svg width={20} height={20} viewBox="0 0 24 24" fill="none">
-                        <Rect
-                            x={3}
-                            y={4}
-                            width={18}
-                            height={16}
-                            rx={3}
-                            stroke={colors.secondaryText}
-                            strokeWidth={1.8}
-                        />
-                        <Path
-                            d="m7 15 3.2-3.2 2.5 2.5 2.3-2.3 2 3"
-                            stroke={colors.secondaryText}
-                            strokeWidth={1.8}
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                        />
-                    </Svg>
+                    <ImageIcon size={20} color={colors.secondaryText} />
                     <View style={styles.errorTextCol}>
                         <Text numberOfLines={1} style={[styles.errorTitle, { color: colors.text }]}>
                             {alt?.trim() || 'Image unavailable'}

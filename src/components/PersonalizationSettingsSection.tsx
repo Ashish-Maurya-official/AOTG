@@ -1,16 +1,15 @@
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Modal,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { pickJsonTextFile, shareTextPayload } from '../utils/documentTransfer';
 import { useDispatch, useSelector } from 'react-redux';
 import { RootState } from '../store/store';
 import { AVAILABLE_MODELS } from '../store/slices/llmSlice';
@@ -48,8 +47,9 @@ import {
   type UserMemoryItem,
 } from '../services/personalizationService';
 import { notifyAlert } from '../services/appNotificationService';
+import { useAppTheme } from '../theme/useAppTheme';
+import FrostedDialogCard from './common/FrostedDialogCard';
 import MonochromeSegmentedPills from './MonochromeSegmentedPills';
-import { CloseIcon } from './SharedIcons';
 import DeleteIcon from '../static/images/SVG/DeleteIcon';
 import EditIcon from '../static/images/SVG/EditIcon';
 
@@ -185,7 +185,8 @@ export interface PersonalizationSettingsSectionProps {
 }
 
 const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionProps> = memo(
-  ({ isDark, isTablet }) => {
+  ({ isDark, isTablet: _isTablet }) => {
+    const theme = useAppTheme();
     const dispatch = useDispatch();
     const personalization =
       useSelector((state: RootState) => state.personalization) ?? DEFAULT_PERSONALIZATION_STATE;
@@ -433,7 +434,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
     const handleShareProfile = useCallback(async (profile: AssistantProfile) => {
       try {
         const payload = exportAssistantProfileJson(profile);
-        await Share.share({ title: `Assistant profile · ${profile.name}`, message: payload });
+        await shareTextPayload(`Assistant profile · ${profile.name}`, payload);
       } catch (err: any) {
         notifyAlert('Export Failed', err?.message || 'Could not share profile JSON.');
       }
@@ -441,20 +442,12 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
     const handleImportProfileJson = useCallback(async () => {
       try {
-        const picker = require('@react-native-documents/picker') as typeof import('@react-native-documents/picker');
-        const pickedList = await picker.pick({
-          type: [picker.types.allFiles],
-          allowMultiSelection: false,
-        });
-        const file = pickedList?.[0];
-        if (!file?.uri) return;
-        const response = await fetch(file.uri);
-        const rawJson = await response.text();
-        const parsed = parseImportedAssistantProfileJson(rawJson);
+        const picked = await pickJsonTextFile();
+        if (picked.canceled) return;
+        const parsed = parseImportedAssistantProfileJson(picked.text);
         dispatch(upsertCustomAssistantProfile(parsed));
         notifyAlert('Profile imported', `“${parsed.name}” is ready to use.`);
       } catch (err: any) {
-        if (err?.code === 'OPERATION_CANCELED') return;
         notifyAlert(
           'Couldn’t import profile',
           err?.message || 'This file isn’t valid JSON. Check the file or choose another one.',
@@ -532,22 +525,20 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
 
     const palette = useMemo(
       () => ({
-        subSurface: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(0, 0, 0, 0.035)',
-        border: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(0, 0, 0, 0.09)',
-        pillBg: isDark ? 'rgba(255, 255, 255, 0.065)' : 'rgba(0, 0, 0, 0.05)',
-        pillBorder: isDark ? 'rgba(255, 255, 255, 0.13)' : 'rgba(0, 0, 0, 0.11)',
-        activePillBg: isDark ? '#FFFFFF' : '#111111',
-        activePillText: isDark ? '#090A0D' : '#FFFFFF',
-        primaryText: isDark ? '#FFFFFF' : '#09090B',
-        secondaryText: isDark ? '#A1A1AA' : '#52525B',
-        modalBg: isDark ? 'rgba(20, 22, 28, 0.97)' : 'rgba(250, 250, 252, 0.98)',
-        backdropBg: isDark ? 'rgba(0, 0, 0, 0.72)' : 'rgba(9, 10, 13, 0.42)',
-        divider: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(0, 0, 0, 0.09)',
-        switchTrackOff: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.16)',
-        switchTrackOn: isDark ? 'rgba(255, 255, 255, 0.85)' : '#111111',
-        switchThumb: isDark ? '#090A0D' : '#FFFFFF',
+        subSurface: theme.colors.surfaceSubtle,
+        border: theme.colors.border,
+        pillBg: theme.colors.surfacePill,
+        pillBorder: theme.colors.border,
+        activePillBg: theme.colors.solidBg,
+        activePillText: theme.colors.solidInk,
+        primaryText: theme.colors.text,
+        secondaryText: theme.colors.secondaryText,
+        divider: theme.colors.divider,
+        switchTrackOff: theme.colors.switchTrackOff,
+        switchTrackOn: theme.colors.switchTrackOn,
+        switchThumb: theme.colors.solidInk,
       }),
-      [isDark],
+      [theme.colors],
     );
 
     const rowThemeColors = useMemo(
@@ -781,102 +772,77 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
         ) : null}
 
         {/* Add / Edit Memory Modal */}
-        <Modal
+        <FrostedDialogCard
           visible={memoryModalVisible}
-          transparent
-          animationType="fade"
-          onRequestClose={handleCloseMemoryModal}>
-          <View style={[styles.modalBackdrop, { backgroundColor: palette.backdropBg }]}>
-            <View
-              style={[
-                styles.modalCard,
-                isTablet ? styles.modalCardTablet : null,
-                {
-                  backgroundColor: palette.modalBg,
-                  borderColor: palette.pillBorder,
-                },
-              ]}>
-              <View style={styles.modalHeader}>
-                <Text numberOfLines={1} style={[styles.modalTitle, { color: palette.primaryText }]}>
-                  {editingMemoryId ? 'Edit Memory' : 'Add Personal Memory'}
-                </Text>
-                <Pressable
-                  onPress={handleCloseMemoryModal}
-                  accessibilityRole="button"
-                  accessibilityLabel="Close Memory Modal"
-                  style={[
-                    styles.modalCloseBtn,
-                    { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
-                  ]}>
-                  <CloseIcon size={14} color={palette.secondaryText} />
-                </Pressable>
-              </View>
+          onDismiss={handleCloseMemoryModal}
+          title={editingMemoryId ? 'Edit Memory' : 'Add Personal Memory'}
+          closeAccessibilityLabel="Close Memory Modal"
+          phoneMaxWidth={400}
+          tabletMaxWidth={460}
+          cardStyle={styles.dialogCardOverride}>
+          <MonochromeSegmentedPills
+            options={CATEGORY_OPTIONS}
+            selectedKey={memoryCategoryDraft}
+            onSelect={setMemoryCategoryDraft}
+            isDark={isDark}
+            accessibilityLabel="Memory Category"
+          />
 
-              <MonochromeSegmentedPills
-                options={CATEGORY_OPTIONS}
-                selectedKey={memoryCategoryDraft}
-                onSelect={setMemoryCategoryDraft}
-                isDark={isDark}
-                accessibilityLabel="Memory Category"
-              />
+          <TextInput
+            testID="memory-modal-text-input"
+            value={memoryTextDraft}
+            onChangeText={setMemoryTextDraft}
+            placeholder="e.g., I build React Native apps on macOS"
+            placeholderTextColor={palette.secondaryText}
+            maxLength={MAX_MEMORY_CHARS}
+            multiline
+            style={[
+              styles.textInput,
+              styles.modalInput,
+              {
+                backgroundColor: palette.subSurface,
+                borderColor: palette.border,
+                color: palette.primaryText,
+              },
+            ]}
+          />
 
-              <TextInput
-                testID="memory-modal-text-input"
-                value={memoryTextDraft}
-                onChangeText={setMemoryTextDraft}
-                placeholder="e.g., I build React Native apps on macOS"
-                placeholderTextColor={palette.secondaryText}
-                maxLength={MAX_MEMORY_CHARS}
-                multiline
-                style={[
-                  styles.textInput,
-                  styles.modalInput,
-                  {
-                    backgroundColor: palette.subSurface,
-                    borderColor: palette.border,
-                    color: palette.primaryText,
-                  },
-                ]}
-              />
-
-              <View style={styles.modalPinRow}>
-                <Text style={[styles.modalPinLabel, { color: palette.primaryText }]}>
-                  Pin memory (always keep prioritized)
-                </Text>
-                <Switch
-                  value={memoryPinnedDraft}
-                  onValueChange={setMemoryPinnedDraft}
-                  trackColor={{ false: palette.switchTrackOff, true: palette.switchTrackOn }}
-                  thumbColor={palette.switchThumb}
-                />
-              </View>
-
-              <View style={styles.modalButtonsRow}>
-                <Pressable
-                  onPress={handleCloseMemoryModal}
-                  style={[
-                    styles.modalActionBtn,
-                    { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
-                  ]}>
-                  <Text style={[styles.modalActionText, { color: palette.primaryText }]}>
-                    Cancel
-                  </Text>
-                </Pressable>
-                <Pressable
-                  testID="memory-modal-save-btn"
-                  onPress={handleSaveMemoryModal}
-                  style={[
-                    styles.modalActionBtn,
-                    { backgroundColor: palette.activePillBg, borderColor: palette.activePillBg },
-                  ]}>
-                  <Text style={[styles.modalActionText, { color: palette.activePillText }]}>
-                    Save
-                  </Text>
-                </Pressable>
-              </View>
-            </View>
+          <View style={styles.modalPinRow}>
+            <Text style={[styles.modalPinLabel, { color: palette.primaryText }]}>
+              Pin memory (always keep prioritized)
+            </Text>
+            <Switch
+              value={memoryPinnedDraft}
+              onValueChange={setMemoryPinnedDraft}
+              trackColor={{ false: palette.switchTrackOff, true: palette.switchTrackOn }}
+              thumbColor={palette.switchThumb}
+            />
           </View>
-        </Modal>
+
+          <View style={styles.modalButtonsRow}>
+            <Pressable
+              onPress={handleCloseMemoryModal}
+              style={[
+                styles.modalActionBtn,
+                { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
+              ]}>
+              <Text style={[styles.modalActionText, { color: palette.primaryText }]}>
+                Cancel
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="memory-modal-save-btn"
+              onPress={handleSaveMemoryModal}
+              style={[
+                styles.modalActionBtn,
+                { backgroundColor: palette.activePillBg, borderColor: palette.activePillBg },
+              ]}>
+              <Text style={[styles.modalActionText, { color: palette.activePillText }]}>
+                Save
+              </Text>
+            </Pressable>
+          </View>
+        </FrostedDialogCard>
 
         <View style={[styles.divider, { backgroundColor: palette.divider }]} />
 
@@ -1016,33 +982,16 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
           })}
         </View>
 
-        <Modal
+        <FrostedDialogCard
           visible={profileModalVisible}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setProfileModalVisible(false)}>
-          <View style={[styles.modalBackdrop, { backgroundColor: palette.backdropBg }]}>
-            <View
-              style={[
-                styles.modalCard,
-                styles.profileEditorModalCard,
-                isTablet ? styles.modalCardTablet : null,
-                { backgroundColor: palette.modalBg, borderColor: palette.border },
-              ]}>
-              <View style={styles.modalHeader}>
-                <Text style={[styles.modalTitle, { color: palette.primaryText }]}>
-                  {editingProfileId ? 'Edit profile' : 'New profile'}
-                </Text>
-                <Pressable
-                  onPress={() => setProfileModalVisible(false)}
-                  style={[
-                    styles.modalCloseBtn,
-                    { backgroundColor: palette.pillBg, borderColor: palette.pillBorder },
-                  ]}>
-                  <CloseIcon color={palette.primaryText} size={14} />
-                </Pressable>
-              </View>
-              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.profileModalScroll}>
+          onDismiss={() => setProfileModalVisible(false)}
+          title={editingProfileId ? 'Edit profile' : 'New profile'}
+          closeAccessibilityLabel="Close profile editor"
+          phoneMaxWidth={400}
+          tabletMaxWidth={480}
+          maxHeightRatio={0.86}
+          cardStyle={styles.dialogCardOverride}>
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.profileModalScroll}>
                 <Text style={[styles.controlLabel, { color: palette.primaryText }]}>
                   Profile type
                 </Text>
@@ -1277,9 +1226,7 @@ const PersonalizationSettingsSection: React.FC<PersonalizationSettingsSectionPro
                   <Text style={[styles.modalActionText, { color: palette.activePillText }]}>Save profile</Text>
                 </Pressable>
               </View>
-            </View>
-          </View>
-        </Modal>
+        </FrostedDialogCard>
       </View>
     );
   },
@@ -1478,43 +1425,9 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
-  modalBackdrop: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 20,
-  },
-  modalCard: {
-    width: '100%',
-    maxWidth: 400,
-    borderRadius: 22,
-    borderWidth: 1,
+  dialogCardOverride: {
     padding: 16,
     gap: 12,
-  },
-  modalCardTablet: {
-    maxWidth: 460,
-  },
-  modalHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 10,
-  },
-  modalTitle: {
-    flex: 1,
-    minWidth: 0,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  modalCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
   },
   modalInput: {
     minHeight: 72,

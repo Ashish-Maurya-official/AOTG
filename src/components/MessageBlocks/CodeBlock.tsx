@@ -1,7 +1,7 @@
 import React, { memo, useCallback, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Platform } from 'react-native';
-import { useTheme } from '../../theme/ThemeProvider';
-import BlockHeader from './BlockHeader';
+import { View, Text, StyleSheet, Platform } from 'react-native';
+import { useAppTheme } from '../../theme/useAppTheme';
+import BlockCardFrame from './BlockCardFrame';
 import { useCopiedState } from './useCopiedState';
 import HtmlPreviewCard from './HtmlPreviewCard';
 import { CodeTokenKind, detectCodeLanguage, getCodePalette, tokenizeCode } from './codeSyntaxHighlighter';
@@ -68,8 +68,7 @@ const HTML_TOGGLE_OPTIONS = [
 ];
 
 const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
     const { copied, copy } = useCopiedState();
     const effectiveLanguage = useMemo(() => {
         const trimmed = (language || '').trim().toLowerCase();
@@ -97,16 +96,9 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
         return lineCount > 0 ? `${base} · ${lineCount} ${lineCount === 1 ? 'line' : 'lines'}` : base;
     }, [content, effectiveLanguage, title]);
 
-    const { containerStyle, codeTextStyle, tokenStyles } = useMemo(() => {
-        const palette = getCodePalette(isDark, colors.text);
+    const { codeTextStyle, tokenStyles } = useMemo(() => {
+        const palette = getCodePalette(theme.isDark, theme.colors.text);
         return {
-            containerStyle: [
-                styles.container,
-                {
-                    backgroundColor: isDark ? '#14161D' : '#FFFFFF',
-                    borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(17, 24, 39, 0.10)',
-                },
-            ],
             codeTextStyle: [
                 styles.codeText,
                 { color: palette.plain },
@@ -127,7 +119,7 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
                 operator: { color: palette.operator },
             } as Record<CodeTokenKind, { color: string }>,
         };
-    }, [colors.text, isDark]);
+    }, [theme.colors.text, theme.isDark]);
 
     const tokens = useMemo(() => tokenizeCode(content, effectiveLanguage), [content, effectiveLanguage]);
 
@@ -148,28 +140,23 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
     );
 
     return (
-        <View style={containerStyle}>
-            <BlockHeader
-                label={headerLabel}
-                surface={isDark ? 'dark' : 'light'}
-                copied={copied}
-                onCopy={handleCopy}
-                toggleOptions={isHtml ? HTML_TOGGLE_OPTIONS : WRAP_TOGGLE_OPTIONS}
-                selectedToggle={viewMode}
-                onSelectToggle={handleSelectToggle}
-            />
+        <BlockCardFrame
+            label={headerLabel}
+            copied={copied}
+            onCopy={handleCopy}
+            toggleOptions={isHtml ? HTML_TOGGLE_OPTIONS : WRAP_TOGGLE_OPTIONS}
+            selectedToggle={viewMode}
+            onSelectToggle={handleSelectToggle}
+            horizontalScroll={viewMode === 'scroll'}
+            containerStyle={styles.container}
+            contentContainerStyle={styles.scrollContent}
+        >
             {viewMode === 'preview' && isHtml ? (
-                <HtmlPreviewCard html={content} isDark={isDark} textColor={colors.text} />
+                <HtmlPreviewCard html={content} isDark={theme.isDark} textColor={theme.colors.text} />
             ) : viewMode === 'scroll' ? (
-                <ScrollView
-                    horizontal
-                    nestedScrollEnabled
-                    showsHorizontalScrollIndicator={true}
-                    contentContainerStyle={styles.scrollContent}>
-                    <Text selectable style={codeTextStyle}>
-                        {renderedContent}
-                    </Text>
-                </ScrollView>
+                <Text selectable style={codeTextStyle}>
+                    {renderedContent}
+                </Text>
             ) : (
                 <View style={styles.wrapContent}>
                     <Text selectable style={codeTextStyle}>
@@ -177,16 +164,13 @@ const CodeBlock: React.FC<CodeBlockProps> = memo(({ content, language, title }) 
                     </Text>
                 </View>
             )}
-        </View>
+        </BlockCardFrame>
     );
 });
 
 const styles = StyleSheet.create({
     container: {
-        marginVertical: 8,
         borderRadius: 20,
-        borderWidth: 1,
-        overflow: 'hidden',
     },
     scrollContent: {
         padding: 14,

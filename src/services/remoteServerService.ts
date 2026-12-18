@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readSecureToken, removeSecureToken, writeSecureToken } from './secureStorage';
 
 const REMOTE_SERVERS_STATE_KEY = '@aotg/remote_servers_v1';
 const remoteListeners = new Set<(state: RemoteServerConfigState) => void>();
@@ -58,14 +59,6 @@ export const DEFAULT_REMOTE_SERVERS_STATE: RemoteServerConfigState = {
   profiles: [],
 };
 
-function getMemStorage(): typeof import('../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default | null {
-  try {
-    return require('../native/turbo_modules/ChatMemoryStorage/NativeChatMemoryStorage').default ?? null;
-  } catch {
-    return null;
-  }
-}
-
 function remoteKeySlot(profileId: string): string {
   return `remote_srv_key_${profileId}`;
 }
@@ -78,29 +71,15 @@ export function normalizeOpenAiBaseUrl(rawUrl: string): string {
 }
 
 export async function saveRemoteServerApiKey(profileId: string, apiKey: string): Promise<boolean> {
-  const storage = getMemStorage();
   const clean = apiKey.trim();
-  if (!storage) return false;
   if (!clean) {
-    if (typeof storage.deleteSecureToken === 'function') {
-      return storage.deleteSecureToken(remoteKeySlot(profileId));
-    }
-    return false;
+    return removeSecureToken(remoteKeySlot(profileId));
   }
-  if (typeof storage.saveSecureToken === 'function') {
-    return storage.saveSecureToken(remoteKeySlot(profileId), clean);
-  }
-  return false;
+  return writeSecureToken(remoteKeySlot(profileId), clean);
 }
 
 export async function loadRemoteServerApiKey(profileId: string): Promise<string> {
-  const storage = getMemStorage();
-  if (!storage || typeof storage.getSecureToken !== 'function') return '';
-  try {
-    return (await storage.getSecureToken(remoteKeySlot(profileId))) || '';
-  } catch {
-    return '';
-  }
+  return readSecureToken(remoteKeySlot(profileId));
 }
 
 export async function loadRemoteServersState(): Promise<RemoteServerConfigState> {

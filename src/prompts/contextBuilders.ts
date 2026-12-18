@@ -1,5 +1,9 @@
 import type { ChatMessage } from '../services/chatStorageService';
 import type { UserPersonalizationState } from '../services/personalizationService';
+import {
+  buildAssistantEffectiveSystemPrompt,
+  type AssistantProfile,
+} from '../store/slices/assistantProfilesSlice';
 import { inspectThinkingBlocks } from '../utils/codeFenceAndBreak';
 
 export interface SeedTurn {
@@ -143,6 +147,26 @@ export function formatPersonalizationContext(
 
   if (!sections.length) return '';
   return truncateClean(sections.join('\n'), maxChars);
+}
+
+/**
+ * Composes the unified personalization + active assistant/roleplay instruction block
+ * used during startup rehydration, session switches, turn planning, and generation.
+ */
+export function composeEffectivePersonalizationSummary(
+  personalization?: UserPersonalizationState | null,
+  activeProfile?: AssistantProfile | null,
+  maxChars: number = 420,
+): string {
+  const baseSummary = formatPersonalizationContext(personalization, maxChars);
+  const effectiveProfilePrompt = activeProfile
+    ? buildAssistantEffectiveSystemPrompt(activeProfile)
+    : '';
+  const profileInstruction =
+    effectiveProfilePrompt && activeProfile?.name
+      ? `Assistant profile (${activeProfile.name}): ${effectiveProfilePrompt}`
+      : effectiveProfilePrompt;
+  return [baseSummary, profileInstruction].filter(Boolean).join('\n');
 }
 
 export function buildFallbackTranscriptDigest(

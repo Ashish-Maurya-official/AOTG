@@ -229,11 +229,11 @@ export const useLLM = (): UseLLMReturn => {
     [clearStreamThrottle, flushStreamThrottleNow, scheduleStreamedText, setIsGenerating]
   );
 
-  const generateWithVision = useCallback(
+  const runMultimodal = useCallback(
     async (
-      prompt: string,
-      imagePath: string,
-      onToken?: (token: string) => void
+      runner: (onStreamChunk: (chunk: string) => void) => Promise<string>,
+      fallbackError: string,
+      onToken?: (token: string) => void,
     ): Promise<string> => {
       const callSeq = ++activeCallSeqRef.current;
       clearStreamThrottle();
@@ -243,18 +243,12 @@ export const useLLM = (): UseLLMReturn => {
       let accumulated = '';
 
       try {
-        const result = await LLMService.generateWithVision(
-          prompt,
-          imagePath,
-          (chunk: string) => {
-            if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
-            accumulated += chunk;
-            scheduleStreamedText(accumulated, callSeq);
-            if (onToken) {
-              onToken(chunk);
-            }
-          }
-        );
+        const result = await runner((chunk: string) => {
+          if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
+          accumulated += chunk;
+          scheduleStreamedText(accumulated, callSeq);
+          onToken?.(chunk);
+        });
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
           setIsGenerating(false);
           flushStreamThrottleNow(result);
@@ -264,7 +258,7 @@ export const useLLM = (): UseLLMReturn => {
         if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
           clearStreamThrottle();
           setIsGenerating(false);
-          setError(err?.message || 'Failed to generate with vision');
+          setError(err?.message || fallbackError);
         }
         throw err;
       }
@@ -272,47 +266,24 @@ export const useLLM = (): UseLLMReturn => {
     [clearStreamThrottle, flushStreamThrottleNow, scheduleStreamedText, setIsGenerating]
   );
 
-  const generateWithAudio = useCallback(
-    async (
-      prompt: string,
-      audioPath: string,
-      onToken?: (token: string) => void
-    ): Promise<string> => {
-      const callSeq = ++activeCallSeqRef.current;
-      clearStreamThrottle();
-      setError(null);
-      setIsGenerating(true);
-      setStreamedText('');
-      let accumulated = '';
+  const generateWithVision = useCallback(
+    (prompt: string, imagePath: string, onToken?: (token: string) => void): Promise<string> =>
+      runMultimodal(
+        (onChunk) => LLMService.generateWithVision(prompt, imagePath, onChunk),
+        'Failed to generate with vision',
+        onToken,
+      ),
+    [runMultimodal]
+  );
 
-      try {
-        const result = await LLMService.generateWithAudio(
-          prompt,
-          audioPath,
-          (chunk: string) => {
-            if (!isMountedRef.current || activeCallSeqRef.current !== callSeq) return;
-            accumulated += chunk;
-            scheduleStreamedText(accumulated, callSeq);
-            if (onToken) {
-              onToken(chunk);
-            }
-          }
-        );
-        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
-          setIsGenerating(false);
-          flushStreamThrottleNow(result);
-        }
-        return result;
-      } catch (err: any) {
-        if (isMountedRef.current && activeCallSeqRef.current === callSeq) {
-          clearStreamThrottle();
-          setIsGenerating(false);
-          setError(err?.message || 'Failed to generate with audio');
-        }
-        throw err;
-      }
-    },
-    [clearStreamThrottle, flushStreamThrottleNow, scheduleStreamedText, setIsGenerating]
+  const generateWithAudio = useCallback(
+    (prompt: string, audioPath: string, onToken?: (token: string) => void): Promise<string> =>
+      runMultimodal(
+        (onChunk) => LLMService.generateWithAudio(prompt, audioPath, onChunk),
+        'Failed to generate with audio',
+        onToken,
+      ),
+    [runMultimodal]
   );
 
   const stopGeneration = useCallback(async () => {

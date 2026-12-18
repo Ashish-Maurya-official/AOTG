@@ -1,19 +1,9 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native';
-import Reanimated, {
-    Easing,
-    cancelAnimation,
-    useAnimatedStyle,
-    useSharedValue,
-    withTiming,
-} from 'react-native-reanimated';
-import { useTheme } from '../../theme/ThemeProvider';
+import React, { memo, useCallback, useMemo } from 'react';
+import { StyleSheet, Text } from 'react-native';
+import Reanimated from 'react-native-reanimated';
+import { useAppTheme } from '../../theme/useAppTheme';
 import { ChevronDownIcon } from '../SharedIcons';
-
-const ACCORDION_DURATION_MS = 240;
-
-const getAccordionEasing = () =>
-    typeof Easing?.bezier === 'function' ? Easing.bezier(0.22, 1, 0.36, 1) : Easing?.ease;
+import AnimatedAccordion, { type AccordionHeaderRenderState } from '../common/AnimatedAccordion';
 
 interface DetailsBlockProps {
     summary: string;
@@ -26,103 +16,46 @@ const DetailsBlock: React.FC<DetailsBlockProps> = memo(({
     defaultExpanded = false,
     children,
 }) => {
-    const { colors, mode } = useTheme();
-    const isDark = mode === 'dark';
+    const theme = useAppTheme();
 
-    const [isExpanded, setIsExpanded] = useState(defaultExpanded);
-    const expandedRef = useRef(defaultExpanded);
-    const progressSV = useSharedValue(defaultExpanded ? 1 : 0);
-    const contentHeightSV = useSharedValue(0);
-    const contentHeightRef = useRef(0);
-
-    useEffect(() => {
-        return () => {
-            cancelAnimation(progressSV);
-        };
-    }, [progressSV]);
-
-    const handleBodyLayout = useCallback(
-        (event: LayoutChangeEvent) => {
-            const nextHeight = event.nativeEvent.layout.height;
-            if (nextHeight > 0 && Math.abs(contentHeightRef.current - nextHeight) > 0.5) {
-                contentHeightRef.current = nextHeight;
-                contentHeightSV.value = nextHeight;
-            }
-        },
-        [contentHeightSV],
+    const containerStyle = useMemo(
+        () => [
+            styles.container,
+            {
+                backgroundColor: theme.isDark ? theme.colors.surface : theme.colors.surfaceSolid,
+                borderColor: theme.colors.border,
+            },
+        ],
+        [theme.colors.border, theme.colors.surface, theme.colors.surfaceSolid, theme.isDark],
     );
 
-    const chevronAnimStyle = useAnimatedStyle(
-        () => ({
-            transform: [{ rotate: `${Math.round(progressSV.value * 180)}deg` }],
-        }),
-        [progressSV],
-    );
-
-    const clipAnimStyle = useAnimatedStyle(() => {
-        const h = contentHeightSV.value;
-        if (h <= 0) {
-            return { height: 0 };
-        }
-        return {
-            height: Math.max(0, progressSV.value * h),
-        };
-    }, [contentHeightSV, progressSV]);
-
-    const toggleExpand = useCallback(() => {
-        const next = !expandedRef.current;
-        expandedRef.current = next;
-        const easing = getAccordionEasing();
-        progressSV.value = withTiming(next ? 1 : 0, {
-            duration: ACCORDION_DURATION_MS,
-            ...(easing ? { easing } : {}),
-        });
-        setIsExpanded(next);
-    }, [progressSV]);
-
-    const palette = useMemo(
-        () => ({
-            cardBg: isDark ? 'rgba(255, 255, 255, 0.045)' : '#FFFFFF',
-            borderColor: isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(17, 24, 39, 0.10)',
-            dividerColor: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 24, 39, 0.08)',
-        }),
-        [isDark],
-    );
-
-    return (
-        <View
-            style={[
-                styles.container,
-                {
-                    backgroundColor: palette.cardBg,
-                    borderColor: palette.borderColor,
-                },
-            ]}>
-            <Pressable
-                style={styles.header}
-                onPress={toggleExpand}
-                accessibilityRole="button"
-                accessibilityState={{ expanded: isExpanded }}
-                accessibilityLabel={summary}>
-                <Text numberOfLines={2} style={[styles.summaryText, { color: colors.text }]}>
+    const renderHeader = useCallback(
+        ({ chevronAnimStyle }: AccordionHeaderRenderState) => (
+            <>
+                <Text numberOfLines={2} style={[styles.summaryText, { color: theme.colors.text }]}>
                     {summary}
                 </Text>
                 <Reanimated.View style={[styles.chevron, chevronAnimStyle]}>
-                    <ChevronDownIcon color={colors.secondaryText} />
+                    <ChevronDownIcon color={theme.colors.secondaryText} />
                 </Reanimated.View>
-            </Pressable>
+            </>
+        ),
+        [summary, theme.colors.secondaryText, theme.colors.text],
+    );
 
-            <Reanimated.View
-                pointerEvents={isExpanded ? 'auto' : 'none'}
-                accessibilityElementsHidden={!isExpanded}
-                importantForAccessibility={isExpanded ? 'auto' : 'no-hide-descendants'}
-                style={[styles.bodyClip, clipAnimStyle]}>
-                <View onLayout={handleBodyLayout} style={styles.bodyMeasure}>
-                    <View style={[styles.divider, { backgroundColor: palette.dividerColor }]} />
-                    {children}
-                </View>
-            </Reanimated.View>
-        </View>
+    return (
+        <AnimatedAccordion
+            defaultExpanded={defaultExpanded}
+            containerStyle={containerStyle}
+            triggerStyle={styles.header}
+            dividerColor={theme.colors.divider}
+            dividerStyle={styles.divider}
+            bodyStyle={styles.bodyMeasure}
+            accessibilityLabel={summary}
+            renderHeader={renderHeader}
+        >
+            {children}
+        </AnimatedAccordion>
     );
 });
 
@@ -152,19 +85,11 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         paddingHorizontal: 2,
     },
-    bodyClip: {
-        overflow: 'hidden',
-    },
     bodyMeasure: {
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        right: 0,
         paddingHorizontal: 15,
         paddingBottom: 14,
     },
     divider: {
-        height: StyleSheet.hairlineWidth,
         marginBottom: 12,
     },
 });
