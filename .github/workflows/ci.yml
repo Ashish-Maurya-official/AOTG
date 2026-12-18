@@ -55,7 +55,14 @@ jobs:
           cmdline-tools-version: '15859902'
           packages: 'platform-tools'
       - name: Install current project SDK
-        run: sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+        run: |
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;27.1.12297006" "cmake;3.22.1"
+          # API 37 is published as 37.0; older Gradle consumers look for android-37.
+          test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
+          if [ ! -e "$ANDROID_HOME/platforms/android-37" ]; then
+            ln -s android-37.0 "$ANDROID_HOME/platforms/android-37"
+          fi
+          test -f "$ANDROID_HOME/platforms/android-37/android.jar"
       - name: Verify vendored native library
         run: echo "7744a3a8f08f017d59c2d8ed8d9b700345561f5abe9f4e06dc6eaef3a0b977b4  android/app/libs/sherpa-onnx-static-link-onnxruntime-2.0.3.aar" | sha256sum -c
       - run: npm ci
