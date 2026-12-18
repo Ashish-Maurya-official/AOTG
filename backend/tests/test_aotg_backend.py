@@ -10,22 +10,23 @@ from pathlib import Path
 
 import pytest
 
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
 
 # ── Module: environment / configuration ─────────────────────────────────────
 class TestBackendEnvironment:
-    """Confirm backend/.env is present and drives config (no hardcoded conn)."""
+    """Confirm the portable environment contract (no hardcoded conn)."""
 
-    def test_env_file_exists(self):
-        env_path = Path("/app/backend/.env")
-        assert env_path.exists(), "backend/.env missing — deploy build will fail"
+    def test_env_example_exists(self):
+        assert (BACKEND_DIR / ".env.example").exists()
 
-    def test_env_has_required_keys(self):
-        content = Path("/app/backend/.env").read_text()
+    def test_env_example_has_required_keys(self):
+        content = (BACKEND_DIR / ".env.example").read_text(encoding="utf-8")
         assert "MONGO_URL" in content
         assert "DB_NAME" in content
 
     def test_server_reads_env_not_hardcoded(self):
-        src = Path("/app/backend/server.py").read_text()
+        src = (BACKEND_DIR / "server.py").read_text(encoding="utf-8")
         # No hardcoded mongo URI in server.py
         assert "mongodb://" not in src, "MONGO_URL must come from env, not code"
         assert 'os.environ["MONGO_URL"]' in src or "os.environ.get(\"MONGO_URL\"" in src

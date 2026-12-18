@@ -132,6 +132,9 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 1
         versionName "1.0"
+        // Resolve the manifest placeholder for every variant. Only debug
+        // permits cleartext for the development Metro connection.
+        manifestPlaceholders["usesCleartextTraffic"] = "false"
     }
     signingConfigs {
         if (hasUploadKey) {
@@ -152,6 +155,7 @@ android {
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
         release {
             if (hasUploadKey) signingConfig signingConfigs.release

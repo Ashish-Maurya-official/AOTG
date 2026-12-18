@@ -1,0 +1,6 @@
+# Exact historical false positives reviewed during the open-source audit.
+# Mock Tavily key fixture used only in assertions against mocked secure storage.
+63658188c7b102e99a5630184ee4c931e3642f41:src/plugins/web/__tests__/webProviders.test.ts:generic-api-key:57
+63658188c7b102e99a5630184ee4c931e3642f41:src/plugins/web/__tests__/webProviders.test.ts:generic-api-key:65
+# SQLite metadata key name for legacy migration, not a credential.
+8aece116ce58153d9c2bf3916c041ff0fb69a24e:android/app/src/main/java/com/ashish/technologies/aotg/turbo_modules/memory/ChatMemoryDatabase.kt:generic-api-key:22

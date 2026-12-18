@@ -84,11 +84,20 @@ src/branding/generated/
 android/app/src/brandGenerated/
 ios/AOTG/Generated/
 ios/AOTG/Images.xcassets/LaunchLogo.imageset/
+ios/AOTG/Images.xcassets/AppIcon.appiconset/*.png
 backend/generated/
+
+# Python development and transient build-inspection files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+scratch/
 
 credentials.json
 *.pem
 *.key
+*.jks
 .credentials
 
 # Local agent plugins and tooling
