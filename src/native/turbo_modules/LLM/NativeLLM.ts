@@ -13,6 +13,14 @@ export interface InitializeResult {
   requestedBackend: string;
   actualBackend: string;
   wasFallback: boolean;
+  actualMaxTokens?: number;
+  actualIsVision?: boolean;
+  actualIsAudio?: boolean;
+  visionDowngraded?: boolean;
+  audioDowngraded?: boolean;
+  contextDowngraded?: boolean;
+  fallbackReason?: string;
+  attemptCount?: number;
 }
 
 export interface ContextUsage {
@@ -39,8 +47,84 @@ export interface ModelMetadataResult {
   defaultTopP: number;
   supportedTextBackends: string[];
   supportedVisionBackends: string[];
+  supportedAudioBackends?: string[];
+  filenameContextCap?: number;
+  quantizationHint?: string;
   npuBrand?: string;
   socName?: string;
+}
+
+export interface DiagnosticIssue {
+  code: string;
+  message: string;
+}
+
+export interface DeviceCapabilitiesResult {
+  platform: string;
+  runtimeVersion: string;
+  sdkInt: number;
+  is64Bit: boolean;
+  supportedAbis: string[];
+  cpuCores: number;
+  cpuFeatures: string[];
+  isEmulator: boolean;
+  socModel: string;
+  hardware: string;
+  board: string;
+  socVendor: string;
+  glEsVersion: string;
+  vulkanSupported: boolean;
+  vulkanHardwareVersion: number;
+  vulkanHardwareLevel: number;
+  openClAvailable: boolean;
+  openClLibraries: string[];
+  hasAnyNpuRuntime: boolean;
+  npuDispatchLibraries: string[];
+  npuRuntimeVendors: string[];
+  totalRamBytes: number;
+  availableRamBytes: number;
+  memoryClassMb: number;
+  largeMemoryClassMb: number;
+  isLowRamDevice: boolean;
+  freeDiskBytes: number;
+  thermalStatus: number;
+  thermalLabel: string;
+  thermalHeadroom: number;
+  thermalIsSevere: boolean;
+}
+
+export type CompatibilityVerdict = 'SUPPORTED' | 'LIMITED' | 'UNSUPPORTED';
+
+export interface ModelCompatibilityReport {
+  verdict: CompatibilityVerdict;
+  format: string;
+  isValidContainer: boolean;
+  metadataAvailable: boolean;
+  fileSizeBytes: number;
+  modelType: string;
+  compiledMaxContextTokens: number;
+  isDynamicContext: boolean;
+  supportsVision: boolean;
+  supportsAudio: boolean;
+  supportsThinking: boolean;
+  supportsFunctionCalling: boolean;
+  hasSpeculativeDecoding: boolean;
+  quantization?: string;
+  npuBrand?: string;
+  socName?: string;
+  reportedTextBackends: string[];
+  reportedVisionBackends: string[];
+  reportedAudioBackends: string[];
+  effectiveTextBackends: string[];
+  effectiveVisionBackends: string[];
+  effectiveAudioBackends: string[];
+  recommendedBackend: string;
+  recommendedContextCap: number;
+  estimatedRequiredRamBytes: number;
+  availableRamBytes: number;
+  blockers: DiagnosticIssue[];
+  warnings: DiagnosticIssue[];
+  remediations: string[];
 }
 
 export interface BenchmarkResult {
@@ -112,6 +196,13 @@ export interface Spec extends TurboModule {
   setLifecycleConfig(idleMinutes: number, unloadInBackground: boolean, thermalGuard: boolean): Promise<boolean>;
   getThermalStatus(): Promise<ThermalStatusInfo>;
   getModelMetadata?(modelPath: string): Promise<ModelMetadataResult | null>;
+  scanDeviceCapabilities?(forceRefresh: boolean): Promise<DeviceCapabilitiesResult>;
+  scanModelFile?(
+    pathOrUri: string,
+    fileName: string,
+    requestedBackend: string,
+    requestedContextCap: number,
+  ): Promise<ModelCompatibilityReport>;
   runBenchmark?(configJson: string): Promise<BenchmarkResult>;
   startLocalServer?(
     port: number,

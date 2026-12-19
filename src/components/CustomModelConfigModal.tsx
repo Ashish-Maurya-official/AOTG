@@ -20,10 +20,13 @@ import NpuIcon from '../static/images/SVG/NpuIcon';
 import ModelFamilyIcon from './ModelFamilyIcon';
 import FrostedDialogCard from './common/FrostedDialogCard';
 import SelectableChip from './common/SelectableChip';
+import { scanLocalModelFile, type ModelCompatibilityReport } from '../services/compatibilityScanner';
+import { inferQuantizationFromFilename } from '../utils/modelMatching';
 
 interface CustomModelConfigModalProps {
     visible: boolean;
     model: ModelInfo | null;
+    modelPath?: string;
     onClose: () => void;
     onSave: (updatedModel: ModelInfo) => void;
 }
@@ -97,6 +100,7 @@ const BackendChoice = memo(
 const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
     visible,
     model,
+    modelPath,
     onClose,
     onSave,
 }) => {
@@ -112,6 +116,8 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
         'GPU',
         'CPU',
     ]);
+    const [isScanning, setIsScanning] = useState(false);
+    const [scanReport, setScanReport] = useState<ModelCompatibilityReport | null>(null);
 
     useEffect(() => {
         if (model) {
@@ -126,8 +132,45 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
                     ? [...model.supportedBackends]
                     : ['GPU', 'CPU'],
             );
+            setScanReport(null);
         }
     }, [model]);
+
+    const handleScanModel = useCallback(async () => {
+        if (!model || isScanning) return;
+        const targetPath = modelPath || model.fileName;
+        setIsScanning(true);
+        try {
+            const report = await scanLocalModelFile(targetPath, {
+                fileName: model.fileName,
+                requestedContextCap: maxContextLength,
+                bypassCache: true,
+            });
+            setScanReport(report);
+            if (!report) {
+                notifyAlert('Scan Unavailable', 'Could not inspect this model file on the current platform.');
+                return;
+            }
+            if (report.metadataAvailable) {
+                setSupportsVision(report.supportsVision);
+                setSupportsAudio(report.supportsAudio);
+                setSupportsThinking(report.supportsThinking);
+                setSupportsFunctionCalling(report.supportsFunctionCalling);
+                if (report.compiledMaxContextTokens > 0) {
+                    setMaxContextLength(report.compiledMaxContextTokens);
+                }
+                const nextBackends = (report.effectiveTextBackends.length > 0
+                    ? report.effectiveTextBackends
+                    : report.reportedTextBackends
+                ).filter((b): b is BackendType => b === 'NPU' || b === 'GPU' || b === 'CPU');
+                if (nextBackends.length > 0) {
+                    setSupportedBackends(nextBackends);
+                }
+            }
+        } finally {
+            setIsScanning(false);
+        }
+    }, [isScanning, maxContextLength, model, modelPath]);
 
     const toggleBackend = useCallback((backend: BackendType) => {
         setSupportedBackends((prev) => {
@@ -173,6 +216,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
             supportsFunctionCalling,
             maxContextLength,
             supportedBackends,
+            quantization: scanReport?.quantization || inferQuantizationFromFilename(model.fileName) || model.quantization,
             badge,
         };
 
@@ -187,6 +231,7 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
         supportsFunctionCalling,
         maxContextLength,
         supportedBackends,
+        scanReport?.quantization,
         onSave,
         onClose,
     ]);
@@ -350,6 +395,47 @@ const CustomModelConfigModal: React.FC<CustomModelConfigModalProps> = ({
                 </View>
 
                 <View style={styles.section}>
+                    <View style={styles.scanHeaderRow}>
+                        <Text style={[styles.label, themeStyles.primaryText]}>
+                            Compatibility Scan
+                        </Text>
+                        <Pressable
+                            onPress={handleScanModel}
+                            disabled={isScanning}
+                            accessibilityRole="button"
+                            accessibilityLabel="Scan model file"
+                            style={[styles.scanButton, themeStyles.pillIdle]}>
+                            <Text style={[styles.scanButtonText, themeStyles.primaryText]}>
+                                {isScanning ? 'Scanning...' : 'Scan Model File'}
+                            </Text>
+                        </Pressable>
+                    </View>
+                    {scanReport ? (
+                        <View style={[styles.scanSummaryCard, themeStyles.rowSurface]}>
+                            <Text style={[styles.toggleTitle, themeStyles.primaryText]}>
+                                {scanReport.verdict} · {scanReport.format.toUpperCase()}
+                                {scanReport.quantization ? ` · ${scanReport.quantization.toUpperCase()}` : ''}
+                            </Text>
+                            <Text style={[styles.toggleDesc, themeStyles.secondaryText]}>
+                                Type: {scanReport.modelType} · Backends: {scanReport.effectiveTextBackends.join(', ') || 'None'}
+                                {scanReport.compiledMaxContextTokens > 0 ? ` · Ctx: ${scanReport.compiledMaxContextTokens}` : ''}
+                                {scanReport.socName ? ` · SoC: ${scanReport.socName}` : ''}
+                            </Text>
+                            {scanReport.blockers.map((issue) => (
+                                <Text key={`b-${issue.code}`} style={[styles.toggleDesc, themeStyles.primaryText]}>
+                                    Blocker: {issue.message}
+                                </Text>
+                            ))}
+                            {scanReport.warnings.map((issue) => (
+                                <Text key={`w-${issue.code}`} style={[styles.toggleDesc, themeStyles.secondaryText]}>
+                                    Warning: {issue.message}
+                                </Text>
+                            ))}
+                        </View>
+                    ) : null}
+                </View>
+
+                <View style={styles.section}>
                     <Text style={[styles.label, themeStyles.primaryText]}>
                         Capabilities
                     </Text>
@@ -452,6 +538,29 @@ const styles = StyleSheet.create({
     },
     section: {
         gap: 8,
+    },
+    scanHeaderRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 8,
+    },
+    scanButton: {
+        borderWidth: 1,
+        borderRadius: 10,
+        paddingHorizontal: 10,
+        paddingVertical: 6,
+    },
+    scanButtonText: {
+        fontSize: 12,
+        fontWeight: '600',
+    },
+    scanSummaryCard: {
+        borderWidth: 1,
+        borderRadius: 14,
+        paddingHorizontal: 12,
+        paddingVertical: 10,
+        gap: 4,
     },
     label: {
         fontSize: 13,

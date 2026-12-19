@@ -6,6 +6,8 @@ import NativeLLM, {
   ThermalStatusInfo,
   ModelMetadataResult,
   BenchmarkResult,
+  DeviceCapabilitiesResult,
+  ModelCompatibilityReport,
 } from '../native/turbo_modules/LLM/NativeLLM';
 import { formatSourceFooter } from '../agentCore/sourceFooter';
 import {
@@ -15,7 +17,15 @@ import {
 } from '../prompts/contextBuilders';
 import type { ChatMessage, MessageMetrics } from './chatStorageService';
 
-export type { ContextUsage, ThermalStatusInfo, ModelMetadataResult, BenchmarkResult, MessageMetrics };
+export type {
+  ContextUsage,
+  ThermalStatusInfo,
+  ModelMetadataResult,
+  BenchmarkResult,
+  DeviceCapabilitiesResult,
+  ModelCompatibilityReport,
+  MessageMetrics,
+};
 
 export interface ModelUnloadedEvent {
   modelPath: string;
@@ -46,6 +56,9 @@ const NATIVE_ERROR_MESSAGES: Record<string, string> = {
   ERR_TIMEOUT: 'Source retrieval timed out; current data is unverified.',
   ERR_CANCELLED: 'Request cancelled.',
   ERR_UNAVAILABLE: 'Capability unavailable.',
+  ERR_MODEL_INCOMPATIBLE: 'This model is incompatible with your device or LiteRT-LM 0.20.0.',
+  ERR_NPU_RUNTIME_MISSING: 'This model requires a vendor NPU runtime not bundled in this build.',
+  ERR_SCHEMA_UNSUPPORTED: 'This model format/schema is not supported by LiteRT-LM 0.20.0.',
 };
 
 export function mapNativeErrorMessage(rawError?: string): string {
@@ -171,6 +184,7 @@ export function resolveBackendChain(
   modelPath: string,
   backend: BackendType = 'AUTO',
   supportedBackends: BackendType[] = ['CPU', 'GPU'],
+  hasNpuRuntime?: boolean,
 ): BackendType[] {
   const chainSet = new Set<BackendType>();
   const lowerPath = modelPath.toLowerCase();
@@ -178,18 +192,21 @@ export function resolveBackendChain(
     lowerPath.includes('-gpu.') || lowerPath.includes('_gpu.') || lowerPath.endsWith('gpu.litertlm');
   const isNpuPackaged =
     !isGpuPackaged && (lowerPath.includes('-npu.') || lowerPath.includes('_npu.'));
+  const npuAllowed = hasNpuRuntime !== false;
 
   if (backend === 'AUTO') {
     // GPU-packaged .litertlm bundles stall/fail during NPU delegate probing;
-    // prefer NPU on AUTO only for explicitly NPU-packaged or NPU-only models.
-    if (isNpuPackaged || (supportedBackends.length === 1 && supportedBackends.includes('NPU'))) {
+    // prefer NPU on AUTO only when runtime is present and model is NPU-packaged/only.
+    if (npuAllowed && (isNpuPackaged || (supportedBackends.length === 1 && supportedBackends.includes('NPU')))) {
       if (supportedBackends.includes('NPU')) chainSet.add('NPU');
     }
     if (supportedBackends.includes('GPU')) chainSet.add('GPU');
     if (supportedBackends.includes('CPU')) chainSet.add('CPU');
   } else {
-    // User requested a specific backend. If supported, try it first.
-    if (supportedBackends.includes(backend)) chainSet.add(backend);
+    // User requested a specific backend. If supported (and runtime available for NPU), try it first.
+    if (supportedBackends.includes(backend) && (backend !== 'NPU' || npuAllowed)) {
+      chainSet.add(backend);
+    }
 
     // Then fallback to other supported hardware
     if (backend === 'NPU') {
@@ -203,8 +220,11 @@ export function resolveBackendChain(
   // If somehow the chain is empty, default to whatever it supports, or CPU.
   if (chainSet.size === 0) {
     if (supportedBackends.length > 0) {
-      supportedBackends.forEach((b) => chainSet.add(b));
-    } else {
+      supportedBackends.forEach((b) => {
+        if (b !== 'NPU' || npuAllowed) chainSet.add(b);
+      });
+    }
+    if (chainSet.size === 0) {
       chainSet.add('CPU');
     }
   }
@@ -613,9 +633,13 @@ class LLMServiceImpl {
       }
       const backendStr = resolveBackendChain(modelPath, effectiveBackend, supportedBackends).join(',');
       
-      // Enforce mobile KV-cache ceiling (16K max for large-context models, respecting ekv<N> suffixes and user cap)
-      const ekvMatch = modelPath.match(/ekv(\d+)/i);
-      const modelCap = ekvMatch ? Math.max(512, parseInt(ekvMatch[1], 10)) : 16384;
+      // Enforce mobile KV-cache ceiling (16K max, respecting compiled filename caps and user cap)
+      const capMatch =
+        modelPath.match(/ekv(\d+)/i) ||
+        modelPath.match(/(?:^|[^a-z0-9])ctx[_-]?(\d+)(?:$|[^a-z0-9])/i) ||
+        modelPath.match(/[_-]c(\d{3,6})(?:[_.-]|$)/i) ||
+        modelPath.match(/(?:^|[^a-z0-9])seq(\d+)(?:$|[^a-z0-9])/i);
+      const modelCap = capMatch ? Math.max(512, parseInt(capMatch[1], 10)) : 16384;
       const requestedLength = effectiveContextCap ? Math.min(maxContextLength || 4096, effectiveContextCap) : (maxContextLength || 4096);
       const safeContextLength = Math.min(Math.max(requestedLength, 512), modelCap);
       const result = await NativeLLM.initialize(modelPath, backendStr, isVision, isAudio, safeContextLength);
@@ -623,7 +647,11 @@ class LLMServiceImpl {
       return {
         ...result,
         requestedBackend: backend,
-        wasFallback: result.actualBackend !== backend && backend !== 'AUTO'
+        wasFallback:
+          (result.actualBackend !== backend && backend !== 'AUTO') ||
+          Boolean(result.visionDowngraded) ||
+          Boolean(result.audioDowngraded) ||
+          Boolean(result.contextDowngraded),
       };
     } catch (error) {
       if (typeof previousToolsSupport === 'boolean') {
@@ -1087,6 +1115,36 @@ class LLMServiceImpl {
     if (typeof NativeLLM?.getModelMetadata !== 'function') return null;
     try {
       return await NativeLLM.getModelMetadata(uriToLocalFilePath(modelPath));
+    } catch {
+      return null;
+    }
+  }
+
+  public async scanDeviceCapabilities(
+    forceRefresh: boolean = false,
+  ): Promise<DeviceCapabilitiesResult | null> {
+    if (typeof NativeLLM?.scanDeviceCapabilities !== 'function') return null;
+    try {
+      return await NativeLLM.scanDeviceCapabilities(forceRefresh);
+    } catch {
+      return null;
+    }
+  }
+
+  public async scanModelFile(
+    pathOrUri: string,
+    fileName: string = '',
+    requestedBackend: string = 'AUTO',
+    requestedContextCap: number = 4096,
+  ): Promise<ModelCompatibilityReport | null> {
+    if (typeof NativeLLM?.scanModelFile !== 'function') return null;
+    try {
+      return await NativeLLM.scanModelFile(
+        uriToLocalFilePath(pathOrUri),
+        fileName,
+        requestedBackend,
+        requestedContextCap,
+      );
     } catch {
       return null;
     }

@@ -43,6 +43,12 @@ import {
   saveBenchmarkRun,
 } from '../services/benchmarkHistoryService';
 import type { DeviceDiagnosticsResult } from '../native/turbo_modules/Memory/NativeMemory';
+import {
+  getDeviceCapabilities,
+  scanLocalModelFile,
+  type DeviceCapabilitiesResult,
+  type ModelCompatibilityReport,
+} from '../services/compatibilityScanner';
 import { notifyAlert } from '../services/appNotificationService';
 import ReloadIcon from '../static/images/SVG/ReloadIcon';
 
@@ -101,6 +107,11 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
   const [thermalInfo, setThermalInfo] = useState<ThermalStatusInfo | null>(null);
   const [isRefreshingDiag, setIsRefreshingDiag] = useState(false);
   const [purgeSummary, setPurgeSummary] = useState<string | null>(null);
+  const [deviceCaps, setDeviceCaps] = useState<DeviceCapabilitiesResult | null>(null);
+  const [isScanningModels, setIsScanningModels] = useState(false);
+  const [modelScanResults, setModelScanResults] = useState<
+    Array<{ id: string; name: string; report: ModelCompatibilityReport }>
+  >([]);
 
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -162,19 +173,21 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
   const refreshDiagnostics = useCallback(async () => {
     setIsRefreshingDiag(true);
     try {
-      const [diag, mem, disk, thermal] = await Promise.all([
+      const [diag, mem, disk, thermal, caps] = await Promise.all([
         readDeviceDiagnostics().catch(() => null),
         readDeviceMemorySnapshot().catch(() => null),
         readFreeDiskBytes().catch(() => null),
         typeof LLMService.getThermalStatus === 'function'
           ? LLMService.getThermalStatus().catch(() => null)
           : Promise.resolve(null),
+        getDeviceCapabilities(true).catch(() => null),
       ]);
       if (!isMountedRef.current) return;
       setDiagnostics(diag);
       setMemSnapshot(mem);
       setFreeDiskBytes(disk);
       setThermalInfo(thermal);
+      setDeviceCaps(caps);
     } finally {
       if (isMountedRef.current) {
         setIsRefreshingDiag(false);
@@ -192,6 +205,38 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
       .catch(() => {});
     refreshDiagnostics();
   }, [refreshDiagnostics, visible]);
+
+  const handleScanInstalledModels = useCallback(async () => {
+    if (isScanningModels) return;
+    setIsScanningModels(true);
+    try {
+      const all = [...AVAILABLE_MODELS, ...(customModels || [])];
+      const installed = all.filter((m) => {
+        const st = modelStatuses[m.id]?.status;
+        return st === 'downloaded' || st === 'loaded';
+      });
+      const results: Array<{ id: string; name: string; report: ModelCompatibilityReport }> = [];
+      for (const m of installed) {
+        const target = modelStatuses[m.id]?.localPath || m.fileName;
+        const report = await scanLocalModelFile(target, {
+          fileName: m.fileName,
+          requestedBackend: preferredBackend,
+          requestedContextCap: contextCap,
+          bypassCache: true,
+        });
+        if (report) {
+          results.push({ id: m.id, name: m.name, report });
+        }
+      }
+      if (isMountedRef.current) {
+        setModelScanResults(results);
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsScanningModels(false);
+      }
+    }
+  }, [contextCap, customModels, isScanningModels, modelStatuses, preferredBackend]);
 
   useEffect(() => {
     if (!isRunningBenchmark) return;
@@ -563,10 +608,73 @@ const DiagnosticsBenchmarkModal: React.FC<DiagnosticsBenchmarkModalProps> = ({
                 <Text style={[styles.kvKey, { color: secondaryInk }]}>OS / Runtime</Text>
                 <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
                   {diagnostics
-                    ? `Android ${diagnostics.androidVersion} (SDK ${diagnostics.sdkInt}) · LiteRT-LM 0.20.0`
-                    : 'LiteRT-LM 0.20.0'}
+                    ? `Android ${diagnostics.androidVersion} (SDK ${diagnostics.sdkInt}) · LiteRT-LM ${deviceCaps?.runtimeVersion || '0.20.0'}`
+                    : `LiteRT-LM ${deviceCaps?.runtimeVersion || '0.20.0'}`}
                 </Text>
               </View>
+              {deviceCaps ? (
+                <>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>64-bit / SIMD</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {`${deviceCaps.is64Bit ? 'Yes' : 'No (32-bit)'}${deviceCaps.cpuFeatures.length ? ` · ${deviceCaps.cpuFeatures.join(', ')}` : ''}`}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>GPU / Drivers</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {`OpenCL: ${deviceCaps.openClAvailable ? 'Yes' : 'Missing'} · Vulkan: ${deviceCaps.vulkanSupported ? 'Yes' : 'No'}${deviceCaps.isEmulator ? ' · Emulator' : ''}`}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>NPU Runtime</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {deviceCaps.hasAnyNpuRuntime
+                        ? deviceCaps.npuRuntimeVendors.join(', ') || 'Installed'
+                        : 'None bundled'}
+                    </Text>
+                  </View>
+                  <View style={styles.kvRow}>
+                    <Text style={[styles.kvKey, { color: secondaryInk }]}>SoC Vendor / Class</Text>
+                    <Text numberOfLines={2} style={[styles.kvVal, { color: primaryInk }]}>
+                      {`${deviceCaps.socVendor} · ${deviceCaps.isLowRamDevice ? 'Low-RAM' : `${deviceCaps.memoryClassMb}MB class`}`}
+                    </Text>
+                  </View>
+                </>
+              ) : null}
+
+              <Pressable
+                testID="diag-scan-models-btn"
+                onPress={handleScanInstalledModels}
+                disabled={isScanningModels}
+                style={[styles.secondaryBtn, { borderColor, backgroundColor: subBg }]}
+              >
+                <Text style={[styles.secondaryBtnText, { color: primaryInk }]}>
+                  {isScanningModels ? 'Scanning installed models...' : 'Scan installed models'}
+                </Text>
+              </Pressable>
+
+              {modelScanResults.length > 0 ? (
+                <View style={styles.historyList}>
+                  {modelScanResults.map(({ id, name, report }) => (
+                    <View key={id} style={[styles.historyRow, { borderColor }]}>
+                      <View style={styles.historyTopRow}>
+                        <Text numberOfLines={1} style={[styles.historyModel, { color: primaryInk }]}>
+                          {name}
+                        </Text>
+                        <Text style={[styles.historyBadge, { color: secondaryInk }]}>
+                          {report.verdict}
+                        </Text>
+                      </View>
+                      <Text style={[styles.historyMetrics, { color: secondaryInk }]}>
+                        {report.blockers[0]?.message ||
+                          report.warnings[0]?.message ||
+                          `Ready on ${report.effectiveTextBackends.join(' / ')}`}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
             </View>
           </>
         )}

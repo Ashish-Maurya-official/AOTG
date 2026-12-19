@@ -1394,7 +1394,7 @@ internal object LiveTalkCoordinator : LiveAudioNativeBridge.CallbackReceiver {
             putBoolean("hasAcousticEchoCanceler", AcousticEchoCanceler.isAvailable())
             putBoolean("hasNoiseSuppressor", NoiseSuppressor.isAvailable())
             putBoolean("isModelLoaded", LLMEngineRuntime.isModelLoadedSync())
-            putBoolean("modelSupportsAudio", false)
+            putBoolean("modelSupportsAudio", LLMEngineRuntime.isAudioBackendEnabled())
             putArray("availableRoutes", routeArray)
             putBoolean("phononInstalled", snapshot.isInstalled)
             putBoolean("phononDownloading", phononModelManager.isDownloading())

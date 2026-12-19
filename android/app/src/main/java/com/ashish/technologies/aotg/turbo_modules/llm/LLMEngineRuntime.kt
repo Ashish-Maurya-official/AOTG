@@ -136,7 +136,20 @@ internal object LLMEngineRuntime {
             partialText: String,
             metrics: GenerationMetrics? = null
         )
-        fun emitModelLoaded(modelPath: String, requestedBackend: String, actualBackend: String, wasFallback: Boolean)
+        fun emitModelLoaded(
+            modelPath: String,
+            requestedBackend: String,
+            actualBackend: String,
+            wasFallback: Boolean,
+            actualMaxTokens: Int = MAX_NUM_TOKENS,
+            actualIsVision: Boolean = false,
+            actualIsAudio: Boolean = false,
+            visionDowngraded: Boolean = false,
+            audioDowngraded: Boolean = false,
+            contextDowngraded: Boolean = false,
+            fallbackReason: String? = null,
+            attemptCount: Int = 1,
+        )
         fun emitModelUnloaded(modelPath: String, reason: String)
         fun emitThermalStateChanged(status: Int, label: String, headroom: Float)
     }
@@ -159,7 +172,29 @@ internal object LLMEngineRuntime {
         val backend: String,
         val isVision: Boolean,
         val isAudio: Boolean,
-        val maxTokens: Int
+        val maxTokens: Int,
+        val visionDowngraded: Boolean = false,
+        val audioDowngraded: Boolean = false,
+        val contextDowngraded: Boolean = false,
+        val fallbackReason: String? = null,
+        val attemptCount: Int = 1,
+    )
+
+    private data class AttemptSpec(
+        val backend: String,
+        val visionBackend: String?,
+        val useVision: Boolean,
+        val useAudio: Boolean,
+        val audioBackend: String?,
+        val maxTokens: Int,
+        val useSpeculative: Boolean,
+        val bypassCache: Boolean = false,
+    )
+
+    private data class AttemptFailure(
+        val spec: AttemptSpec,
+        val code: String,
+        val message: String,
     )
 
     @Volatile private var appContext: Context? = null
@@ -720,14 +755,17 @@ internal object LLMEngineRuntime {
             }
         }
         val meta = activeModelMetadata
+        val canAttachTools = meta?.supportsFunctionCalling != false
+        val canConfigureThinking = meta?.supportsThinking != false
         val temp = (spec?.temperature ?: meta?.defaultTemperature ?: 0.7).coerceIn(0.0, 2.0)
         val topK = (spec?.topK ?: meta?.defaultTopK ?: 40).coerceIn(1, 200)
         val topP = (spec?.topP ?: meta?.defaultTopP ?: 0.95).coerceIn(0.05, 1.0)
         val sampler = SamplerConfig(topK = topK, topP = topP, temperature = temp)
         fun buildConfig(includeTools: Boolean, includeThinking: Boolean): ConversationConfig {
+            val useTools = includeTools && canAttachTools && providers.isNotEmpty()
             val combinedSystem = listOfNotNull(
                 spec?.systemInstruction?.trim()?.takeIf { it.isNotEmpty() },
-                if (includeTools) toolInstruction.takeIf { it.isNotEmpty() } else null,
+                if (useTools) toolInstruction.takeIf { it.isNotEmpty() } else null,
                 *extraSystem.toTypedArray()
             ).joinToString("\n\n").trim()
             val sysContents = combinedSystem
@@ -736,10 +774,10 @@ internal object LLMEngineRuntime {
             return ConversationConfig(
                 systemInstruction = sysContents,
                 initialMessages = seedMessages,
-                tools = if (includeTools) providers else emptyList(),
+                tools = if (useTools) providers else emptyList(),
                 automaticToolCalling = false,
                 samplerConfig = sampler,
-                thinkingConfig = if (includeThinking && spec?.disableThinking == true) {
+                thinkingConfig = if (includeThinking && canConfigureThinking && spec?.disableThinking == true) {
                     ThinkingConfig(enableThinking = false, thinkingTokenBudget = 0)
                 } else {
                     null
@@ -871,78 +909,137 @@ internal object LLMEngineRuntime {
         return finished
     }
 
-    private fun tryInitEnginePass(
-        file: File,
-        backendChain: List<String>,
-        useVision: Boolean,
-        useAudio: Boolean,
-        effectiveMaxTokens: Int,
-        cacheDirPath: String,
-        inspectedMeta: ModelTemplateProbe.InspectedModelMetadata?
-    ): Pair<EngineInitOutcome?, Throwable?> {
-        var lastError: Throwable? = null
-        for (targetBackend in backendChain) {
-            // Decouple vision backend when text backend falls back to CPU so GPU vision projector
-            // can still run, falling back smoothly to targetBackend if GPU vision fails.
-            val visionBackendChain = if (!useVision) {
-                listOf<String?>(null)
-            } else if (targetBackend.equals("CPU", ignoreCase = true) &&
-                (inspectedMeta?.supportedVisionBackends.isNullOrEmpty() ||
-                    inspectedMeta?.supportedVisionBackends?.contains("GPU") == true)
-            ) {
-                listOf("GPU", targetBackend)
-            } else {
-                listOf(targetBackend)
-            }
-            val speculativeModes = if (inspectedMeta?.hasSpeculativeDecoding == true) {
-                listOf(true, false)
-            } else {
-                listOf(false)
-            }
-
-            for (visionTarget in visionBackendChain) {
-                for (useSpeculative in speculativeModes) {
-                    var eng: Engine? = null
-                    try {
-                        Log.d(
-                            TAG,
-                            "Attempting LiteRT-LM init (backend=$targetBackend, vision=$visionTarget, audio=$useAudio, maxTokens=$effectiveMaxTokens, spec=$useSpeculative, cacheDir=$cacheDirPath)..."
-                        )
-                        val speculativeCfg = if (useSpeculative) {
-                            SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
-                        } else {
-                            null
-                        }
-                        val config = EngineConfig(
-                            modelPath = file.absolutePath,
-                            backend = createBackend(targetBackend),
-                            visionBackend = visionTarget?.let { createBackend(it) },
-                            audioBackend = if (useAudio) Backend.CPU() else null,
-                            maxNumTokens = effectiveMaxTokens,
-                            maxNumImages = if (useVision) 1 else null,
-                            cacheDir = cacheDirPath,
-                            speculativeDecodingConfig = speculativeCfg
-                        )
-                        eng = Engine(config)
-                        eng.initialize()
-                        Log.i(
-                            TAG,
-                            "Initialized LiteRT-LM on $targetBackend (vision=${visionTarget ?: "none"}, audio=$useAudio, maxTokens=$effectiveMaxTokens, spec=$useSpeculative)"
-                        )
-                        return Pair(EngineInitOutcome(eng, targetBackend, useVision, useAudio, effectiveMaxTokens), null)
-                    } catch (t: Throwable) {
-                        Log.e(
-                            TAG,
-                            "Backend $targetBackend (vision=$visionTarget, audio=$useAudio, maxTokens=$effectiveMaxTokens, spec=$useSpeculative) failed: ${t.message}",
-                            t
-                        )
-                        lastError = t
-                        closeEngineSafely(eng)
-                    }
-                }
-            }
+    private fun buildBoundedAttemptPlan(
+        report: ExternalModelScanner.CompatibilityReport,
+        device: DeviceCapabilityScanner.DeviceSnapshot,
+        inspectedMeta: ModelTemplateProbe.InspectedModelMetadata?,
+        wantVision: Boolean,
+        wantAudio: Boolean,
+    ): List<AttemptSpec> {
+        val attempts = LinkedHashSet<AttemptSpec>()
+        val backendChain = report.initPlan.backendChain.ifEmpty { listOf("CPU") }
+        val contextCandidates = report.initPlan.contextCandidates.ifEmpty { listOf(report.recommendedContextCap) }
+        val effectiveVision = wantVision && report.initPlan.useVision
+        val effectiveAudio = wantAudio && report.initPlan.useAudio
+        val audioBackendName = if ("GPU" in report.effectiveAudioBackends && device.openClAvailable && !device.isEmulator) {
+            "GPU"
+        } else {
+            "CPU"
         }
-        return Pair(null, lastError)
+
+        fun resolveVisionBackend(textBackend: String): String? {
+            if (!effectiveVision) return null
+            if (textBackend == "CPU" && report.initPlan.allowGpuVisionOnCpuFallback) {
+                return "GPU"
+            }
+            if (textBackend in report.effectiveVisionBackends) return textBackend
+            return report.effectiveVisionBackends.firstOrNull { b ->
+                !(b == "GPU" && (device.isEmulator || !device.openClAvailable))
+            } ?: textBackend
+        }
+
+        val primaryCtx = contextCandidates.first()
+        val primaryBackend = backendChain.first()
+        val primarySpec = inspectedMeta?.hasSpeculativeDecoding == true
+
+        // 1. Primary backend across modality fallbacks (speculative only on the very first try).
+        for ((idx, backend) in backendChain.withIndex()) {
+            val vBackend = resolveVisionBackend(backend)
+            attempts.add(
+                AttemptSpec(
+                    backend = backend,
+                    visionBackend = vBackend,
+                    useVision = effectiveVision && vBackend != null,
+                    useAudio = effectiveAudio,
+                    audioBackend = if (effectiveAudio) audioBackendName else null,
+                    maxTokens = primaryCtx,
+                    useSpeculative = idx == 0 && primarySpec,
+                )
+            )
+            if (idx == 0 && primarySpec) {
+                attempts.add(
+                    AttemptSpec(
+                        backend = backend,
+                        visionBackend = vBackend,
+                        useVision = effectiveVision && vBackend != null,
+                        useAudio = effectiveAudio,
+                        audioBackend = if (effectiveAudio) audioBackendName else null,
+                        maxTokens = primaryCtx,
+                        useSpeculative = false,
+                    )
+                )
+            }
+            if (attempts.size >= ExternalModelScanner.MAX_INIT_ATTEMPTS) return attempts.toList()
+        }
+
+        // 2. Drop audio if requested.
+        if (effectiveAudio) {
+            val vBackend = resolveVisionBackend(primaryBackend)
+            attempts.add(
+                AttemptSpec(
+                    backend = primaryBackend,
+                    visionBackend = vBackend,
+                    useVision = effectiveVision && vBackend != null,
+                    useAudio = false,
+                    audioBackend = null,
+                    maxTokens = primaryCtx,
+                    useSpeculative = false,
+                )
+            )
+        }
+
+        // 3. Lower context window steps (including <= 2048 / 1024).
+        for (ctx in contextCandidates.drop(1)) {
+            if (attempts.size >= ExternalModelScanner.MAX_INIT_ATTEMPTS) break
+            val fallbackBackend = backendChain.last()
+            val vBackend = resolveVisionBackend(fallbackBackend)
+            attempts.add(
+                AttemptSpec(
+                    backend = fallbackBackend,
+                    visionBackend = vBackend,
+                    useVision = effectiveVision && vBackend != null,
+                    useAudio = false,
+                    audioBackend = null,
+                    maxTokens = ctx,
+                    useSpeculative = false,
+                )
+            )
+        }
+
+        // 4. Text-only safe fallback on the most compatible backend with lowest context candidate.
+        if (effectiveVision) {
+            val safeBackend = if ("CPU" in report.effectiveTextBackends) "CPU" else backendChain.last()
+            attempts.add(
+                AttemptSpec(
+                    backend = safeBackend,
+                    visionBackend = null,
+                    useVision = false,
+                    useAudio = false,
+                    audioBackend = null,
+                    maxTokens = contextCandidates.last(),
+                    useSpeculative = false,
+                )
+            )
+        }
+
+        return attempts.take(ExternalModelScanner.MAX_INIT_ATTEMPTS)
+    }
+
+    private fun formatInitFailureSummary(
+        backendChain: List<String>,
+        failures: List<AttemptFailure>,
+    ): String {
+        if (failures.isEmpty()) {
+            return "Failed to initialize on backends (${backendChain.joinToString(", ")}): Unknown error"
+        }
+        val first = failures.first()
+        val last = failures.last()
+        val rootCause = if (first.code == last.code || failures.size == 1) {
+            "[${first.code}] ${first.message}"
+        } else {
+            "[${first.code}] ${first.message} | Last fallback (${last.spec.backend}, ctx=${last.spec.maxTokens}): [${last.code}] ${last.message}"
+        }
+        return "Failed after ${failures.size} attempt(s) on (${backendChain.joinToString(", ")}): $rootCause"
     }
 
     private fun initializeEngineWithFallbacksLocked(
@@ -954,53 +1051,129 @@ internal object LLMEngineRuntime {
         convSpec: LiveConversationSpec?
     ): EngineInitOutcome {
         val ctx = requireAppContext()
-        val inspectedMeta = ModelTemplateProbe.inspectModel(file.absolutePath)
+        val device = DeviceCapabilityScanner.scan(ctx)
+        val report = ExternalModelScanner.scanFile(
+            context = ctx,
+            file = file,
+            requestedBackend = backendChain.joinToString(","),
+            requestedContextCap = effectiveMaxTokens,
+            wantVisionRequested = wantVision,
+            wantAudioRequested = wantAudio,
+        )
+        val hardBlocker = report.blockers.firstOrNull { it.code != "RAM_INSUFFICIENT" }
+        if (hardBlocker != null) {
+            val codePrefix = if (hardBlocker.code == "NPU_RUNTIME_MISSING") "ERR_NPU_RUNTIME_MISSING" else "ERR_MODEL_INCOMPATIBLE"
+            throw Exception("$codePrefix: [${hardBlocker.code}] ${hardBlocker.message}")
+        }
+
+        val inspectedMeta = ExternalModelScanner.inspectCachedMetadata(file).first
         activeModelMetadata = inspectedMeta
-        val nextCacheKey = AppCacheManager.computeModelCacheKey(file.absolutePath)
+        val nextCacheKey = AppCacheManager.computeModelCacheKey(
+            runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        )
         val prevCacheKey = activeModelCacheKey
         if (prevCacheKey != null && prevCacheKey != nextCacheKey) {
             AppCacheManager.releaseModelCacheLease(prevCacheKey)
         }
         AppCacheManager.acquireModelCacheLease(nextCacheKey)
         activeModelCacheKey = nextCacheKey
-        val cacheDirPath = AppCacheManager.getOrCreateModelCacheDir(ctx, file.absolutePath).absolutePath
-        var fellBackWithoutAudio = false
+
+        val attemptQueue = buildBoundedAttemptPlan(report, device, inspectedMeta, wantVision, wantAudio).toMutableList()
+        val failures = mutableListOf<AttemptFailure>()
+        var cacheBypassQueued = false
         var outcome: EngineInitOutcome? = null
-        var lastError: Throwable? = null
-        val contextCandidates = listOf(effectiveMaxTokens, 8192, 4096).filter { it <= effectiveMaxTokens }.distinct()
+        var attemptIndex = 0
 
-        for (candidateMaxTokens in contextCandidates) {
-            fellBackWithoutAudio = false
-            val initial = tryInitEnginePass(
-                file, backendChain, wantVision, wantAudio, candidateMaxTokens, cacheDirPath, inspectedMeta
-            )
-            outcome = initial.first
-            lastError = initial.second
-
-            if (outcome == null && wantAudio) {
-                Log.w(TAG, "Initialization failed with audioBackend=CPU (maxTokens=$candidateMaxTokens). Retrying with audioBackend=null...")
-                fellBackWithoutAudio = true
-                val retry = tryInitEnginePass(file, backendChain, wantVision, false, candidateMaxTokens, cacheDirPath, inspectedMeta)
-                outcome = retry.first
-                if (retry.second != null) lastError = retry.second
+        while (attemptIndex < attemptQueue.size && attemptIndex < ExternalModelScanner.MAX_INIT_ATTEMPTS) {
+            val attempt = attemptQueue[attemptIndex++]
+            val cacheDirPath = if (attempt.bypassCache) {
+                null
+            } else {
+                AppCacheManager.getOrCreateModelCacheDir(
+                    ctx,
+                    file,
+                    DeviceCapabilityScanner.LITERTLM_RUNTIME_VERSION,
+                    attempt.backend,
+                ).absolutePath
             }
+            var eng: Engine? = null
+            try {
+                Log.d(
+                    TAG,
+                    "LiteRT-LM init #${attemptIndex}/${attemptQueue.size} (backend=${attempt.backend}, vision=${attempt.visionBackend}, audio=${attempt.audioBackend}, maxTokens=${attempt.maxTokens}, spec=${attempt.useSpeculative}, cacheBypass=${attempt.bypassCache})"
+                )
+                val speculativeCfg = if (attempt.useSpeculative) {
+                    SpeculativeDecodingConfig(SpeculativeDecodingMode.ADAPTIVE)
+                } else {
+                    null
+                }
+                val config = EngineConfig(
+                    modelPath = file.absolutePath,
+                    backend = createBackend(attempt.backend),
+                    visionBackend = attempt.visionBackend?.let { createBackend(it) },
+                    audioBackend = attempt.audioBackend?.let { createBackend(it) },
+                    maxNumTokens = attempt.maxTokens,
+                    maxNumImages = if (attempt.useVision) 1 else null,
+                    cacheDir = cacheDirPath,
+                    speculativeDecodingConfig = speculativeCfg
+                )
+                eng = Engine(config)
+                eng.initialize()
 
-            if (outcome == null && wantVision) {
-                Log.w(TAG, "Initialization failed with visionBackend enabled (maxTokens=$candidateMaxTokens). Retrying in text-only mode...")
-                val retry = tryInitEnginePass(file, backendChain, false, false, candidateMaxTokens, cacheDirPath, inspectedMeta)
-                outcome = retry.first
-                if (retry.second != null) lastError = retry.second
+                val visionDowngraded = wantVision && !attempt.useVision
+                val audioDowngraded = wantAudio && !attempt.useAudio
+                val contextDowngraded = attempt.maxTokens < effectiveMaxTokens
+                val reasons = buildList {
+                    if (failures.isNotEmpty()) {
+                        add("${failures.first().spec.backend} failed (${failures.first().code})")
+                    }
+                    if (visionDowngraded) add("vision disabled")
+                    if (audioDowngraded) add("audio disabled")
+                    if (contextDowngraded) add("context capped to ${attempt.maxTokens}")
+                }
+                Log.i(
+                    TAG,
+                    "Initialized LiteRT-LM on ${attempt.backend} (vision=${attempt.visionBackend ?: "none"}, audio=${attempt.audioBackend ?: "none"}, maxTokens=${attempt.maxTokens}, attempts=$attemptIndex)"
+                )
+                outcome = EngineInitOutcome(
+                    engine = eng,
+                    backend = attempt.backend,
+                    isVision = attempt.useVision,
+                    isAudio = attempt.useAudio,
+                    maxTokens = attempt.maxTokens,
+                    visionDowngraded = visionDowngraded,
+                    audioDowngraded = audioDowngraded,
+                    contextDowngraded = contextDowngraded,
+                    fallbackReason = reasons.takeIf { it.isNotEmpty() }?.joinToString("; "),
+                    attemptCount = attemptIndex,
+                )
+                break
+            } catch (t: Throwable) {
+                val (errCode, errMsg) = ExternalModelScanner.classifyNativeInitError(t.message ?: t.javaClass.simpleName)
+                Log.e(
+                    TAG,
+                    "Init attempt #$attemptIndex failed (${attempt.backend}, ctx=${attempt.maxTokens}, cacheBypass=${attempt.bypassCache}): [$errCode] $errMsg",
+                    t
+                )
+                failures.add(AttemptFailure(attempt, errCode, errMsg))
+                closeEngineSafely(eng)
+
+                // Retry once without cacheDir on suspected cache/schema/driver corruption.
+                if (!cacheBypassQueued && !attempt.bypassCache &&
+                    attemptQueue.size < ExternalModelScanner.MAX_INIT_ATTEMPTS &&
+                    errCode in setOf("SCHEMA_UNSUPPORTED", "GPU_DRIVER_UNAVAILABLE", "ENGINE_INIT_FAILED")
+                ) {
+                    cacheBypassQueued = true
+                    attemptQueue.add(attempt.copy(bypassCache = true, useSpeculative = false))
+                }
             }
-
-            if (outcome != null) break
         }
 
         if (outcome == null) {
             activeModelCacheKey = null
             AppCacheManager.releaseModelCacheLease(nextCacheKey)
             AppCacheManager.scheduleDeferredCleanup(ctx)
-            val errorDetail = lastError?.message ?: lastError?.javaClass?.simpleName ?: "Unknown error"
-            throw Exception("Failed to initialize on backends (${backendChain.joinToString(", ")}): $errorDetail")
+            throw Exception(formatInitFailureSummary(report.initPlan.backendChain.ifEmpty { backendChain }, failures))
         }
 
         val resolvedMaxTokens = outcome.maxTokens
@@ -1010,6 +1183,9 @@ internal object LLMEngineRuntime {
             createConfiguredConversation(outcome.engine, convSpec)
         } catch (t: Throwable) {
             closeEngineSafely(outcome.engine)
+            activeModelCacheKey = null
+            AppCacheManager.releaseModelCacheLease(nextCacheKey)
+            AppCacheManager.scheduleDeferredCleanup(ctx)
             throw Exception("Engine loaded on ${outcome.backend} but conversation could not be created: ${t.message}", t)
         }
 
@@ -1020,7 +1196,7 @@ internal object LLMEngineRuntime {
         activeMaxTokens = resolvedMaxTokens
         activeIsVision = outcome.isVision
         activeIsAudio = outcome.isAudio
-        audioFallbackExhausted = fellBackWithoutAudio && !outcome.isAudio
+        audioFallbackExhausted = wantAudio && !outcome.isAudio
         activeLiveConversationSpec = convSpec
         conversationNeedsReset = false
         isLoaded = true
@@ -1045,8 +1221,8 @@ internal object LLMEngineRuntime {
     }
 
     private fun resolveEffectiveMaxTokens(file: File, requestedMaxContext: Int): Int {
-        val modelEkvCap = Regex("ekv(\\d+)", RegexOption.IGNORE_CASE).find(file.name)?.groupValues?.get(1)?.toIntOrNull()
-        val contextCap = modelEkvCap?.coerceIn(512, MAX_NUM_TOKENS) ?: MAX_NUM_TOKENS
+        val parsedCap = ModelTemplateProbe.parseContextCapFromFileName(file.name)
+        val contextCap = if (parsedCap > 0) parsedCap.coerceIn(512, MAX_NUM_TOKENS) else MAX_NUM_TOKENS
         val resolved = if (requestedMaxContext > 0) {
             minOf(requestedMaxContext, contextCap)
         } else {
@@ -1123,17 +1299,41 @@ internal object LLMEngineRuntime {
                     )
                     engineLoadedByAssistant = false
 
-                    val wasFallback = !outcome.backend.equals(backend, ignoreCase = true) && !backend.equals("AUTO", ignoreCase = true)
+                    val wasFallback = (!outcome.backend.equals(backend, ignoreCase = true) && !backend.equals("AUTO", ignoreCase = true)) ||
+                        outcome.visionDowngraded ||
+                        outcome.audioDowngraded ||
+                        outcome.contextDowngraded
                     val promiseParams = Arguments.createMap().apply {
                         putBoolean("success", true)
                         putString("modelPath", file.absolutePath)
                         putString("requestedBackend", backend)
                         putString("actualBackend", outcome.backend)
                         putBoolean("wasFallback", wasFallback)
+                        putInt("actualMaxTokens", outcome.maxTokens)
+                        putBoolean("actualIsVision", outcome.isVision)
+                        putBoolean("actualIsAudio", outcome.isAudio)
+                        putBoolean("visionDowngraded", outcome.visionDowngraded)
+                        putBoolean("audioDowngraded", outcome.audioDowngraded)
+                        putBoolean("contextDowngraded", outcome.contextDowngraded)
+                        outcome.fallbackReason?.let { putString("fallbackReason", it) }
+                        putInt("attemptCount", outcome.attemptCount)
                     }
 
                     Log.i(TAG, "Model loaded. Native heap: ${Debug.getNativeHeapAllocatedSize() / 1048576} MB")
-                    eventSink?.emitModelLoaded(file.absolutePath, backend, outcome.backend, wasFallback)
+                    eventSink?.emitModelLoaded(
+                        file.absolutePath,
+                        backend,
+                        outcome.backend,
+                        wasFallback,
+                        outcome.maxTokens,
+                        outcome.isVision,
+                        outcome.isAudio,
+                        outcome.visionDowngraded,
+                        outcome.audioDowngraded,
+                        outcome.contextDowngraded,
+                        outcome.fallbackReason,
+                        outcome.attemptCount,
+                    )
                     scheduleIdleUnload()
                     promise.resolve(promiseParams)
                 }
@@ -1525,12 +1725,53 @@ internal object LLMEngineRuntime {
                     putArray("supportedVisionBackends", Arguments.createArray().apply {
                         meta.supportedVisionBackends.forEach { pushString(it) }
                     })
+                    putArray("supportedAudioBackends", Arguments.createArray().apply {
+                        meta.supportedAudioBackends.forEach { pushString(it) }
+                    })
+                    putInt("filenameContextCap", meta.filenameContextCap)
+                    meta.quantizationHint?.let { putString("quantizationHint", it) }
                     meta.npuBrand?.let { putString("npuBrand", it) }
                     meta.socName?.let { putString("socName", it) }
                 })
             } catch (t: Throwable) {
                 Log.w(TAG, "getModelMetadata failed: ${t.message}")
                 promise.resolve(null)
+            }
+        }
+    }
+
+    fun scanDeviceCapabilities(forceRefresh: Boolean, promise: Promise) {
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val snapshot = DeviceCapabilityScanner.scan(requireAppContext(), forceRefresh)
+                promise.resolve(DeviceCapabilityScanner.toWritableMap(snapshot))
+            } catch (t: Throwable) {
+                Log.w(TAG, "scanDeviceCapabilities failed: ${t.message}")
+                promise.reject("ERR_DEVICE_SCAN", t.message ?: "Failed to scan device capabilities", t)
+            }
+        }
+    }
+
+    fun scanModelFile(
+        pathOrUri: String,
+        fileName: String,
+        requestedBackend: String,
+        requestedContextCap: Int,
+        promise: Promise,
+    ) {
+        coroutineScope.launch(Dispatchers.IO) {
+            try {
+                val report = ExternalModelScanner.scanPathOrUri(
+                    context = requireAppContext(),
+                    pathOrUri = pathOrUri,
+                    fileName = fileName,
+                    requestedBackend = requestedBackend,
+                    requestedContextCap = requestedContextCap,
+                )
+                promise.resolve(ExternalModelScanner.toWritableMap(report))
+            } catch (t: Throwable) {
+                Log.w(TAG, "scanModelFile failed: ${t.message}")
+                promise.reject("ERR_MODEL_SCAN", t.message ?: "Failed to scan model file", t)
             }
         }
     }
@@ -1556,7 +1797,7 @@ internal object LLMEngineRuntime {
                     val prefill = obj.optInt("prefillTokens", 128).coerceIn(16, 1024)
                     val decode = obj.optInt("decodeTokens", 64).coerceIn(16, 512)
                     val maxTokens = obj.optInt("maxTokens", 2048).coerceIn(512, MAX_NUM_TOKENS)
-                    val inspectedMeta = ModelTemplateProbe.inspectModel(file.absolutePath)
+                    val inspectedMeta = ExternalModelScanner.inspectCachedMetadata(file).first
                     val reqBackend = if (rawBackend == "AUTO") {
                         inspectedMeta?.supportedTextBackends?.firstOrNull { it != "NPU" }
                             ?: inspectedMeta?.supportedTextBackends?.firstOrNull()
@@ -1568,7 +1809,12 @@ internal object LLMEngineRuntime {
                         awaitSessionAndRecreateLocked(currentSession, clearSpecToDefault = true)
                         releaseEngineResources("benchmark")
                     }
-                    val cacheDirPath = AppCacheManager.getOrCreateModelCacheDir(ctx, file.absolutePath).absolutePath
+                    val cacheDirPath = AppCacheManager.getOrCreateModelCacheDir(
+                        ctx,
+                        file,
+                        DeviceCapabilityScanner.LITERTLM_RUNTIME_VERSION,
+                        reqBackend,
+                    ).absolutePath
                     val prevBenchmarkFlag = ExperimentalFlags.enableBenchmark
                     ExperimentalFlags.enableBenchmark = true
                     val info = try {
@@ -2138,9 +2384,22 @@ internal object LLMEngineRuntime {
                 engineLoadedByAssistant = true
                 isLiveSpecActive = true
 
-                val wasFallback = !outcome.backend.equals(configuredBackend, ignoreCase = true) &&
-                    !configuredBackend.equals("AUTO", ignoreCase = true)
-                eventSink?.emitModelLoaded(targetFile.absolutePath, configuredBackend, outcome.backend, wasFallback)
+                val wasFallback = (!outcome.backend.equals(configuredBackend, ignoreCase = true) &&
+                    !configuredBackend.equals("AUTO", ignoreCase = true)) || outcome.contextDowngraded
+                eventSink?.emitModelLoaded(
+                    targetFile.absolutePath,
+                    configuredBackend,
+                    outcome.backend,
+                    wasFallback,
+                    outcome.maxTokens,
+                    outcome.isVision,
+                    outcome.isAudio,
+                    outcome.visionDowngraded,
+                    outcome.audioDowngraded,
+                    outcome.contextDowngraded,
+                    outcome.fallbackReason,
+                    outcome.attemptCount,
+                )
 
                 LivePrepareResult(
                     ready = true,

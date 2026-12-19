@@ -17,14 +17,16 @@ class PlayReadinessTest {
     @Test fun privateImportsRejectIncompleteFilesAndCleanUp() {
         val dir = createTempDirectory().toFile()
         try {
-            val bytes = byteArrayOf(1, 2, 3)
+            val bytes = ByteArray(1_048_576).also { buf ->
+                "LITERTLM".toByteArray(Charsets.ISO_8859_1).copyInto(buf)
+            }
             val copy = ModelImporter.copy(bytes.inputStream(), -1, dir) { false }
             assertArrayEquals(bytes, copy.readBytes())
             assertThrows(IllegalStateException::class.java) {
-                ModelImporter.copy(bytes.inputStream(), 4, dir) { false }
+                ModelImporter.copy(bytes.inputStream(), bytes.size.toLong() + 1L, dir) { false }
             }
             assertThrows(CancellationException::class.java) {
-                ModelImporter.copy(bytes.inputStream(), 3, dir) { true }
+                ModelImporter.copy(bytes.inputStream(), bytes.size.toLong(), dir) { true }
             }
             assertEquals(listOf(copy), copy.parentFile!!.listFiles()!!.toList())
         } finally {

@@ -15,8 +15,13 @@ import {
   loadExternalModelPaths,
   removeCustomModelStorage,
   removeExternalModelPath,
+  saveCustomModel,
   saveExternalModelPath,
 } from './modelStorageService';
+import {
+  applyReportToModelInfo,
+  scanLocalModelFile,
+} from './compatibilityScanner';
 import { findMatchingCatalogModel } from '../utils/modelMatching';
 
 export interface ModelStatusSnapshot {
@@ -286,6 +291,26 @@ export async function reconcileOnDiskModels({
           resolvedEmbedPath = resolvedCheck.localPath;
         }
         syncDownloaded(cm.id, resolvedCheck.localPath);
+        if (resolvedCheck.localPath && !isCancelled()) {
+          scanLocalModelFile(resolvedCheck.localPath, { fileName: cm.fileName })
+            .then((report) => {
+              if (!report || isCancelled()) return;
+              const enriched = applyReportToModelInfo(cm, report);
+              if (
+                enriched.supportsVision !== cm.supportsVision ||
+                enriched.supportsAudio !== cm.supportsAudio ||
+                enriched.supportsThinking !== cm.supportsThinking ||
+                enriched.supportsFunctionCalling !== cm.supportsFunctionCalling ||
+                enriched.maxContextLength !== cm.maxContextLength ||
+                enriched.quantization !== cm.quantization ||
+                enriched.supportedBackends.join(',') !== cm.supportedBackends.join(',')
+              ) {
+                dispatch(addCustomModel(enriched));
+                saveCustomModel(enriched).catch(() => {});
+              }
+            })
+            .catch(() => {});
+        }
       } else {
         const cur = modelStatusesRef?.current[cm.id];
         const isBusy =

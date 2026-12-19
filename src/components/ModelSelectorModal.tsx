@@ -26,19 +26,18 @@ import DeleteIcon from '../static/images/SVG/DeleteIcon';
 import PlayIcon from '../static/images/SVG/PlayIcon';
 import ReloadIcon from '../static/images/SVG/ReloadIcon';
 import LoaderIcon from '../static/images/SVG/LoaderIcon';
-import DriveIcon from '../static/images/SVG/DriveIcon';
 import ShareIcon from '../static/images/SVG/ShareIcon';
-import EditIcon from '../static/images/SVG/EditIcon';
 import { prepareModelTools } from '../agentCore/toolRuntime';
 import { ImportIcon } from './icons/AppIcons';
 import WaveProgressBar from './WaveProgressBar';
 import { useAppActive } from '../hooks/useAppActive';
 import { useResponsiveLayout } from '../hooks/useResponsiveLayout';
-import ModelFamilyIcon from './ModelFamilyIcon';
 import MonochromeSegmentedPills, { PillOption } from './MonochromeSegmentedPills';
 import OrbProgressBar from './OrbProgressBar';
 import FrostedModalSheet from './common/FrostedModalSheet';
 import SelectableChip from './common/SelectableChip';
+import ModelCard, { type ModelCardTheme } from './ModelCard';
+import ModelDetailsModal from './ModelDetailsModal';
 
 import {
     AVAILABLE_MODELS,
@@ -105,10 +104,18 @@ import {
 } from '../services/modelSyncService';
 import {
     formatBytes,
-    formatContextCapLabel,
     formatEtaSeconds,
     parseModelSizeBytes,
 } from '../utils/formatters';
+import {
+    applyReportToModelInfo,
+    classifyInitError,
+    evaluateRemoteModelCompatibility,
+    getDeviceCapabilities,
+    scanExternalModelUri,
+    scanLocalModelFile,
+    type DeviceCapabilitiesResult,
+} from '../services/compatibilityScanner';
 import {
     findMatchingCatalogModel,
     inferModelCapabilities,
@@ -148,22 +155,7 @@ const CATEGORY_OPTIONS: { key: CategoryFilter; label: string }[] = [
     { key: 'audio', label: 'Audio' },
 ];
 
-interface MonochromeSheetTheme {
-    iconWell: object;
-    cardIdle: object;
-    cardLoaded: object;
-    pillSubtle: object;
-    lifecycleBoxLoaded: object;
-    pillSolid: object;
-    pillSolidText: object;
-    primaryText: object;
-    secondaryText: object;
-    outlineButton: object;
-    divider: object;
-    dotActive: object;
-    dotMuted: object;
-    errorBanner: object;
-}
+type MonochromeSheetTheme = ModelCardTheme;
 
 interface ModelItemProps {
     model: ModelInfo;
@@ -177,11 +169,14 @@ interface ModelItemProps {
     onUnload: () => void;
     onDelete: (model: ModelInfo) => void;
     onExport: (model: ModelInfo) => void;
+    onInfo: (model: ModelInfo) => void;
     onConfigure: (model: ModelInfo) => void;
     onBenchmark?: (model: ModelInfo) => void;
     benchmarkingModelId?: string | null;
     benchmarkResult?: { modelId: string; res: BenchmarkResult } | null;
     ramFitLevel?: MemoryFitLevel;
+    compatBadge?: string | null;
+    compatDetail?: string | null;
     preferredBackend: string;
     loadingBackend: BackendType | null;
     isUnloading: boolean;
@@ -210,11 +205,14 @@ const ModelItem = memo(
         onUnload,
         onDelete,
         onExport,
+        onInfo,
         onConfigure,
         onBenchmark,
         benchmarkingModelId = null,
         benchmarkResult = null,
         ramFitLevel = 'unknown',
+        compatBadge = null,
+        compatDetail = null,
         preferredBackend,
         loadingBackend,
         isUnloading,
@@ -295,34 +293,10 @@ const ModelItem = memo(
             onExport(model);
         }, [model, onExport]);
 
-        const handleConfigurePress = useCallback(() => {
-            onConfigure(model);
-        }, [model, onConfigure]);
-
-        const capabilityTags = useMemo(() => {
-            const tags: string[] = [];
-            if (model.supportsVision) tags.push('Vision');
-            if (model.supportsAudio) tags.push('Audio');
-            if (model.supportsThinking) tags.push('Thinking');
-            if (model.isCoder) tags.push('Code');
-            if (model.supportsFunctionCalling) tags.push('Tools');
-            if (model.isEmbedding) tags.push('Embedding');
-            if (model.isDraftModel) tags.push('Draft');
-            const ctxLabel = formatContextCapLabel(model.maxContextLength);
-            if (ctxLabel) tags.push(ctxLabel);
-            if (model.quantization) tags.push(model.quantization.toUpperCase());
-            return tags;
-        }, [
-            model.isCoder,
-            model.isDraftModel,
-            model.isEmbedding,
-            model.maxContextLength,
-            model.quantization,
-            model.supportsAudio,
-            model.supportsFunctionCalling,
-            model.supportsThinking,
-            model.supportsVision,
-        ]);
+        const handleCompatBadgePress = useCallback(() => {
+            if (!compatDetail) return;
+            notifyAlert(`${model.name} · Compatibility`, compatDetail);
+        }, [compatDetail, model.name]);
 
         const needsReload = Boolean(
             isLoaded &&
@@ -406,168 +380,42 @@ const ModelItem = memo(
               ? 'READY'
               : null;
 
-        return (
-            <View
-                testID={`model-card-${model.id}`}
-                style={[
-                    styles.modelCard,
-                    isLoaded ? themeStyles.cardLoaded : themeStyles.cardIdle,
-                    isTablet ? styles.modelCardTabletSlot : null,
-                ]}>
-                {/* Top Card Header: Model Brand Emblem + Name + Size Pill */}
-                <View style={styles.cardHeaderRow}>
-                    <View style={[styles.iconWell, themeStyles.iconWell]}>
-                        <ModelFamilyIcon
-                            model={model}
-                            color={isLoaded ? primaryInk : mutedInk}
-                            size={20}
-                        />
-                    </View>
-
-                    <View style={styles.cardTitleCol}>
-                        <Text
-                            numberOfLines={2}
-                            ellipsizeMode="tail"
-                            style={[styles.modelName, themeStyles.primaryText]}>
-                            {model.name}
-                        </Text>
-
-                        <View style={styles.statusTagRow}>
-                            {statusBadgeLabel ? (
-                                <View
-                                    style={[
-                                        styles.statusBadge,
-                                        isLoaded ? themeStyles.pillSolid : themeStyles.pillSubtle,
-                                    ]}>
-                                    {isLoaded ? (
-                                        <View
-                                            style={[
-                                                styles.statusBadgeDot,
-                                                themeStyles.dotActive,
-                                            ]}
-                                        />
-                                    ) : null}
-                                    <Text
-                                        numberOfLines={1}
-                                        style={[
-                                            styles.statusBadgeText,
-                                            isLoaded
-                                                ? themeStyles.pillSolidText
-                                                : themeStyles.primaryText,
-                                        ]}>
-                                        {statusBadgeLabel}
-                                    </Text>
-                                </View>
-                            ) : null}
-
-                            {isCustomModel ? (
-                                <View style={[styles.statusBadge, themeStyles.pillSubtle]}>
-                                    <Text style={[styles.statusBadgeText, themeStyles.primaryText]}>
-                                        CUSTOM
-                                    </Text>
-                                </View>
-                            ) : null}
-
-                            {model.badge && model.badge !== 'Custom' ? (
-                                <View style={[styles.statusBadge, themeStyles.pillSubtle]}>
-                                    <Text style={[styles.statusBadgeText, themeStyles.secondaryText]}>
-                                        {model.badge}
-                                    </Text>
-                                </View>
-                            ) : null}
-
-                            {ramFitLevel && ramFitLevel !== 'unknown' ? (
-                                <View style={[styles.statusBadge, themeStyles.pillSubtle]}>
-                                    <Text
-                                        style={[
-                                            styles.statusBadgeText,
-                                            ramFitLevel === 'wont_fit'
-                                                ? { color: isDark ? '#FF6961' : '#D70015' }
-                                                : ramFitLevel === 'tight'
-                                                    ? { color: isDark ? '#FFD60A' : '#B25000' }
-                                                    : themeStyles.secondaryText,
-                                        ]}>
-                                        {ramFitLevel === 'fits'
-                                            ? 'RAM FIT'
-                                            : ramFitLevel === 'tight'
-                                                ? 'TIGHT RAM'
-                                                : 'MAY OOM'}
-                                    </Text>
-                                </View>
-                            ) : null}
-                        </View>
-                    </View>
-
-                    <View style={styles.rightMetaCol}>
-                        <View style={[styles.sizePill, themeStyles.pillSubtle]}>
-                            <Text numberOfLines={1} style={[styles.sizePillText, themeStyles.secondaryText]}>
-                                {model.size}
-                            </Text>
-                        </View>
-                        {isCustomModel ? (
-                            <Pressable
-                                onPress={handleConfigurePress}
-                                disabled={isUnloading || isOtherLoading}
-                                hitSlop={8}
-                                accessibilityRole="button"
-                                accessibilityLabel={`Configure ${model.name}`}
-                                style={getCircleActionStyle}>
-                                <EditIcon color={primaryInk} size={15} />
-                            </Pressable>
-                        ) : null}
-                    </View>
-                </View>
-
-                {/* Description */}
-                <Text
-                    numberOfLines={2}
-                    ellipsizeMode="tail"
-                    style={[styles.modelDescription, themeStyles.secondaryText]}>
-                    {model.description}
-                </Text>
-
-                {/* Compact Capability & Spec Pills (Monochrome, Zero Overflow) */}
-                {capabilityTags.length > 0 ? (
-                    <View style={styles.capabilitiesWrap}>
-                        {capabilityTags.map((tag) => (
-                            <View key={tag} style={[styles.capabilityChip, themeStyles.pillSubtle]}>
-                                <Text numberOfLines={1} style={[styles.capabilityChipText, themeStyles.secondaryText]}>
-                                    {tag}
-                                </Text>
-                            </View>
-                        ))}
-                    </View>
-                ) : null}
-
-                {/* File Name & Storage Row */}
-                <View style={[styles.fileMetaRow, themeStyles.divider]}>
-                    <DriveIcon color={mutedInk} size={13} />
-                    <Text
-                        numberOfLines={1}
-                        ellipsizeMode="middle"
-                        style={[styles.fileNameText, themeStyles.secondaryText]}>
-                        {model.fileName}
+        const errorNode =
+            showError && error ? (
+                <Reanimated.View
+                    style={[
+                        styles.errorBanner,
+                        themeStyles.errorBanner,
+                        errorFadeStyle,
+                    ]}>
+                    <Text style={[styles.errorText, themeStyles.primaryText]}>
+                        {error.toLowerCase().includes('cancelled')
+                            ? 'Download cancelled.'
+                            : error.replace(/^Error:\s*/i, '')}
                     </Text>
-                </View>
+                </Reanimated.View>
+            ) : null;
 
-                {/* Monochrome Error Banner */}
-                {showError && error ? (
-                    <Reanimated.View
-                        style={[
-                            styles.errorBanner,
-                            themeStyles.errorBanner,
-                            errorFadeStyle,
-                        ]}>
-                        <Text style={[styles.errorText, themeStyles.primaryText]}>
-                            {error.toLowerCase().includes('cancelled')
-                                ? 'Download cancelled.'
-                                : error.replace(/^Error:\s*/i, '')}
-                        </Text>
-                    </Reanimated.View>
-                ) : null}
-
-                {/* Action Controls Section */}
-                <View style={styles.actionContainer}>
+        return (
+            <ModelCard
+                model={model}
+                isLoaded={isLoaded}
+                isTablet={isTablet}
+                isDark={isDark}
+                primaryInk={primaryInk}
+                mutedInk={mutedInk}
+                themeStyles={themeStyles}
+                statusBadgeLabel={statusBadgeLabel}
+                showStatusDot={isLoaded}
+                isCustomModel={isCustomModel}
+                ramFitLevel={ramFitLevel}
+                compatBadge={compatBadge}
+                compatDetail={compatDetail}
+                onCompatBadgePress={handleCompatBadgePress}
+                onInfo={onInfo}
+                onConfigure={onConfigure}
+                configureDisabled={isUnloading || isOtherLoading}
+                errorNode={errorNode}>
                     {/* Status 1: Not Downloaded */}
                     {status === 'not_downloaded' && !isCustomModel ? (
                         <Pressable
@@ -861,8 +709,7 @@ const ModelItem = memo(
                             </Text>
                         </View>
                     ) : null}
-                </View>
-            </View>
+            </ModelCard>
         );
     },
 );
@@ -972,6 +819,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
     const [exportState, setExportState] = useState<{ modelId: string; progress: number } | null>(null);
     const [unloadingModelId, setUnloadingModelId] = useState<string | null>(null);
     const [configuringModel, setConfiguringModel] = useState<ModelInfo | null>(null);
+    const [detailsModel, setDetailsModel] = useState<ModelInfo | null>(null);
     const [hfModalVisible, setHfModalVisible] = useState(false);
 
     useEffect(() => {
@@ -980,6 +828,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         }
     }, [initialHfRepoId, visible]);
     const [ramSnapshot, setRamSnapshot] = useState<DeviceMemorySnapshot | null>(null);
+    const [deviceCaps, setDeviceCaps] = useState<DeviceCapabilitiesResult | null>(null);
     const [benchmarkingModelId, setBenchmarkingModelId] = useState<string | null>(null);
     const [benchmarkResult, setBenchmarkResult] = useState<{ modelId: string; res: BenchmarkResult } | null>(null);
     const [benchSuiteVisible, setBenchSuiteVisible] = useState(false);
@@ -989,6 +838,9 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
         if (!visible) return;
         readDeviceMemorySnapshot()
             .then(setRamSnapshot)
+            .catch(() => {});
+        getDeviceCapabilities()
+            .then(setDeviceCaps)
             .catch(() => {});
     }, [visible]);
 
@@ -1055,6 +907,33 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
 
     const handleDownload = useCallback(
         async (model: ModelInfo) => {
+            const compat = evaluateRemoteModelCompatibility(
+                {
+                    fileName: model.fileName,
+                    sizeLabel: model.size,
+                    supportedBackends: model.supportedBackends,
+                    maxContextLength: model.maxContextLength,
+                    supportsVision: model.supportsVision,
+                    supportsAudio: model.supportsAudio,
+                    isEmbedding: model.isEmbedding,
+                    isASR: model.isASR,
+                    isOCR: model.isOCR,
+                    isDraftModel: model.isDraftModel,
+                    isExperimental: model.isExperimental,
+                },
+                deviceCaps,
+                ramSnapshot,
+                deviceCaps?.freeDiskBytes ?? null,
+                { contextCap },
+            );
+            if (compat.hardBlockDownload) {
+                notifyAlert(
+                    'Model Not Compatible',
+                    compat.blockers.map((b) => b.message).join('\n') ||
+                        `"${model.name}" cannot run on this device.`,
+                );
+                return;
+            }
             await ensureNotificationPermission();
             dispatch(startDownload(model.id));
 
@@ -1084,7 +963,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 );
             }
         },
-        [dispatch, ensureNotificationPermission],
+        [contextCap, deviceCaps, dispatch, ensureNotificationPermission, ramSnapshot],
     );
 
     const handleGlobalImport = useCallback(async () => {
@@ -1100,9 +979,34 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             const rawFileName = pickedFile.name || 'imported_model.litertlm';
             const fileName = rawFileName.trim();
 
+            if (fileName.toLowerCase().endsWith('.task')) {
+                notifyAlert(
+                    'Unsupported .task Format',
+                    'MediaPipe .task bundles are not compatible with LiteRT-LM 0.20.0. Please select a .litertlm model file instead.',
+                );
+                return;
+            }
+
             if (!fileName.toLowerCase().endsWith('.litertlm')) {
                 notifyAlert('Invalid File', 'Please select a valid .litertlm model file.');
                 return;
+            }
+
+            if (Platform.OS === 'android') {
+                const preScan = await scanExternalModelUri(pickedFile.uri, fileName);
+                if (preScan && !preScan.isValidContainer) {
+                    const detail = [
+                        ...preScan.blockers.map((b) => b.message),
+                        ...preScan.remediations,
+                    ]
+                        .filter(Boolean)
+                        .join('\n\n');
+                    notifyAlert(
+                        'Incompatible Model File',
+                        detail || 'The selected file is not a valid LiteRT-LM container.',
+                    );
+                    return;
+                }
             }
 
             const matchedModel = findMatchingCatalogModel(fileName, AVAILABLE_MODELS);
@@ -1159,7 +1063,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 const displayName = fileName.replace(/\.litertlm$/i, '').replace(/[_-]/g, ' ');
                 const inferred = inferModelCapabilities(fileName, pickedFile.size ?? undefined);
 
-                const customModel: ModelInfo = {
+                const baseCustomModel: ModelInfo = {
                     id: customId,
                     name: displayName,
                     tag: 'custom-import',
@@ -1175,7 +1079,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     supportsThinking: inferred.supportsThinking ?? false,
                     supportedBackends: inferred.supportedBackends || ['GPU', 'CPU'],
                     maxContextLength: inferred.maxContextLength || 4096,
-                    quantization: undefined,
+                    quantization: inferred.quantization,
                     isEmbedding: inferred.isEmbedding ?? false,
                     isCoder: inferred.isCoder ?? false,
                     isInstruct: inferred.isInstruct ?? true,
@@ -1183,6 +1087,8 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     isDraftModel: false,
                     isASR: inferred.isASR ?? false,
                 };
+                const postScan = await scanLocalModelFile(localPath, { fileName, bypassCache: true });
+                const customModel = postScan ? applyReportToModelInfo(baseCustomModel, postScan) : baseCustomModel;
 
                 dispatch(addCustomModel(customModel));
                 dispatch(setDownloaded({ modelId: customId, localPath }));
@@ -1463,6 +1369,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                         modelPath,
                         preferredBackend,
                         model.supportedBackends,
+                        deviceCaps?.hasAnyNpuRuntime,
                     )[0] || 'CPU';
                 const estFileBytes =
                     modelStatuses[model.id]?.totalBytes ||
@@ -1508,16 +1415,20 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     onSelectModel(model.id);
 
                     if (result.wasFallback) {
+                        const fallbackDetails = result.fallbackReason
+                            ? `\n\nReason: ${result.fallbackReason}`
+                            : '';
                         notifyAlert(
-                            'Backend Fallback Applied',
-                            `Requested backend (${result.requestedBackend}) is not available on this device chipset. Successfully loaded on ${result.actualBackend}!`,
+                            'Backend / Capability Fallback',
+                            `Requested (${result.requestedBackend}) adjusted to run safely on ${result.actualBackend}${result.actualMaxTokens ? ` (${result.actualMaxTokens} ctx)` : ''}.${fallbackDetails}`,
                         );
                     }
                 } catch (err: any) {
                     console.error('[ModelSelector] Native initialization error:', err);
-                    const message =
+                    const message = classifyInitError(
                         err?.message ||
-                        'Could not initialize LiteRT-LM model. Please ensure the model file is completely downloaded.';
+                            'Could not initialize LiteRT-LM model. Please ensure the model file is completely downloaded.',
+                    );
                     if (/oom|out of memory|alloc|memory/i.test(message)) {
                         await recordModelLoadOom(estFileBytes).catch(() => {});
                     }
@@ -1539,6 +1450,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             confirmInterruptGeneration,
             stopAndUnload,
             contextCap,
+            deviceCaps,
         ],
     );
 
@@ -1651,6 +1563,13 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
 
     const handleDownloadHfFile = useCallback(
         async ({ repoId, file }: { repoId: string; file: HfModelFileEntry }) => {
+            if (file.isRunnableOnLiteRtLm === false || file.filename.toLowerCase().endsWith('.task')) {
+                notifyAlert(
+                    'Unsupported .task Format',
+                    'MediaPipe .task bundles are not compatible with LiteRT-LM 0.20.0. Choose a .litertlm file instead.',
+                );
+                return;
+            }
             const baseFile = file.filename.split('/').pop() || file.filename;
             const existing = allModels.find(
                 (m) => m.fileName.toLowerCase() === baseFile.toLowerCase() || m.url === file.downloadUrl,
@@ -1676,7 +1595,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                 supportsThinking: inferred.supportsThinking ?? false,
                 supportedBackends: inferred.supportedBackends || ['GPU', 'CPU'],
                 maxContextLength: inferred.maxContextLength || 4096,
-                quantization: undefined,
+                quantization: inferred.quantization,
                 isEmbedding: inferred.isEmbedding ?? false,
                 isCoder: inferred.isCoder ?? false,
                 isInstruct: inferred.isInstruct ?? true,
@@ -1843,6 +1762,30 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     isAudio: item.supportsAudio,
                 }).fit
                 : 'unknown';
+            const compat = deviceCaps
+                ? evaluateRemoteModelCompatibility(
+                    {
+                        fileName: item.fileName,
+                        sizeBytes: estBytes,
+                        supportedBackends: item.supportedBackends,
+                        maxContextLength: item.maxContextLength,
+                        supportsVision: item.supportsVision,
+                        supportsAudio: item.supportsAudio,
+                        isEmbedding: item.isEmbedding,
+                        isASR: item.isASR,
+                        isOCR: item.isOCR,
+                        isDraftModel: item.isDraftModel,
+                        isExperimental: item.isExperimental,
+                    },
+                    deviceCaps,
+                    ramSnapshot,
+                    deviceCaps.freeDiskBytes,
+                    { contextCap },
+                )
+                : null;
+            const compatDetail = compat
+                ? [...compat.blockers, ...compat.warnings].map((i) => i.message).join('\n') || null
+                : null;
 
             return (
                 <ModelItem
@@ -1857,11 +1800,14 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
                     onUnload={handleUnload}
                     onDelete={handleDelete}
                     onExport={handleExportModel}
+                    onInfo={setDetailsModel}
                     onConfigure={setConfiguringModel}
                     onBenchmark={handleRunBenchmark}
                     benchmarkingModelId={benchmarkingModelId}
                     benchmarkResult={benchmarkResult}
                     ramFitLevel={ramFitLevel}
+                    compatBadge={compat?.badgeLabel ?? null}
+                    compatDetail={compatDetail}
                     preferredBackend={preferredBackend}
                     loadingBackend={item.id === loadingModelId ? loadingBackend : null}
                     isUnloading={unloadingModelId === item.id}
@@ -1905,6 +1851,7 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             invertedInk,
             themeStyles,
             ramSnapshot,
+            deviceCaps,
             contextCap,
             handleRunBenchmark,
             benchmarkingModelId,
@@ -1956,6 +1903,46 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             themeStyles.secondaryText,
         ],
     );
+
+    const handleCloseDetailsModal = useCallback(() => {
+        setDetailsModel(null);
+    }, []);
+
+    const detailsContext = useMemo(() => {
+        if (!detailsModel) return null;
+        const st = modelStatuses[detailsModel.id];
+        const estBytes = st?.totalBytes || parseModelSizeBytes(detailsModel.size);
+        const ramFit = ramSnapshot
+            ? evaluateModelFitFromSnapshot(ramSnapshot, {
+                  fileSizeBytes: estBytes,
+                  contextLength: contextCap,
+                  isVision: detailsModel.supportsVision,
+                  isAudio: detailsModel.supportsAudio,
+              })
+            : null;
+        const compat = deviceCaps
+            ? evaluateRemoteModelCompatibility(
+                  {
+                      fileName: detailsModel.fileName,
+                      sizeBytes: estBytes,
+                      supportedBackends: detailsModel.supportedBackends,
+                      maxContextLength: detailsModel.maxContextLength,
+                      supportsVision: detailsModel.supportsVision,
+                      supportsAudio: detailsModel.supportsAudio,
+                      isEmbedding: detailsModel.isEmbedding,
+                      isASR: detailsModel.isASR,
+                      isOCR: detailsModel.isOCR,
+                      isDraftModel: detailsModel.isDraftModel,
+                      isExperimental: detailsModel.isExperimental,
+                  },
+                  deviceCaps,
+                  ramSnapshot,
+                  deviceCaps.freeDiskBytes,
+                  { contextCap },
+              )
+            : null;
+        return { st, ramFit, compat };
+    }, [contextCap, detailsModel, deviceCaps, modelStatuses, ramSnapshot]);
 
     const numColumns = isTablet ? 2 : 1;
 
@@ -2088,8 +2075,40 @@ const ModelSelectorModal: React.FC<ModelSelectorModalProps> = ({
             <CustomModelConfigModal
                 visible={!!configuringModel}
                 model={configuringModel}
+                modelPath={
+                    configuringModel
+                        ? modelStatuses[configuringModel.id]?.localPath || configuringModel.fileName
+                        : undefined
+                }
                 onClose={handleCloseConfigModal}
                 onSave={handleSaveModelConfig}
+            />
+
+            <ModelDetailsModal
+                visible={!!detailsModel}
+                model={detailsModel}
+                modelPath={
+                    detailsModel
+                        ? detailsContext?.st?.localPath || detailsModel.fileName
+                        : undefined
+                }
+                modelState={detailsContext?.st}
+                activeBackend={
+                    detailsModel && detailsModel.id === loadedModelId ? activeBackend : null
+                }
+                ramFit={detailsContext?.ramFit ?? null}
+                compatBadge={detailsContext?.compat?.badgeLabel ?? null}
+                compatBlockers={detailsContext?.compat?.blockers}
+                compatWarnings={detailsContext?.compat?.warnings}
+                compatRemediations={
+                    detailsContext?.compat?.blockers.length
+                        ? ['Pick a compatible .litertlm variant matching your device hardware.']
+                        : undefined
+                }
+                deviceCaps={deviceCaps}
+                isCustomModel={detailsModel ? customModelIds.has(detailsModel.id) : false}
+                onClose={handleCloseDetailsModal}
+                onConfigure={setConfiguringModel}
             />
 
             <HfHubBrowserModal

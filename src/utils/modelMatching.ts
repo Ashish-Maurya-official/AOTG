@@ -189,6 +189,42 @@ export function findMatchingCatalogModel(
 }
 
 /**
+ * Parses a compiled context token limit hint from common LiteRT-LM filename suffixes
+ * (`ekv1280`, `ctx4096`, `_c2048_`, `seq256`, `-4k-`).
+ */
+export function parseCompiledContextCapFromFilename(fileName: string): number | null {
+    if (!fileName) return null;
+    const explicit =
+        fileName.match(/ekv(\d+)/i) ||
+        fileName.match(/(?:^|[^a-z0-9])ctx[_-]?(\d+)(?:$|[^a-z0-9])/i) ||
+        fileName.match(/[_-]c(\d{3,6})(?:[_.-]|$)/i) ||
+        fileName.match(/(?:^|[^a-z0-9])seq(\d+)(?:$|[^a-z0-9])/i);
+    if (explicit) {
+        const val = parseInt(explicit[1], 10);
+        if (!isNaN(val) && val >= 128) return val;
+    }
+    const kMatch = fileName.match(/(?:^|[^a-z0-9])(\d{1,4})k(?:$|[^a-z0-9])/i);
+    if (kMatch) {
+        const kVal = parseInt(kMatch[1], 10);
+        if (!isNaN(kVal) && kVal >= 1 && kVal <= 2048) return kVal * 1024;
+    }
+    return null;
+}
+
+/**
+ * Infers weight quantization tag from a model filename.
+ */
+export function inferQuantizationFromFilename(fileName: string): string | undefined {
+    if (!fileName) return undefined;
+    const match = fileName.match(/(?:^|[^a-z0-9])(int2|int4|int8|wi4b\d+|wi8|q4|q8|fp16|fp32)(?:$|[^a-z0-9])/i);
+    if (!match) return undefined;
+    const raw = match[1].toLowerCase();
+    if (raw.startsWith('wi4')) return 'int4';
+    if (raw.startsWith('wi8')) return 'int8';
+    return raw;
+}
+
+/**
  * Generic heuristics to infer initial defaults for custom imported models.
  * Operates on generic keywords (vision, audio, asr, reasoning, coder, etc.).
  */
@@ -241,15 +277,9 @@ export function inferModelCapabilities(fileName: string, _fileSize?: number | nu
         supportedBackends.unshift('NPU');
     }
 
-    // 9. Context Length: Dynamically extracted via regex (e.g. 8k -> 8192, 32k -> 32768, 128k -> 131072)
-    let maxContextLength = 4096;
-    const contextMatch = lower.match(/(?:^|[^a-z0-9])(\d{1,4})k(?:$|[^a-z0-9])/);
-    if (contextMatch) {
-        const kValue = parseInt(contextMatch[1], 10);
-        if (!isNaN(kValue) && kValue >= 1 && kValue <= 2048) {
-            maxContextLength = kValue * 1024;
-        }
-    }
+    // 9. Context Length: Dynamically extracted from ekv/ctx/_c/seq/<N>k suffixes
+    const maxContextLength = parseCompiledContextCapFromFilename(fileName) ?? 4096;
+    const quantization = inferQuantizationFromFilename(fileName);
 
     let badge = 'Custom';
     if (isVision && isAudio) {
@@ -274,6 +304,7 @@ export function inferModelCapabilities(fileName: string, _fileSize?: number | nu
         supportsFunctionCalling: isFunctionCalling,
         supportedBackends,
         maxContextLength,
+        quantization,
         isCoder,
         isEmbedding,
         isASR,

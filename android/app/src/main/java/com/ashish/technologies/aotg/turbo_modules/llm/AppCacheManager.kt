@@ -81,6 +81,19 @@ internal object AppCacheManager {
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }
 
+    fun computeModelCacheVariantKey(
+        canonicalModelPath: String,
+        sizeBytes: Long,
+        lastModifiedMs: Long,
+        runtimeVersion: String,
+        backend: String,
+    ): String {
+        val payload = "$canonicalModelPath|$sizeBytes|$lastModifiedMs|$runtimeVersion|${backend.uppercase()}"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
+
     fun getOrCreateModelCacheDir(context: Context, canonicalModelPath: String): File {
         val key = computeModelCacheKey(canonicalModelPath)
         val dir = File(getLlmCacheRootDir(context), key)
@@ -88,6 +101,32 @@ internal object AppCacheManager {
             dir.mkdirs()
         }
         runCatching { dir.setLastModified(System.currentTimeMillis()) }
+        return dir
+    }
+
+    fun getOrCreateModelCacheDir(
+        context: Context,
+        file: File,
+        runtimeVersion: String,
+        backend: String,
+    ): File {
+        val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        val pathKey = computeModelCacheKey(canonical)
+        val variantKey = computeModelCacheVariantKey(
+            canonicalModelPath = canonical,
+            sizeBytes = file.length(),
+            lastModifiedMs = file.lastModified(),
+            runtimeVersion = runtimeVersion,
+            backend = backend,
+        )
+        val dir = File(File(getLlmCacheRootDir(context), pathKey), variantKey)
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        runCatching {
+            dir.parentFile?.setLastModified(System.currentTimeMillis())
+            dir.setLastModified(System.currentTimeMillis())
+        }
         return dir
     }
 

@@ -263,7 +263,20 @@ class ModelDownloadService : Service() {
                 )
 
                 if (decision.action == RangeResponseAction.HTTP_ERROR) {
-                    throw IOException("Server returned HTTP ${resp.code}")
+                    val errorDetail = when (resp.code) {
+                        401, 403 -> "Authentication required (HTTP ${resp.code}). Add a Hugging Face token and accept the model license."
+                        404 -> "Model file not found on remote server (HTTP 404)."
+                        else -> "Server returned HTTP ${resp.code}"
+                    }
+                    throw IOException(errorDetail)
+                }
+
+                val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+                if (resp.code in 200..299 &&
+                    (contentType.startsWith("text/html") || contentType.startsWith("text/plain"))
+                ) {
+                    if (tempFile.exists()) tempFile.delete()
+                    throw IOException("Server returned a web page/text response instead of model weights. Check Hugging Face access or token.")
                 }
 
                 if (decision.action == RangeResponseAction.ALREADY_COMPLETE) {
@@ -441,6 +454,22 @@ class ModelDownloadService : Service() {
         totalBytes: Long,
         eTag: String?
     ) {
+        if (targetFile.name.endsWith(".litertlm", ignoreCase = true)) {
+            val headerBytes = ByteArray(4096)
+            val readLen = runCatching {
+                tempFile.inputStream().use { it.read(headerBytes) }
+            }.getOrDefault(-1)
+            val header = com.ashish.technologies.aotg.turbo_modules.llm.ExternalModelScanner.classifyHeaderBytes(
+                bytes = headerBytes,
+                length = readLen.coerceAtLeast(0),
+                totalLength = tempFile.length(),
+                fileName = targetFile.name,
+            )
+            if (!header.isValidContainer) {
+                tempFile.delete()
+                throw IOException(header.errorMessage ?: "Downloaded file is not a valid .litertlm container.")
+            }
+        }
         if (targetFile.exists()) {
             targetFile.delete()
         }

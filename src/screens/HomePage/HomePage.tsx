@@ -106,6 +106,7 @@ import {
 import WelcomeOnboardingModal, { loadOnboardingCompleted } from '../../components/WelcomeOnboardingModal';
 import { parseAotgDeepLink } from '../../services/deepLinkService';
 import { assessModelMemoryFit, type MemoryFitLevel } from '../../services/memory/memoryBudget';
+import { classifyInitError } from '../../services/compatibilityScanner';
 import { setContextCap, type ContextCap } from '../../store/slices/llmSlice';
 import { wrapUntrustedWebEvidence } from '../../plugins/web/untrustedContent';
 import { useAppTranslation } from '../../i18n';
@@ -2448,6 +2449,13 @@ const HomePage = ({
                     modelName: turnModel.name,
                     backend: turnBackendName,
                 };
+                if (result.visionDowngraded || result.audioDowngraded || result.contextDowngraded) {
+                    setAutoUnloadNotice({
+                        reason: 'fallback',
+                        title: `${turnModel.name} loaded with limits`,
+                        message: result.fallbackReason || `Running on ${result.actualBackend}${result.actualMaxTokens ? ` (${result.actualMaxTokens} ctx)` : ''}.`,
+                    });
+                }
                 dispatch(
                     setLoadedModel({
                         modelId: turnModel.id,
@@ -2458,14 +2466,15 @@ const HomePage = ({
                 if (isSuperseded()) return;
                 console.error('[HomePage] Model load error:', loadErr);
                 setChatToolActivity(undefined);
+                const friendlyLoadError = classifyInitError(loadErr?.message || 'Failed to load model');
                 dispatch(
                     setModelLoadFailed({
                         modelId: turnModel.id,
-                        error: loadErr?.message || 'Failed to load model',
+                        error: friendlyLoadError,
                     })
                 );
                 await appendAssistantMessage(
-                    `Could not load ${turnModel.name}: ${loadErr?.message || 'initialization failed'}. Try a different acceleration backend, or re-download the model from the selector.`
+                    `Could not load ${turnModel.name}: ${friendlyLoadError}`
                 );
                 return;
             } finally {

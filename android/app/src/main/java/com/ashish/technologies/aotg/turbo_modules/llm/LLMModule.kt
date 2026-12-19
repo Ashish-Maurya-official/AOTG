@@ -139,7 +139,15 @@ class LLMModule(
             modelPath: String,
             requestedBackend: String,
             actualBackend: String,
-            wasFallback: Boolean
+            wasFallback: Boolean,
+            actualMaxTokens: Int,
+            actualIsVision: Boolean,
+            actualIsAudio: Boolean,
+            visionDowngraded: Boolean,
+            audioDowngraded: Boolean,
+            contextDowngraded: Boolean,
+            fallbackReason: String?,
+            attemptCount: Int,
         ) {
             sendEvent(EVENT_ON_MODEL_LOADED, Arguments.createMap().apply {
                 putBoolean("success", true)
@@ -147,6 +155,14 @@ class LLMModule(
                 putString("requestedBackend", requestedBackend)
                 putString("actualBackend", actualBackend)
                 putBoolean("wasFallback", wasFallback)
+                putInt("actualMaxTokens", actualMaxTokens)
+                putBoolean("actualIsVision", actualIsVision)
+                putBoolean("actualIsAudio", actualIsAudio)
+                putBoolean("visionDowngraded", visionDowngraded)
+                putBoolean("audioDowngraded", audioDowngraded)
+                putBoolean("contextDowngraded", contextDowngraded)
+                fallbackReason?.let { putString("fallbackReason", it) }
+                putInt("attemptCount", attemptCount)
             })
         }
 
@@ -489,7 +505,7 @@ class LLMModule(
                 }
                 val file = reactContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { fd ->
                     fd.createInputStream().use { input ->
-                        ModelImporter.copy(input, fd.length, getModelsDir()) {
+                        ModelImporter.copy(input, fd.length, getModelsDir(), fileName) {
                             !isActive || cancelImport.get()
                         }
                     }
@@ -791,6 +807,17 @@ class LLMModule(
 
     override fun getModelMetadata(modelPath: String, promise: Promise) =
         LLMEngineRuntime.getModelMetadata(modelPath, promise)
+
+    override fun scanDeviceCapabilities(forceRefresh: Boolean, promise: Promise) =
+        LLMEngineRuntime.scanDeviceCapabilities(forceRefresh, promise)
+
+    override fun scanModelFile(
+        pathOrUri: String,
+        fileName: String,
+        requestedBackend: String,
+        requestedContextCap: Double,
+        promise: Promise,
+    ) = LLMEngineRuntime.scanModelFile(pathOrUri, fileName, requestedBackend, requestedContextCap.toInt(), promise)
 
     override fun runBenchmark(configJson: String, promise: Promise) =
         LLMEngineRuntime.runBenchmark(configJson, promise)

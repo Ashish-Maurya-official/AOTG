@@ -6,6 +6,7 @@ import com.google.ai.edge.litertlm.ExperimentalApi
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo
+import java.io.File
 
 /**
  * Inspects `.litertlm` model metadata and rendered Jinja templates using LiteRT-LM 0.20.0 APIs
@@ -14,6 +15,12 @@ import com.google.ai.edge.litertlm.ModelInfo
 internal object ModelTemplateProbe {
 
     private const val TAG = "ModelTemplateProbe"
+    private val EKV_REGEX = Regex("ekv(\\d+)", RegexOption.IGNORE_CASE)
+    private val CTX_REGEX = Regex("(?:^|[^a-z0-9])ctx[_-]?(\\d+)(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
+    private val C_CAP_REGEX = Regex("[_-]c(\\d{3,6})(?:[_.-]|$)", RegexOption.IGNORE_CASE)
+    private val SEQ_REGEX = Regex("(?:^|[^a-z0-9])seq(\\d+)(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
+    private val K_CAP_REGEX = Regex("(?:^|[^a-z0-9])(\\d{1,4})k(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
+    private val QUANT_REGEX = Regex("(?:^|[^a-z0-9])(int2|int4|int8|wi4b\\d+|wi8|q4|q8|fp16|fp32)(?:$|[^a-z0-9])", RegexOption.IGNORE_CASE)
 
     data class InspectedModelMetadata(
         val modelType: String,
@@ -29,12 +36,40 @@ internal object ModelTemplateProbe {
         val defaultTopP: Double,
         val supportedTextBackends: List<String>,
         val supportedVisionBackends: List<String>,
+        val supportedAudioBackends: List<String> = emptyList(),
         val npuBrand: String?,
         val socName: String?,
+        val filenameContextCap: Int = 0,
+        val quantizationHint: String? = null,
     )
 
-    fun inspectModel(modelPath: String): InspectedModelMetadata? {
-        if (modelPath.isBlank()) return null
+    internal fun parseContextCapFromFileName(fileName: String?): Int {
+        if (fileName.isNullOrBlank()) return 0
+        val explicit = listOf(EKV_REGEX, CTX_REGEX, C_CAP_REGEX, SEQ_REGEX)
+            .firstNotNullOfOrNull { regex -> regex.find(fileName)?.groupValues?.get(1)?.toIntOrNull() }
+        if (explicit != null && explicit >= 128) return explicit
+        val kMatch = K_CAP_REGEX.find(fileName)?.groupValues?.get(1)?.toIntOrNull()
+        if (kMatch != null && kMatch in 1..2048) return kMatch * 1024
+        return 0
+    }
+
+    internal fun inferQuantizationFromFileName(fileName: String?): String? {
+        if (fileName.isNullOrBlank()) return null
+        val raw = QUANT_REGEX.find(fileName)?.groupValues?.get(1)?.lowercase() ?: return null
+        return when {
+            raw.startsWith("wi4") -> "int4"
+            raw.startsWith("wi8") -> "int8"
+            else -> raw
+        }
+    }
+
+    fun inspectModel(modelPath: String): InspectedModelMetadata? = inspectModelDetailed(modelPath).first
+
+    fun inspectModelDetailed(modelPath: String): Pair<InspectedModelMetadata?, String?> {
+        if (modelPath.isBlank()) return Pair(null, "Empty model path")
+        val fileName = File(modelPath).name
+        val filenameContextCap = parseContextCapFromFileName(fileName)
+        val quantHint = inferQuantizationFromFileName(fileName)
         return try {
             ModelInfo.from(modelPath).use { info ->
                 val modalities = runCatching { info.inputModalities() }.getOrNull()
@@ -43,6 +78,9 @@ internal object ModelTemplateProbe {
                 }.getOrDefault(emptyList())
                 val visionBackends = runCatching {
                     info.supportedBackends(Modality.VISION).map { it.name.uppercase() }
+                }.getOrDefault(emptyList())
+                val audioBackends = runCatching {
+                    info.supportedBackends(Modality.AUDIO).map { it.name.uppercase() }
                 }.getOrDefault(emptyList())
 
                 val llmInfo = info as? ModelInfo.Llm
@@ -55,27 +93,34 @@ internal object ModelTemplateProbe {
                     ?.takeIf { it.isFinite() && it > 0.0 && it <= 1.0 }
                     ?: 0.95
 
-                InspectedModelMetadata(
-                    modelType = runCatching { info.modelType.name }.getOrDefault("LLM"),
-                    maxContextTokens = runCatching { info.maxContextTokens() }.getOrDefault(0).coerceAtLeast(0),
-                    isDynamicContext = runCatching { info.isDynamicContext() }.getOrDefault(false),
-                    supportsVision = modalities?.vision == true,
-                    supportsAudio = modalities?.audio == true,
-                    supportsThinking = runCatching { llmInfo?.supportsThinking() == true }.getOrDefault(false),
-                    supportsFunctionCalling = runCatching { llmInfo?.supportsFunctionCalling() == true }.getOrDefault(false),
-                    hasSpeculativeDecoding = runCatching { llmInfo?.hasSpeculativeDecodingSupport() == true }.getOrDefault(false),
-                    defaultTemperature = defaultTemp,
-                    defaultTopK = defaultTopK,
-                    defaultTopP = defaultTopP,
-                    supportedTextBackends = textBackends,
-                    supportedVisionBackends = visionBackends,
-                    npuBrand = runCatching { info.npuBrand(Modality.TEXT).name }.getOrNull(),
-                    socName = runCatching { info.socName(Modality.TEXT) }.getOrNull(),
+                Pair(
+                    InspectedModelMetadata(
+                        modelType = runCatching { info.modelType.name }.getOrDefault("LLM"),
+                        maxContextTokens = runCatching { info.maxContextTokens() }.getOrDefault(0).coerceAtLeast(0),
+                        isDynamicContext = runCatching { info.isDynamicContext() }.getOrDefault(false),
+                        supportsVision = modalities?.vision == true,
+                        supportsAudio = modalities?.audio == true,
+                        supportsThinking = runCatching { llmInfo?.supportsThinking() == true }.getOrDefault(false),
+                        supportsFunctionCalling = runCatching { llmInfo?.supportsFunctionCalling() == true }.getOrDefault(false),
+                        hasSpeculativeDecoding = runCatching { llmInfo?.hasSpeculativeDecodingSupport() == true }.getOrDefault(false),
+                        defaultTemperature = defaultTemp,
+                        defaultTopK = defaultTopK,
+                        defaultTopP = defaultTopP,
+                        supportedTextBackends = textBackends,
+                        supportedVisionBackends = visionBackends,
+                        supportedAudioBackends = audioBackends,
+                        npuBrand = runCatching { info.npuBrand(Modality.TEXT).name }.getOrNull(),
+                        socName = runCatching { info.socName(Modality.TEXT) }.getOrNull(),
+                        filenameContextCap = filenameContextCap,
+                        quantizationHint = quantHint,
+                    ),
+                    null,
                 )
             }
         } catch (t: Throwable) {
-            Log.d(TAG, "ModelInfo inspection skipped for $modelPath: ${t.message}")
-            null
+            val detail = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            Log.d(TAG, "ModelInfo inspection skipped for $modelPath: $detail")
+            Pair(null, detail)
         }
     }
 
